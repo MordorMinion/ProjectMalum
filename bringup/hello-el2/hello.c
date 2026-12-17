@@ -2,8 +2,9 @@
  *
  * Runs from U-Boot's booti with the MMU and caches off. Every access is to Device memory, so the code
  * avoids atomics and unaligned accesses (-mstrict-align) and reads the FDT a byte at a time. The boot
- * core prints the FDT /memory banks, then starts each other core through PSCI CPU_ON one at a time; each
- * core dumps its ID registers and checks the M1 exit criteria, then turns itself off with PSCI CPU_OFF. */
+ * core prints the FDT memory map (banks, memreserve, /reserved-memory), then starts each other core
+ * through PSCI CPU_ON one at a time; each core dumps its ID registers and checks the M1 exit criteria,
+ * then turns itself off with PSCI CPU_OFF. */
 #include <stdint.h>
 #include "board.h"
 
@@ -135,10 +136,14 @@ static uint64_t now_ticks(void) {
     return READ_SYSREG(cntpct_el0);
 }
 
-/* ---- FDT /memory banks ---- */
+/* ---- FDT memory map: /memory banks, memreserve entries, /reserved-memory regions ---- */
 
 static uint32_t be32(const volatile uint8_t *p) {
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
+
+static uint64_t be64(const volatile uint8_t *p) {
+    return ((uint64_t)be32(p) << 32) | be32(p + 4);
 }
 
 static int name_is(const volatile uint8_t *s, const char *want, int allow_unit) {
@@ -154,6 +159,24 @@ static uint64_t read_cells(const volatile uint8_t *p, uint32_t cells) {
     return v;
 }
 
+static void put_fdt_str(const volatile uint8_t *s, uint32_t max_len) {
+    for (uint32_t i = 0; i < max_len && s[i]; i++)
+        uart_putc_raw((char)s[i]);
+}
+
+static void put_range(uint64_t base, uint64_t size) {
+    puts_(" base=");
+    put_hex(base);
+    puts_(" size=");
+    put_hex(size);
+    puts_(" end=");
+    put_hex(base + size);
+}
+
+static int cells_ok(uint32_t addr_cells, uint32_t size_cells) {
+    return addr_cells >= 1 && addr_cells <= 2 && size_cells >= 1 && size_cells <= 2;
+}
+
 #define FDT_MAGIC 0xd00dfeedu
 #define FDT_BEGIN_NODE 1u
 #define FDT_END_NODE 2u
@@ -161,8 +184,64 @@ static uint64_t read_cells(const volatile uint8_t *p, uint32_t cells) {
 #define FDT_NOP 4u
 #define FDT_END 9u
 #define FDT_MAX_SIZE (2u << 20)
+#define FDT_MAX_MEMRESERVE 64u
+#define FDT_NAME_MAX 64u
+#define RSV_MAX_RANGES 4u
 
-static void print_memory_banks(uintptr_t fdt_pa) {
+static void print_memreserve(const volatile uint8_t *fdt, uint32_t total) {
+    const uint32_t off = be32(fdt + 16);
+    uint32_t n = 0;
+    for (; n < FDT_MAX_MEMRESERVE && off <= total - 16 && 16 * n <= total - 16 - off; n++) {
+        const uint64_t base = be64(fdt + off + 16 * n), size = be64(fdt + off + 16 * n + 8);
+        if (base == 0 && size == 0) break;
+        puts_("M1 memreserve ");
+        put_dec(n);
+        puts_(":");
+        put_range(base, size);
+        puts_("\n");
+    }
+    puts_("M1 memreserve entries=");
+    put_dec(n);
+    puts_("\n");
+}
+
+/* One /reserved-memory child, printed when its node ends (no-map may follow reg). */
+struct rsv_region {
+    const volatile uint8_t *name;
+    uint64_t base[RSV_MAX_RANGES], size[RSV_MAX_RANGES];
+    uint32_t ranges, more_ranges, no_map, has_dynamic_size;
+    uint64_t dynamic_size;
+};
+
+static void print_rsv_region(const struct rsv_region *r) {
+    for (uint32_t i = 0; i < r->ranges; i++) {
+        puts_("M1 reserved ");
+        put_fdt_str(r->name, FDT_NAME_MAX);
+        puts_(":");
+        put_range(r->base[i], r->size[i]);
+        puts_(r->no_map ? " no-map\n" : "\n");
+    }
+    if (r->more_ranges) {
+        puts_("M1 reserved ");
+        put_fdt_str(r->name, FDT_NAME_MAX);
+        puts_(": ");
+        put_dec(r->more_ranges);
+        puts_(" more ranges not shown\n");
+    }
+    if (r->ranges == 0) {
+        puts_("M1 reserved ");
+        put_fdt_str(r->name, FDT_NAME_MAX);
+        if (r->has_dynamic_size) {
+            puts_(": dynamic size=");
+            put_hex(r->dynamic_size);
+        } else {
+            puts_(": no reg or size");
+        }
+        puts_(r->no_map ? " no-map\n" : "\n");
+    }
+}
+
+static void print_fdt_memory_map(uintptr_t fdt_pa) {
     puts_("M1 fdt=");
     put_hex(fdt_pa);
     if (fdt_pa == 0 || (fdt_pa & 7)) {
@@ -172,17 +251,22 @@ static void print_memory_banks(uintptr_t fdt_pa) {
     const volatile uint8_t *fdt = (const volatile uint8_t *)fdt_pa;
     const uint32_t total = be32(fdt + 4), off_struct = be32(fdt + 8), off_strings = be32(fdt + 12);
     const uint32_t size_struct = be32(fdt + 36);
-    if (be32(fdt) != FDT_MAGIC || total > FDT_MAX_SIZE || off_struct >= total || off_strings >= total ||
-        size_struct > total - off_struct) {
+    if (be32(fdt) != FDT_MAGIC || total < 40 || total > FDT_MAX_SIZE || off_struct >= total ||
+        off_strings >= total || size_struct > total - off_struct) {
         puts_(" (bad FDT header, skipped)\n");
         return;
     }
     puts_(" size=");
     put_dec(total);
     puts_("\n");
+    print_memreserve(fdt, total);
 
-    uint32_t addr_cells = 2, size_cells = 2, depth = 0, in_memory = 0, banks = 0;
+    /* /memory uses the root's cells; /reserved-memory children use that node's, else the root's. */
+    uint32_t addr_cells = 2, size_cells = 2, rsv_addr_cells = 2, rsv_size_cells = 2;
+    uint32_t depth = 0, in_memory = 0, in_rsv = 0, in_rsv_child = 0, banks = 0, rsv_regions = 0;
     uint64_t total_bytes = 0;
+    struct rsv_region region;
+    region.ranges = 0;
     uint32_t pos = off_struct;
     const uint32_t end = off_struct + size_struct;
     while (pos + 4 <= end) {
@@ -195,9 +279,25 @@ static void print_memory_banks(uintptr_t fdt_pa) {
                 len++;
             depth++;
             in_memory = depth == 2 && name_is(name, "memory", 1);
+            if (depth == 2 && name_is(name, "reserved-memory", 0)) {
+                in_rsv = 1;
+                rsv_addr_cells = addr_cells;
+                rsv_size_cells = size_cells;
+            }
+            if (in_rsv && depth == 3) {
+                in_rsv_child = 1;
+                region.name = name;
+                region.ranges = region.more_ranges = region.no_map = region.has_dynamic_size = 0;
+            }
             pos += (len + 4) & ~3u;
         } else if (token == FDT_END_NODE) {
             if (depth == 0) break;
+            if (in_rsv_child && depth == 3) {
+                print_rsv_region(&region);
+                rsv_regions++;
+                in_rsv_child = 0;
+            }
+            if (in_rsv && depth == 2) in_rsv = 0;
             depth--;
             in_memory = 0;
         } else if (token == FDT_PROP) {
@@ -208,22 +308,41 @@ static void print_memory_banks(uintptr_t fdt_pa) {
             const volatile uint8_t *pname = fdt + off_strings + nameoff;
             if (depth == 1 && len == 4 && name_is(pname, "#address-cells", 0)) addr_cells = be32(val);
             if (depth == 1 && len == 4 && name_is(pname, "#size-cells", 0)) size_cells = be32(val);
-            if (in_memory && name_is(pname, "reg", 0) && addr_cells >= 1 && addr_cells <= 2 &&
-                size_cells >= 1 && size_cells <= 2) {
+            if (in_rsv && depth == 2 && len == 4 && name_is(pname, "#address-cells", 0))
+                rsv_addr_cells = be32(val);
+            if (in_rsv && depth == 2 && len == 4 && name_is(pname, "#size-cells", 0))
+                rsv_size_cells = be32(val);
+            if (in_memory && name_is(pname, "reg", 0) && cells_ok(addr_cells, size_cells)) {
                 const uint32_t entry = 4 * (addr_cells + size_cells);
                 for (uint32_t o = 0; o + entry <= len; o += entry) {
                     const uint64_t base = read_cells(val + o, addr_cells);
                     const uint64_t size = read_cells(val + o + 4 * addr_cells, size_cells);
                     puts_("M1 memory bank ");
                     put_dec(banks++);
-                    puts_(": base=");
-                    put_hex(base);
-                    puts_(" size=");
-                    put_hex(size);
-                    puts_(" end=");
-                    put_hex(base + size);
+                    puts_(":");
+                    put_range(base, size);
                     puts_("\n");
                     total_bytes += size;
+                }
+            }
+            if (in_rsv_child && depth == 3) {
+                if (name_is(pname, "no-map", 0)) region.no_map = 1;
+                if (name_is(pname, "size", 0) && len == 4 * rsv_size_cells &&
+                    cells_ok(rsv_addr_cells, rsv_size_cells)) {
+                    region.has_dynamic_size = 1;
+                    region.dynamic_size = read_cells(val, rsv_size_cells);
+                }
+                if (name_is(pname, "reg", 0) && cells_ok(rsv_addr_cells, rsv_size_cells)) {
+                    const uint32_t entry = 4 * (rsv_addr_cells + rsv_size_cells);
+                    for (uint32_t o = 0; o + entry <= len; o += entry) {
+                        if (region.ranges == RSV_MAX_RANGES) {
+                            region.more_ranges++;
+                            continue;
+                        }
+                        region.base[region.ranges] = read_cells(val + o, rsv_addr_cells);
+                        region.size[region.ranges] = read_cells(val + o + 4 * rsv_addr_cells, rsv_size_cells);
+                        region.ranges++;
+                    }
                 }
             }
             pos += 8 + ((len + 3) & ~3u);
@@ -237,6 +356,8 @@ static void print_memory_banks(uintptr_t fdt_pa) {
     put_dec(banks);
     puts_(" total_mib=");
     put_dec(total_bytes >> 20);
+    puts_(" reserved_regions=");
+    put_dec(rsv_regions);
     puts_("\n");
 }
 
@@ -367,7 +488,7 @@ void primary_main(uint64_t fdt_pa) {
     puts_("\nM1 hello-el2 board=" BOARD_NAME " image=");
     put_hex((uintptr_t)primary_main);
     puts_("\n");
-    print_memory_banks((uintptr_t)fdt_pa);
+    print_fdt_memory_map((uintptr_t)fdt_pa);
 
     const int64_t version = psci_call(PSCI_VERSION, 0, 0, 0);
     puts_("M1 psci version=");

@@ -7,7 +7,9 @@ later milestones assume about the board before any XNU code runs:
 - the ID registers of all eight cores, and per core the M1 checks: EL2, 16 KiB translation granule, no
   pointer authentication, LSE atomics, `CNTFRQ_EL0` = 24 MHz;
 - PSCI version and `CPU_ON` on each secondary core (the boot core is a Cortex-A55, MPIDR `0x000`);
-- the DRAM banks U-Boot writes into the device tree it passes (`/memory` `reg`), which M2's memory map needs.
+- the memory map in the device tree U-Boot passes: the DRAM banks (`/memory` `reg`), the header's
+  memreserve entries and every `/reserved-memory` region with its `no-map` flag. M2's memory map needs
+  all three, because TF-A and any OP-TEE keep memory the kernel must not touch.
 
 It runs with the MMU and caches off, prints on UART2 (`0xfeb50000`, DW 16550) at the rate U-Boot set
 (1,500,000 baud), starts one core at a time so the output never interleaves, and turns each secondary
@@ -60,5 +62,6 @@ Keep the log: it is the M1 evidence, and its line goes in `docs/rk3588/bringup-l
 | `decoded: ... tgran16=yes pac=none lse=yes` | On all eight cores | `pac=present` would contradict the A55/A76 specification: report it |
 | `cntfrq_hz=24000000` | 24 MHz | XNU's timebase in the device tree must use the real value |
 | `memory bank N` | Several banks with holes for 32 GB | This is the input for M2's kernel physical base and memory node |
+| `memreserve` / `reserved` | Firmware regions, for example TF-A's BL31 near the start of DRAM | Every `no-map` region must stay out of XNU's memory map |
 
 `FAIL` lines name the check that did not hold. A core that never reports prints `FAIL no report within timeout`.

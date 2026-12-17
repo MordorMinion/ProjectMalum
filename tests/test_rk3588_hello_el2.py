@@ -100,12 +100,49 @@ class HelloEl2Test(unittest.TestCase):
         if expect_fdt:
             self.assertIn("M1 memory bank 0: base=0x0000000040000000 size=0x0000000040000000", log)
             self.assertIn("M1 memory banks=1 total_mib=1024", log)
+            self.assertIn("M1 memreserve entries=", log)
         else:
             self.assertIn("M1 fdt=0x0000000000000000 (none or misaligned, skipped)", log)
 
     @unittest.skipUnless(QEMU, "qemu-system-aarch64 not installed")
     def test_qemu_boot_as_linux_image(self):
         self._assert_all_pass(run_until_summary(["-kernel", str(self.images["qemu"])]), expect_fdt=True)
+
+    @unittest.skipUnless(QEMU and shutil.which("dtc"), "qemu-system-aarch64 or dtc not installed")
+    def test_qemu_reports_reserved_memory(self):
+        tmp = Path(self.tmp.name)
+        subprocess.run([QEMU, *QEMU_BASE, "-machine", f"dumpdtb={tmp / 'virt.dtb'}"], check=True,
+                       capture_output=True)
+        dts = subprocess.run(["dtc", "-q", "-I", "dtb", "-O", "dts", str(tmp / "virt.dtb")], check=True,
+                             capture_output=True, text=True).stdout
+        dts = dts.replace("/dts-v1/;", "/dts-v1/;\n/memreserve/ 0x7f000000 0x1000;\n/memreserve/ 0x7f100000 0x20000;", 1)
+        rsv = """
+	reserved-memory {
+		#address-cells = <0x02>;
+		#size-cells = <0x02>;
+		ranges;
+		tfa@40010000 { reg = <0x00 0x40010000 0x00 0x10000>; no-map; };
+		optee@7e000000 { reg = <0x00 0x7e000000 0x00 0x200000>, <0x00 0x7e400000 0x00 0x1000>; no-map; };
+		linux,cma { compatible = "shared-dma-pool"; reusable; size = <0x00 0x1000000>; };
+	};
+"""
+        root_end = dts.rstrip().rindex("};")
+        (tmp / "virt-rsv.dts").write_text(dts[:root_end] + rsv + dts[root_end:])
+        subprocess.run(["dtc", "-q", "-I", "dts", "-O", "dtb", "-o", str(tmp / "virt-rsv.dtb"),
+                        str(tmp / "virt-rsv.dts")], check=True)
+        log = run_until_summary(["-kernel", str(self.images["qemu"]), "-dtb", str(tmp / "virt-rsv.dtb")])
+        self._assert_all_pass(log, expect_fdt=True)
+        for line in (
+            "M1 memreserve 0: base=0x000000007f000000 size=0x0000000000001000 end=0x000000007f001000",
+            "M1 memreserve 1: base=0x000000007f100000 size=0x0000000000020000 end=0x000000007f120000",
+            "M1 memreserve entries=2",
+            "M1 reserved tfa@40010000: base=0x0000000040010000 size=0x0000000000010000 end=0x0000000040020000 no-map",
+            "M1 reserved optee@7e000000: base=0x000000007e000000 size=0x0000000000200000 end=0x000000007e200000 no-map",
+            "M1 reserved optee@7e000000: base=0x000000007e400000 size=0x0000000000001000 end=0x000000007e401000 no-map",
+            "M1 reserved linux,cma: dynamic size=0x0000000001000000",
+            "reserved_regions=3",
+        ):
+            self.assertIn(line, log)
 
     @unittest.skipUnless(QEMU, "qemu-system-aarch64 not installed")
     def test_qemu_boot_at_moved_address(self):

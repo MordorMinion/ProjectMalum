@@ -23,6 +23,7 @@ by `malum_xlate.py`; EL1 shim 5,311 B injected at `0xfffffe0008d80000`.
 
 ## M1 notes
 
-- `bringup/hello-el2` is built and checked in QEMU only. The board run (`hello-el2-rk3588.img`,
-  `f4d12766183d47095d12c5b22075d3841ce6d9e8895dbe4bf84c162135a4afab` at the time of writing) is pending:
-  Orange Pi 5 Plus, 32 GB, mainline U-Boot.
+- `bringup/hello-el2` is built and checked in QEMU only. It also reports the FDT memreserve entries and
+  `/reserved-memory` regions (checked in QEMU with a test DTB carrying both). The board run is pending
+  (Orange Pi 5 Plus, 32 GB, mainline U-Boot; serial adapter on order); record the image sha256 `build.py`
+  prints with the result.
