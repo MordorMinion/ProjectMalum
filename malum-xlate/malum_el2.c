@@ -19,7 +19,10 @@
 #define GICD_BASE 0x107fff9000ULL
 #define GICC_BASE 0x107fffa000ULL
 #else
-#define UART_BASE 0x09000000ULL
+#ifndef MALUM_UART_BASE
+#define MALUM_UART_BASE 0x09000000ULL /* QEMU virt PL011 */
+#endif
+#define UART_BASE MALUM_UART_BASE
 #endif
 
 #define KERNEL_ENTRY_PA (0x43004000ULL + (0x09ed0480ULL - 0x07004000ULL))
@@ -48,10 +51,20 @@ static volatile uint32_t g_relay_active[MAX_CPUS];
 static volatile uint64_t g_relay_pulses[MAX_CPUS];
 
 static inline void uart_putc(char c) {
+#ifdef MALUM_UART_16550
+    /* DesignWare APB 16550 with 32-bit registers at a 4-byte stride (RK3588): THR +0x00, LSR +0x14;
+     * wait for LSR.THRE (bit 5). */
+    volatile uint32_t *thr = (volatile uint32_t *)(UART_BASE + 0x00);
+    volatile uint32_t *lsr = (volatile uint32_t *)(UART_BASE + 0x14);
+    while (!(*lsr & (1u << 5))) {
+    }
+    *thr = (uint32_t)(unsigned char)c;
+#else
     volatile uint32_t *dr = (volatile uint32_t *)(UART_BASE + 0x00);
     volatile uint32_t *fr = (volatile uint32_t *)(UART_BASE + 0x18);
     while (*fr & (1u << 5)) {}
     *dr = (uint32_t)(unsigned char)c;
+#endif
 }
 
 static void uart_puts(const char *s) {
