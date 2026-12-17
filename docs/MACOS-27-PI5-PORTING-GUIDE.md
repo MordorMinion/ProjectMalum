@@ -123,7 +123,7 @@ Because `vma2` uses standard ARM architecture (`EL1`, `PSCI`, `GICv3`, `PL011`, 
 - `pack_pi5_vma2.py` — Bare-metal Raspberry Pi 5 (`BCM2712`) netboot packer (`kernel_2712.img`, 64-byte `ARM\x64` header, VideoCore HDMI framebuffer mailbox query, BCM2712 `54 MHz` timer, `pl031-rtc` → `SYS_TIMER 0x10_7c00_3000`, full 4-core SMP & 7 GiB RAM).
 - `pi5_kext/` — Freestanding C++20 Raspberry Pi 5 (`BCM2712`) driver suite (VideoCore mailbox + thermal watchdog, 50 MHz SDHCI, V3D 7.1.7 `IOGPU`, `IOBootFramebuffer`).
 - `air2v3d/` — Clean-room C++20 Apple Metal AIR → Mesa NIR → V3D 7.1.7 QPU shader compiler (`33/33` SkyLight shaders compiled offline).
-- `boot_vma2_qemu.py` & `boot_vma2_pcie.py` — Reproducible QEMU `-cpu cortex-a76` boot & test harnesses (supports both default GICv3 and `--gicv2` Pi 5 GIC-400 mode).
+- `boot_vma2_qemu.py` — QEMU virt `-cpu cortex-a76` (EL2, GICv3) boot of the translated kernelcache and APFS restore ramdisk to a single-user shell, using `malum_pack.py`'s memory layout (see [`malum-xlate/README.md`](../malum-xlate/README.md#booting-in-qemu)). `arm64/macos27-pi5/boot_vma2_pcie.py` is the historical PCIe/GICv2m harness.
 
 ### Bare-Metal Raspberry Pi 5 Hardware Notes (Empirically Verified!)
 - **RTC Requirement (`pl031-rtc`):** Dropping `/arm-io/pl031-rtc` stalls `bsd_init` waiting for `IORTC` before `mbinit`. Pointing `pl031-rtc` to BCM2712's read-only 1 MHz `SYS_TIMER` (`0x10_7c00_3000`) immediately unblocks `mbinit`, `dlil_init`, `APFS`, and `IOSurfaceRoot`.
