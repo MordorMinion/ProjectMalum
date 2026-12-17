@@ -8,6 +8,7 @@ and are never committed.
 | --- | --- | --- | --- | --- | --- | --- |
 | 2026-12-17 | M0 | QEMU 10.0.13 virt, `cortex-a76` x4, EL2, GICv3, 4 GiB | `db09bc9f0b947c02` | `a7d335d588797260` | Single-user shell after 37 s. `hw.ncpu: 4`, `hw.activecpu: 4`, `hw.pagesize: 16384`, `hw.memsize: 3154116608`; IOClass `AppleARMGICv3` matched `ARM,gicv3`; root `/dev/disk1s1` (APFS ramdisk, read-only) | `localhost:/ root#` answering `uname`, `sysctl`, `ioreg`, `mount` |
 | 2026-12-17 | M1 | QEMU 10.0.13 virt, `cortex-a76` x4, EL2, GICv3, 1 GiB; `hello-el2-qemu.img` (`8dcaee74417e05af`) | — | — | `M1 SUMMARY board=qemu-virt cores=4 pass=4 fail=0`, at the `-kernel` address and loaded at `0x47e00000`; PSCI 1.1; `SYSTEM_RESET` on `r` reboots | `M1 DONE` |
+| 2026-12-17 | M2 prep | QEMU 10.0.13 virt, `-smp 113` (RK3588 MPIDR layout), one-CPU device tree, vCPU 0 as the boot A55; `bringup/qemu-gicv3/rk3588_affinity.py` | `db09bc9f0b947c02` | `a7d335d588797260` | Single-user shell after 55 s | `localhost:/ root#` |
 
 Kernelcache `kernelcache.release.vma2` from the IPSW: `bf8ef63d829e72a0`. Translation: 538,707 instructions rewritten
 by `malum_xlate.py`; EL1 shim 5,311 B injected at `0xfffffe0008d80000`.
@@ -27,3 +28,4 @@ by `malum_xlate.py`; EL1 shim 5,311 B injected at `0xfffffe0008d80000`.
   `/reserved-memory` regions (checked in QEMU with a test DTB carrying both). The board run is pending
   (Orange Pi 5 Plus, 32 GB, mainline U-Boot; serial adapter on order); record the image sha256 `build.py`
   prints with the result.
+- The A76 hand-off is deferred to M5 by `docs/rk3588/cpu-affinity-and-gic.md` (proposed).
