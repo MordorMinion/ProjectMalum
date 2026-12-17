@@ -1,0 +1,423 @@
+/* hello-el2: M1 bare-metal check of the RK3588 boot environment.
+ *
+ * Runs from U-Boot's booti with the MMU and caches off. Every access is to Device memory, so the code
+ * avoids atomics and unaligned accesses (-mstrict-align) and reads the FDT a byte at a time. The boot
+ * core prints the FDT /memory banks, then starts each other core through PSCI CPU_ON one at a time; each
+ * core dumps its ID registers and checks the M1 exit criteria, then turns itself off with PSCI CPU_OFF. */
+#include <stdint.h>
+#include "board.h"
+
+#define PSCI_VERSION 0x84000000UL
+#define PSCI_CPU_OFF 0x84000002UL
+#define PSCI_CPU_ON 0xc4000003UL
+#define PSCI_FEATURES 0x8400000aUL
+#define PSCI_SYSTEM_RESET 0x84000009UL
+#define MPIDR_AFF_MASK 0xff00ffffffUL
+#define SECONDARY_TIMEOUT_MS 1000
+
+extern char secondary_entry[] __attribute__((visibility("hidden")));
+
+static const uint64_t secondary_mpidrs[] = SECONDARY_MPIDRS;
+#define NUM_MPIDRS (sizeof(secondary_mpidrs) / sizeof(secondary_mpidrs[0]))
+_Static_assert(NUM_MPIDRS < MAX_SLOTS, "one stack slot per started core plus the boot core");
+
+/* Written by a secondary core, polled by the boot core: 0 running, 1 passed, 2 failed. */
+static volatile uint32_t slot_state[MAX_SLOTS];
+
+#define READ_SYSREG(reg)                                                                                     \
+    ({                                                                                                       \
+        uint64_t v_;                                                                                         \
+        __asm__ volatile("mrs %0, " #reg : "=r"(v_));                                                        \
+        v_;                                                                                                  \
+    })
+
+/* ---- UART ---- */
+
+static inline void mmio_write32(uintptr_t addr, uint32_t v) {
+    *(volatile uint32_t *)addr = v;
+}
+static inline uint32_t mmio_read32(uintptr_t addr) {
+    return *(volatile uint32_t *)addr;
+}
+
+#if defined(UART_16550)
+#define UART_THR 0x00
+#define UART_RBR 0x00
+#define UART_LSR 0x14 /* register 5 << reg-shift 2 */
+#define LSR_DR (1u << 0)
+#define LSR_THRE (1u << 5)
+#define LSR_TEMT (1u << 6)
+static void uart_putc_raw(char c) {
+    while (!(mmio_read32(UART_BASE + UART_LSR) & LSR_THRE)) {
+    }
+    mmio_write32(UART_BASE + UART_THR, (uint8_t)c);
+}
+static int uart_getc_nonblock(void) {
+    return (mmio_read32(UART_BASE + UART_LSR) & LSR_DR) ? (int)(mmio_read32(UART_BASE + UART_RBR) & 0xff)
+                                                        : -1;
+}
+static void uart_flush(void) {
+    while (!(mmio_read32(UART_BASE + UART_LSR) & LSR_TEMT)) {
+    }
+}
+#elif defined(UART_PL011)
+#define UART_DR 0x00
+#define UART_FR 0x18
+#define FR_RXFE (1u << 4)
+#define FR_TXFF (1u << 5)
+#define FR_BUSY (1u << 3)
+static void uart_putc_raw(char c) {
+    while (mmio_read32(UART_BASE + UART_FR) & FR_TXFF) {
+    }
+    mmio_write32(UART_BASE + UART_DR, (uint8_t)c);
+}
+static int uart_getc_nonblock(void) {
+    return (mmio_read32(UART_BASE + UART_FR) & FR_RXFE) ? -1 : (int)(mmio_read32(UART_BASE + UART_DR) & 0xff);
+}
+static void uart_flush(void) {
+    while (mmio_read32(UART_BASE + UART_FR) & FR_BUSY) {
+    }
+}
+#endif
+
+static void puts_(const char *s) {
+    for (; *s; s++) {
+        if (*s == '\n') uart_putc_raw('\r');
+        uart_putc_raw(*s);
+    }
+}
+
+static void put_hex(uint64_t v) {
+    puts_("0x");
+    for (int shift = 60; shift >= 0; shift -= 4)
+        uart_putc_raw("0123456789abcdef"[(v >> shift) & 0xf]);
+}
+
+static void put_dec(uint64_t v) {
+    char buf[21];
+    int i = 20;
+    buf[i] = '\0';
+    do {
+        buf[--i] = (char)('0' + v % 10);
+        v /= 10;
+    } while (v);
+    puts_(&buf[i]);
+}
+
+static void put_sdec(int64_t v) {
+    if (v < 0) {
+        uart_putc_raw('-');
+        put_dec((uint64_t)(-(v + 1)) + 1);
+    } else {
+        put_dec((uint64_t)v);
+    }
+}
+
+/* ---- PSCI over SMC (SMCCC: x4-x17 may be clobbered by pre-1.1 firmware) ---- */
+
+static int64_t psci_call(uint64_t fid, uint64_t a1, uint64_t a2, uint64_t a3) {
+    register uint64_t x0 __asm__("x0") = fid;
+    register uint64_t x1 __asm__("x1") = a1;
+    register uint64_t x2 __asm__("x2") = a2;
+    register uint64_t x3 __asm__("x3") = a3;
+    __asm__ volatile("smc #0"
+                     : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3)
+                     :
+                     : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16",
+                       "x17", "memory");
+    return (int64_t)x0;
+}
+
+/* ---- Time ---- */
+
+static uint64_t now_ticks(void) {
+    __asm__ volatile("isb" ::: "memory");
+    return READ_SYSREG(cntpct_el0);
+}
+
+/* ---- FDT /memory banks ---- */
+
+static uint32_t be32(const volatile uint8_t *p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
+
+static int name_is(const volatile uint8_t *s, const char *want, int allow_unit) {
+    for (; *want; s++, want++)
+        if (*s != (uint8_t)*want) return 0;
+    return *s == '\0' || (allow_unit && *s == '@');
+}
+
+static uint64_t read_cells(const volatile uint8_t *p, uint32_t cells) {
+    uint64_t v = 0;
+    for (uint32_t i = 0; i < cells; i++)
+        v = (v << 32) | be32(p + 4 * i);
+    return v;
+}
+
+#define FDT_MAGIC 0xd00dfeedu
+#define FDT_BEGIN_NODE 1u
+#define FDT_END_NODE 2u
+#define FDT_PROP 3u
+#define FDT_NOP 4u
+#define FDT_END 9u
+#define FDT_MAX_SIZE (2u << 20)
+
+static void print_memory_banks(uintptr_t fdt_pa) {
+    puts_("M1 fdt=");
+    put_hex(fdt_pa);
+    if (fdt_pa == 0 || (fdt_pa & 7)) {
+        puts_(" (none or misaligned, skipped)\n");
+        return;
+    }
+    const volatile uint8_t *fdt = (const volatile uint8_t *)fdt_pa;
+    const uint32_t total = be32(fdt + 4), off_struct = be32(fdt + 8), off_strings = be32(fdt + 12);
+    const uint32_t size_struct = be32(fdt + 36);
+    if (be32(fdt) != FDT_MAGIC || total > FDT_MAX_SIZE || off_struct >= total || off_strings >= total ||
+        size_struct > total - off_struct) {
+        puts_(" (bad FDT header, skipped)\n");
+        return;
+    }
+    puts_(" size=");
+    put_dec(total);
+    puts_("\n");
+
+    uint32_t addr_cells = 2, size_cells = 2, depth = 0, in_memory = 0, banks = 0;
+    uint64_t total_bytes = 0;
+    uint32_t pos = off_struct;
+    const uint32_t end = off_struct + size_struct;
+    while (pos + 4 <= end) {
+        const uint32_t token = be32(fdt + pos);
+        pos += 4;
+        if (token == FDT_BEGIN_NODE) {
+            const volatile uint8_t *name = fdt + pos;
+            uint32_t len = 0;
+            while (pos + len < end && name[len])
+                len++;
+            depth++;
+            in_memory = depth == 2 && name_is(name, "memory", 1);
+            pos += (len + 4) & ~3u;
+        } else if (token == FDT_END_NODE) {
+            if (depth == 0) break;
+            depth--;
+            in_memory = 0;
+        } else if (token == FDT_PROP) {
+            if (pos + 8 > end) break;
+            const uint32_t len = be32(fdt + pos), nameoff = be32(fdt + pos + 4);
+            const volatile uint8_t *val = fdt + pos + 8;
+            if (len > end - pos - 8 || nameoff >= total - off_strings) break;
+            const volatile uint8_t *pname = fdt + off_strings + nameoff;
+            if (depth == 1 && len == 4 && name_is(pname, "#address-cells", 0)) addr_cells = be32(val);
+            if (depth == 1 && len == 4 && name_is(pname, "#size-cells", 0)) size_cells = be32(val);
+            if (in_memory && name_is(pname, "reg", 0) && addr_cells >= 1 && addr_cells <= 2 &&
+                size_cells >= 1 && size_cells <= 2) {
+                const uint32_t entry = 4 * (addr_cells + size_cells);
+                for (uint32_t o = 0; o + entry <= len; o += entry) {
+                    const uint64_t base = read_cells(val + o, addr_cells);
+                    const uint64_t size = read_cells(val + o + 4 * addr_cells, size_cells);
+                    puts_("M1 memory bank ");
+                    put_dec(banks++);
+                    puts_(": base=");
+                    put_hex(base);
+                    puts_(" size=");
+                    put_hex(size);
+                    puts_(" end=");
+                    put_hex(base + size);
+                    puts_("\n");
+                    total_bytes += size;
+                }
+            }
+            pos += 8 + ((len + 3) & ~3u);
+        } else if (token == FDT_NOP) {
+            continue;
+        } else {
+            break; /* FDT_END or an unknown token */
+        }
+    }
+    puts_("M1 memory banks=");
+    put_dec(banks);
+    puts_(" total_mib=");
+    put_dec(total_bytes >> 20);
+    puts_("\n");
+}
+
+/* ---- Per-core register dump and M1 checks ---- */
+
+static void print_reg(uint32_t slot, const char *name, uint64_t v) {
+    puts_("M1 cpu");
+    put_dec(slot);
+    puts_(" ");
+    puts_(name);
+    puts_("=");
+    put_hex(v);
+    puts_("\n");
+}
+
+static const char *core_name(uint64_t midr) {
+    if (((midr >> 24) & 0xff) != 0x41) return "unknown";
+    switch ((midr >> 4) & 0xfff) {
+    case 0xd05:
+        return "Cortex-A55";
+    case 0xd0b:
+        return "Cortex-A76";
+    default:
+        return "Arm, unknown part";
+    }
+}
+
+static int check(uint32_t slot, const char *what, int ok) {
+    if (!ok) {
+        puts_("M1 cpu");
+        put_dec(slot);
+        puts_(" FAIL ");
+        puts_(what);
+        puts_("\n");
+    }
+    return ok;
+}
+
+/* Returns 1 if every M1 exit criterion holds on this core. */
+static int dump_and_check(uint32_t slot) {
+    const uint64_t midr = READ_SYSREG(midr_el1), mpidr = READ_SYSREG(mpidr_el1);
+    const uint64_t el = (READ_SYSREG(CurrentEL) >> 2) & 3;
+    const uint64_t pfr0 = READ_SYSREG(id_aa64pfr0_el1), isar0 = READ_SYSREG(id_aa64isar0_el1);
+    const uint64_t isar1 = READ_SYSREG(id_aa64isar1_el1),
+                   isar2 = READ_SYSREG(S3_0_C0_C6_2); /* ID_AA64ISAR2_EL1 */
+    const uint64_t mmfr0 = READ_SYSREG(id_aa64mmfr0_el1), cntfrq = READ_SYSREG(cntfrq_el0);
+
+    puts_("M1 cpu");
+    put_dec(slot);
+    puts_(" mpidr=");
+    put_hex(mpidr);
+    puts_(" ");
+    puts_(core_name(midr));
+    puts_(" r");
+    put_dec((midr >> 20) & 0xf);
+    puts_("p");
+    put_dec(midr & 0xf);
+    puts_(" CurrentEL=");
+    put_dec(el);
+    puts_("\n");
+    print_reg(slot, "MIDR_EL1", midr);
+    print_reg(slot, "REVIDR_EL1", READ_SYSREG(revidr_el1));
+    if (el >= 2) {
+        print_reg(slot, "SCTLR_EL2", READ_SYSREG(sctlr_el2));
+        print_reg(slot, "HCR_EL2", READ_SYSREG(hcr_el2));
+    }
+    print_reg(slot, "ID_AA64PFR0_EL1", pfr0);
+    print_reg(slot, "ID_AA64PFR1_EL1", READ_SYSREG(id_aa64pfr1_el1));
+    print_reg(slot, "ID_AA64ISAR0_EL1", isar0);
+    print_reg(slot, "ID_AA64ISAR1_EL1", isar1);
+    print_reg(slot, "ID_AA64ISAR2_EL1", isar2);
+    print_reg(slot, "ID_AA64MMFR0_EL1", mmfr0);
+    print_reg(slot, "ID_AA64MMFR1_EL1", READ_SYSREG(id_aa64mmfr1_el1));
+    print_reg(slot, "ID_AA64MMFR2_EL1", READ_SYSREG(id_aa64mmfr2_el1));
+    print_reg(slot, "CTR_EL0", READ_SYSREG(ctr_el0));
+    print_reg(slot, "CLIDR_EL1", READ_SYSREG(clidr_el1));
+    print_reg(slot, "CNTFRQ_EL0", cntfrq);
+
+    static const uint8_t pa_bits[] = {32, 36, 40, 42, 44, 48, 52};
+    const uint64_t parange = mmfr0 & 0xf, tgran16 = (mmfr0 >> 20) & 0xf, atomics = (isar0 >> 20) & 0xf;
+    const uint64_t pac = ((isar1 >> 4) & 0xf) | ((isar1 >> 8) & 0xf) | ((isar1 >> 24) & 0xf) |
+                         ((isar1 >> 28) & 0xf) | ((isar2 >> 12) & 0xf) | ((isar2 >> 8) & 0xf);
+    puts_("M1 cpu");
+    put_dec(slot);
+    puts_(" decoded: pa_bits=");
+    put_dec(parange < sizeof(pa_bits) ? pa_bits[parange] : 0);
+    puts_(tgran16 ? " tgran16=yes" : " tgran16=no");
+    puts_(pac ? " pac=present" : " pac=none");
+    puts_(atomics >= 2 ? " lse=yes" : " lse=no");
+    puts_(((pfr0 >> 24) & 0xf) ? " gic_sysreg=yes" : " gic_sysreg=no");
+    puts_(" cntfrq_hz=");
+    put_dec(cntfrq);
+    puts_("\n");
+
+    int ok = check(slot, "CurrentEL is not 2", el == 2);
+    ok &= check(slot, "no 16 KiB translation granule (ID_AA64MMFR0_EL1.TGran16)", tgran16 != 0);
+    ok &= check(slot, "pointer authentication present (expected none on this SoC)", pac == 0);
+    ok &= check(slot, "no LSE atomics (ID_AA64ISAR0_EL1.Atomic < 2)", atomics >= 2);
+    ok &= check(slot, "CNTFRQ_EL0 differs from the expected board timer rate", cntfrq == EXPECT_CNTFRQ);
+    puts_("M1 cpu");
+    put_dec(slot);
+    puts_(ok ? " verdict=PASS\n" : " verdict=FAIL\n");
+    return ok;
+}
+
+void secondary_main(uint64_t slot) {
+    const int ok = dump_and_check((uint32_t)slot);
+    slot_state[slot] = ok ? 1 : 2;
+    __asm__ volatile("dsb sy" ::: "memory");
+    psci_call(PSCI_CPU_OFF, 0, 0, 0); /* does not return on success */
+}
+
+static void reset_prompt(void) {
+    puts_("M1 DONE. Send 'r' to reset the board (PSCI SYSTEM_RESET).\n");
+    for (;;) {
+        if (uart_getc_nonblock() == 'r') {
+            puts_("M1 resetting\n");
+            uart_flush();
+            const int64_t rc = psci_call(PSCI_SYSTEM_RESET, 0, 0, 0);
+            puts_("M1 SYSTEM_RESET returned ");
+            put_sdec(rc);
+            puts_("\n");
+        }
+    }
+}
+
+void primary_main(uint64_t fdt_pa) {
+    puts_("\nM1 hello-el2 board=" BOARD_NAME " image=");
+    put_hex((uintptr_t)primary_main);
+    puts_("\n");
+    print_memory_banks((uintptr_t)fdt_pa);
+
+    const int64_t version = psci_call(PSCI_VERSION, 0, 0, 0);
+    puts_("M1 psci version=");
+    put_dec(((uint64_t)version >> 16) & 0xffff);
+    puts_(".");
+    put_dec((uint64_t)version & 0xffff);
+    puts_(" cpu_on_feature=");
+    put_sdec(psci_call(PSCI_FEATURES, PSCI_CPU_ON, 0, 0));
+    puts_("\n");
+
+    uint32_t cores = 1, passed = (uint32_t)dump_and_check(0);
+    const uint64_t self = READ_SYSREG(mpidr_el1) & MPIDR_AFF_MASK;
+    const uint64_t freq = READ_SYSREG(cntfrq_el0);
+    const uint64_t timeout_ticks = (freq ? freq : EXPECT_CNTFRQ) / 1000 * SECONDARY_TIMEOUT_MS;
+    uint32_t slot = 0;
+    for (uint32_t i = 0; i < NUM_MPIDRS; i++) {
+        const uint64_t target = secondary_mpidrs[i];
+        if (target == self) continue;
+        slot++;
+        slot_state[slot] = 0;
+        __asm__ volatile("dsb sy" ::: "memory");
+        /* The started core owns the UART until it reports, so nothing is printed between CPU_ON and then. */
+        puts_("M1 cpu_on mpidr=");
+        put_hex(target);
+        puts_(" slot=");
+        put_dec(slot);
+        puts_("\n");
+        uart_flush();
+        const int64_t rc = psci_call(PSCI_CPU_ON, target, (uintptr_t)secondary_entry, slot);
+        cores++;
+        uint32_t state = 0;
+        if (rc == 0) {
+            const uint64_t start = now_ticks();
+            while ((state = slot_state[slot]) == 0 && now_ticks() - start < timeout_ticks) {
+                __asm__ volatile("dc civac, %0\n\tdsb sy" ::"r"(&slot_state[slot]) : "memory");
+            }
+        }
+        puts_("M1 cpu_on slot=");
+        put_dec(slot);
+        puts_(" rc=");
+        put_sdec(rc);
+        puts_(rc != 0 ? " FAIL CPU_ON refused\n" : state == 0 ? " FAIL no report within timeout\n" : "\n");
+        passed += state == 1;
+    }
+    puts_("M1 SUMMARY board=" BOARD_NAME " cores=");
+    put_dec(cores);
+    puts_(" pass=");
+    put_dec(passed);
+    puts_(" fail=");
+    put_dec(cores - passed);
+    puts_("\n");
+    reset_prompt();
+}
