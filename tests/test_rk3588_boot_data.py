@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""boards/rk3588-common/rk3588_boot_data.py: layout rules, and the device tree and boot_args it builds from
+the stock 26B131 DeviceTree.vma2macosap.bin (skipped when that Apple input is absent)."""
+from __future__ import annotations
+
+import struct
+import sys
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT / "boards" / "rk3588-common"))
+import rk3588_boot_data as rk  # noqa: E402
+from appledt import DeviceTree  # noqa: E402  (path added by rk3588_boot_data)
+from malum_pack import KC_PA  # noqa: E402
+
+RD_LEN = 358 * 1024 * 1024
+TC_LEN = 0x5AB0
+
+
+class Layout(unittest.TestCase):
+    def test_default_fits_low_bank_with_ramdisk(self):
+        rk.check_layout(rk.MEM_SIZE, RD_LEN, [])
+        self.assertLessEqual(rk.PHYS_BASE + rk.MEM_SIZE, rk.DRAM_LOW_END)
+
+    def test_malum_pi_default_runs_into_mmio(self):
+        with self.assertRaisesRegex(rk.LayoutError, "past the low DRAM bank end"):
+            rk.check_layout(0xBC000000, 0, [])
+
+    def test_unaligned_or_empty_size_rejected(self):
+        for size in (0, -0x4000, rk.MEM_SIZE + 0x1000):
+            with self.subTest(size=size), self.assertRaisesRegex(rk.LayoutError, "multiple of 16 KiB"):
+                rk.check_layout(size, 0, [])
+
+    def test_ramdisk_beyond_memory_rejected(self):
+        small = rk.RD_PA - rk.PHYS_BASE + 0x40_0000
+        with self.assertRaisesRegex(rk.LayoutError, "ramdisk ends"):
+            rk.check_layout(small, RD_LEN, [])
+
+    def test_firmware_regions(self):
+        mem_end = rk.PHYS_BASE + rk.MEM_SIZE
+        fine = [(0x0004_0000, 0x10_0000), (0x0840_0000, 0x200_0000), (mem_end, 0x10_0000), (0x1_0000_0000, 0x1000)]
+        rk.check_layout(rk.MEM_SIZE, RD_LEN, fine)
+        for bad in ((rk.EL2_PA, 0x1000), (rk.MALUM_LOW - 0x1000, 0x2000), (mem_end - 0x1000, 0x1000),
+                    (KC_PA, 0x10)):
+            with self.subTest(region=[hex(v) for v in bad]), self.assertRaisesRegex(rk.LayoutError, "overlaps"):
+                rk.check_layout(rk.MEM_SIZE, RD_LEN, [bad])
+        with self.assertRaisesRegex(rk.LayoutError, "invalid reserved"):
+            rk.check_layout(rk.MEM_SIZE, 0, [(0x1000, 0)])
+
+    def test_parse_region(self):
+        self.assertEqual(rk.parse_region("0x40000:0x10000"), (0x40000, 0x10000))
+        with self.assertRaises(Exception):
+            rk.parse_region("0x40000")
+
+
+@unittest.skipUnless(rk.DT_IN.is_file(), f"{rk.DT_IN} not extracted")
+class DeviceTreeContents(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.stock = rk.DT_IN.read_bytes()
+        cls.blob = rk.build_device_tree(cls.stock, rk.ORANGEPI_5_PLUS, rk.MEM_SIZE, TC_LEN, RD_LEN, bytes(256))
+        cls.dt = DeviceTree(cls.blob)
+
+    def u64s(self, path, prop):
+        value = self.dt.get(path, prop)
+        return list(struct.unpack(f"<{len(value) // 8}Q", value))
+
+    def test_deterministic_for_fixed_seed(self):
+        again = rk.build_device_tree(self.stock, rk.ORANGEPI_5_PLUS, rk.MEM_SIZE, TC_LEN, RD_LEN, bytes(256))
+        self.assertEqual(again, self.blob)
+
+    def test_single_boot_cpu(self):
+        self.assertEqual(self.dt.children["/device-tree/cpus"], ["/device-tree/cpus/cpu0"])
+        cpu0 = "/device-tree/cpus/cpu0"
+        self.assertEqual(self.dt.get(cpu0, "reg"), struct.pack("<I", 0))
+        self.assertEqual(self.dt.get(cpu0, "state"), b"running\x00")
+        for prop in ("timebase-frequency", "fixed-frequency"):
+            self.assertEqual(self.u64s(cpu0, prop), [24_000_000])
+        self.assertEqual(self.dt.get("/device-tree", "clock-frequency"), struct.pack("<I", 24_000_000))
+
+    def test_mmio_addresses(self):
+        self.assertEqual(self.u64s("/device-tree/arm-io", "ranges"), [0, 0xF000_0000, 0x1000_0000])
+        base = 0xF000_0000
+        uart, size = self.u64s("/device-tree/arm-io/uart0", "reg")
+        self.assertEqual((base + uart, size), (0xFEB5_0000, 0x1000))
+        gic = self.u64s("/device-tree/arm-io/gic", "reg")
+        self.assertEqual([base + gic[0], gic[1], base + gic[2], gic[3], base + gic[4], gic[5]],
+                         [0xFE60_0000, 0x1_0000, 0xFE68_0000, 0x10_0000, 0xFE64_0000, 0x2_0000])
+        self.assertEqual(gic[3] % 0x2_0000, 0, "AppleARMGICv3 panics unless GICR is a multiple of 128 KiB")
+        self.assertIn(b"ARM,gicv3", self.dt.get("/device-tree/arm-io/gic", "compatible"))
+
+    def test_no_stock_device_left_in_the_mmio_window(self):
+        # Every remaining /arm-io child with a reg is one we placed; the rest would hit RK3588 peripherals.
+        with_reg = [c.rsplit("/", 1)[1] for c in self.dt.children["/device-tree/arm-io"] if "reg" in self.dt.nodes[c]]
+        self.assertEqual(sorted(with_reg), ["gic", "uart0"])
+        self.assertNotIn("/device-tree/port-virtual-1", self.dt.children["/device-tree"])
+
+    def test_memory_and_ramdisk(self):
+        self.assertEqual(self.u64s("/device-tree/memory", "reg"), [rk.PHYS_BASE, rk.MEM_SIZE])
+        self.assertEqual(self.u64s("/device-tree/chosen", "dram-size"), [rk.MEM_SIZE])
+        self.assertEqual(self.u64s("/device-tree/chosen/memory-map", "TrustCache"), [rk.TC_PA, TC_LEN])
+        self.assertEqual(self.u64s("/device-tree/chosen", "boot-ramdmg-extents"), [rk.RD_PA, RD_LEN])
+        no_rd = DeviceTree(rk.build_device_tree(self.stock, rk.ORANGEPI_5_PLUS, rk.MEM_SIZE, TC_LEN, 0, bytes(256)))
+        self.assertNotIn("boot-ramdmg-extents", no_rd.nodes["/device-tree/chosen"])
+
+    def test_no_sep_or_xart(self):
+        self.assertNotIn("has-xart", self.dt.nodes.get("/device-tree/defaults", {}))
+        self.assertEqual(self.dt.get("/device-tree/product", "product-soc-name"), b"Rockchip RK3588\x00")
+
+
+class BootArgs(unittest.TestCase):
+    def test_fields(self):
+        ba = rk.build_boot_args(51884, rk.MEM_SIZE, RD_LEN, "cpus=1")
+        self.assertEqual(len(ba), 0x1000)
+        self.assertEqual(struct.unpack_from("<HH", ba, 0), (2, 2))
+        virt, phys, mem, top_kd = struct.unpack_from("<QQQQ", ba, 8)
+        self.assertEqual((virt, phys, mem), (rk.VIRT_BASE, rk.PHYS_BASE, rk.MEM_SIZE))
+        self.assertEqual(top_kd % 0x40_0000, 0)
+        self.assertGreaterEqual(top_kd, rk.RD_PA + RD_LEN)
+        self.assertEqual(struct.unpack_from("<Q", ba, 0x60)[0], rk.VIRT_BASE + rk.DT_PA - rk.PHYS_BASE)
+        self.assertEqual(struct.unpack_from("<I", ba, 0x68)[0], 51884)
+        cmdline = ba[0x6C:ba.index(b"\x00", 0x6C)].decode()
+        self.assertTrue(cmdline.startswith("debug=0x14e serial=3"))
+        self.assertTrue(cmdline.endswith("cpus=1 rd=disk1s1 -s"))
+        self.assertEqual(struct.unpack_from("<Q", ba, 0x478)[0], rk.MEM_SIZE)
+
+    def test_without_ramdisk(self):
+        ba = rk.build_boot_args(1000, rk.MEM_SIZE)
+        top_kd = struct.unpack_from("<Q", ba, 32)[0]
+        self.assertEqual(top_kd, (rk.BA_PA + 0x1_0000 + 0x3F_FFFF) & ~0x3F_FFFF)
+        self.assertNotIn(b"rd=", ba)
+
+    def test_overlong_cmdline_rejected(self):
+        with self.assertRaisesRegex(rk.LayoutError, "boot-args"):
+            rk.build_boot_args(1000, rk.MEM_SIZE, 0, "x" * 1000)
+
+
+if __name__ == "__main__":
+    unittest.main()

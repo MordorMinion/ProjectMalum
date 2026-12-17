@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""Build the Apple device tree and boot_args the vma2 kernel receives on an RK3588 board.
+
+M2 to M4 profile (docs/rk3588/cpu-affinity-and-gic.md): one CPU, the boot Cortex-A55 (MPIDR 0x000), console
+on UART2 (DW 16550, see console_16550.py), GIC-600, 24 MHz generic timer. Input is the stock
+DeviceTree.vma2macosap.bin of macOS 27.2.1 (26B131). The physical layout is Malum's (malum_pack.py), because
+the EL2 stub hard-codes it; only the memory size differs: on the RK3588 the DRAM below 4 GiB ends at
+0xf0000000, where the peripheral window starts, so Malum's default size would run into MMIO.
+
+Addresses are from the RK3588 TRM and Linux rk3588-base.dtsi, as summarised in
+docs/rk3588/M-1-unixnu-evaluation.md. The firmware's reserved memory (bringup/hello-el2 prints it) is passed
+with --reserved and must not overlap what Malum loads or the kernel manages.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import struct
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "malum-xlate"))
+from appledt import DeviceTree  # noqa: E402
+from malum_pack import BA_PA, DT_IN, DT_PA, EL2_PA, PHYS_BASE, RD_PA, TC_PA, VIRT_BASE  # noqa: E402
+from nvram import NVRAMBootSpec, empty_bank  # noqa: E402
+
+TIMER_HZ = 24_000_000
+A55_NOMINAL_HZ = 1_800_000_000  # reported clock only; the core runs at the bootloader's setting
+ARM_IO_BASE, ARM_IO_SIZE = 0xF000_0000, 0x1000_0000
+GICD = (0xFE60_0000, 0x1_0000)
+GICR_FRAME_BYTES = 0x2_0000
+GICR = (0xFE68_0000, 8 * GICR_FRAME_BYTES)  # 4 x A55 + 4 x A76; AppleARMGICv3 needs a multiple of 128 KiB
+GITS = (0xFE64_0000, 0x2_0000)  # ITS0; the third gic range, not mapped by AppleARMGICv3::mapGICMemory
+UART2 = (0xFEB5_0000, 0x1000)
+DRAM_LOW_END = 0xF000_0000
+MALUM_LOW = EL2_PA - 0x10_0000  # EL2 stub stacks sit just below EL2_PA; keep the 1 MiB below it clear
+MEM_SIZE = 0xAC00_0000  # PHYS_BASE .. 0xEEF04000
+PAGE_BYTES = 0x4000
+DROP_ARM_IO = ("pcie", "aes", "avp-ctrr", "avp-rtc", "avp-sealed-registers", "gfx", "pl061-buttons", "pvpanic",
+               "iosurface-mapper", "pl031-rtc")  # malum_pack.py's list
+# The RK3588 has no PL031. Without an RTC the kernel boots, but waits about 60 s for one and starts its
+# clock at 1970-01-01 (measured in QEMU with rk3588_profile_qemu.py).
+BASE_BOOT_ARGS = "debug=0x14e serial=3 -v -noprogressonce keepsyms=1 -vm_compressor_wk_sw"
+RD_PREBOOT_UUID = b"D10C5F4D-49C2-499F-96A2-16C7463AC473\x00"  # as malum_pack.py
+
+
+@dataclass(frozen=True)
+class Board:
+    product_name: str
+    dram_type: str
+
+
+ORANGEPI_5_PLUS = Board(product_name="Orange Pi 5 Plus", dram_type="LPDDR4X")
+
+
+class LayoutError(ValueError):
+    pass
+
+
+def check_layout(mem_size: int, rd_len: int, reserved: list[tuple[int, int]]) -> None:
+    """Reject a memory size or ramdisk that leaves the low DRAM bank, or a firmware region Malum would overwrite."""
+    if mem_size <= 0 or mem_size % PAGE_BYTES:
+        raise LayoutError(f"memory size {mem_size:#x} is not a positive multiple of 16 KiB")
+    mem_end = PHYS_BASE + mem_size
+    if mem_end > DRAM_LOW_END:
+        raise LayoutError(f"kernel memory ends at {mem_end:#x}, past the low DRAM bank end {DRAM_LOW_END:#x}")
+    if rd_len and RD_PA + rd_len > mem_end:
+        raise LayoutError(f"ramdisk ends at {RD_PA + rd_len:#x}, past kernel memory end {mem_end:#x}")
+    for base, size in reserved:
+        if size <= 0 or base < 0:
+            raise LayoutError(f"invalid reserved region {base:#x}+{size:#x}")
+        if base < mem_end and base + size > MALUM_LOW:
+            raise LayoutError(f"firmware region {base:#x}..{base + size:#x} overlaps Malum's "
+                              f"{MALUM_LOW:#x}..{mem_end:#x}")
+
+
+def _drop(dt: DeviceTree, path: str) -> None:
+    parent = path.rsplit("/", 1)[0]
+    if path in dt.children.get(parent, []):
+        dt.children[parent].remove(path)
+        dt.nodes.pop(path, None)
+        dt.children.pop(path, None)
+
+
+def build_device_tree(stock: bytes, board: Board, mem_size: int, tc_len: int, rd_len: int = 0,
+                      random_seed: bytes | None = None) -> bytes:
+    dt = DeviceTree(stock)
+    dt.resolve_placeholders()
+    dt.set_u32("/device-tree", "clock-frequency", TIMER_HZ)
+    dt.set("/device-tree", "platform-name", b"vma2macos\x00")
+    chosen = "/device-tree/chosen"
+    dt.put_u64(chosen, "dram-base", PHYS_BASE)
+    dt.put_u64(chosen, "dram-size", mem_size)
+    dt.put(chosen, "dram-type", board.dram_type.encode() + b"\x00")
+    dt.put(chosen, "random-seed", os.urandom(256) if random_seed is None else random_seed)
+    dt.put(chosen, "protected-data-access", bytes(4))
+    dt.put(chosen, "sepfw-load-at-boot", bytes(4))
+    # No SEP or iBoot System Container: has-xart must be absent, not zero (see malum_pack.py).
+    for node, prop in (("defaults", "has-xart"), ("defaults", "force-sep-nonce"), ("filesystems-props", "isc_size")):
+        dt.nodes.get(f"/device-tree/{node}", {}).pop(prop, None)
+    nv_spec = NVRAMBootSpec(format="chrp-v2", bank_size=0x4000, bank_count=1, common_end=0x2000)
+    dt.put(chosen, "nvram-proxy-data", empty_bank(nv_spec))
+    dt.put(chosen, "nvram-bank-size", struct.pack("<I", 0x4000))
+    dt.put(chosen, "nvram-bank-count", struct.pack("<I", 1))
+    dt.put(chosen, "nvram-current-bank", struct.pack("<I", 0))
+    dt.put(chosen, "nvram-total-size", struct.pack("<I", 0x4000))
+    dt.set("/device-tree/memory", "reg", struct.pack("<QQ", PHYS_BASE, mem_size))
+    dt.put(f"{chosen}/memory-map", "TrustCache", struct.pack("<QQ", TC_PA, tc_len))
+    if rd_len:
+        dt.put(chosen, "boot-ramdmg-size", struct.pack("<Q", rd_len))
+        dt.put(chosen, "boot-ramdmg-extents", struct.pack("<QQ", RD_PA, rd_len))
+        dt.put(chosen, "apfs-preboot-uuid", RD_PREBOOT_UUID)
+
+    dt.set("/device-tree/product", "product-name", board.product_name.encode() + b"\x00")
+    dt.set("/device-tree/product", "product-description", f"{board.product_name} running Project Malum".encode()
+           + b"\x00")
+    dt.put("/device-tree/product", "product-soc-name", b"Rockchip RK3588\x00")
+
+    for path in list(dt.children["/device-tree/cpus"]):
+        if path != "/device-tree/cpus/cpu0":
+            _drop(dt, path)
+    cpu0 = "/device-tree/cpus/cpu0"
+    # reg 0 is the boot A55's real MPIDR affinity: AppleARMGICv3 picks its redistributor by this value.
+    dt.set(cpu0, "reg", struct.pack("<I", 0))
+    dt.set(cpu0, "cpu-id", struct.pack("<I", 0))
+    dt.set(cpu0, "state", b"running\x00")
+    for prop in ("timebase-frequency", "fixed-frequency"):
+        dt.set(cpu0, prop, struct.pack("<Q", TIMER_HZ))
+    dt.set(cpu0, "clock-frequency", struct.pack("<Q", A55_NOMINAL_HZ))
+
+    # Children of /arm-io are addressed relative to ARM_IO_BASE (PE_get_soc_base_phys needs it non-zero).
+    dt.set("/device-tree/arm-io", "ranges", struct.pack("<QQQ", 0, ARM_IO_BASE, ARM_IO_SIZE))
+    dt.set("/device-tree/arm-io/uart0", "reg", struct.pack("<QQ", UART2[0] - ARM_IO_BASE, UART2[1]))
+    dt.set("/device-tree/arm-io/gic", "reg", struct.pack("<6Q", *(v for base, size in (GICD, GICR, GITS)
+                                                                   for v in (base - ARM_IO_BASE, size))))
+    for node in DROP_ARM_IO:
+        _drop(dt, f"/device-tree/arm-io/{node}")
+    _drop(dt, "/device-tree/port-virtual-1")
+    blob = dt.serialize()
+    if len(blob) > BA_PA - DT_PA:
+        raise LayoutError(f"DeviceTree ({len(blob)} B) overlaps boot_args at {BA_PA:#x}")
+    return blob
+
+
+def build_boot_args(dt_len: int, mem_size: int, rd_len: int = 0, extra: str = "") -> bytes:
+    """XNU boot_args v2 at BA_PA: same layout as malum_pack.py, without a boot framebuffer."""
+    loaded_end = (RD_PA + rd_len) if rd_len else (BA_PA + 0x1_0000)
+    top_kd = (loaded_end + 0x3F_FFFF) & ~0x3F_FFFF
+    ba = bytearray(0x1000)
+    struct.pack_into("<HH", ba, 0, 2, 2)
+    struct.pack_into("<QQQQ", ba, 8, VIRT_BASE, PHYS_BASE, mem_size, top_kd)
+    struct.pack_into("<Q", ba, 0x60, VIRT_BASE + (DT_PA - PHYS_BASE))
+    struct.pack_into("<I", ba, 0x68, dt_len)
+    parts = [BASE_BOOT_ARGS, extra.strip(), "rd=disk1s1 -s" if rd_len else ""]
+    cmdline = " ".join(p for p in parts if p).encode()
+    if len(cmdline) > 1023:  # CommandLine is char[1024] at 0x6c
+        raise LayoutError(f"boot-args are {len(cmdline)} bytes; XNU's CommandLine holds at most 1023 + NUL")
+    ba[0x6C:0x6C + len(cmdline)] = cmdline
+    struct.pack_into("<Q", ba, 0x478, mem_size)
+    return bytes(ba)
+
+
+def parse_region(text: str) -> tuple[int, int]:
+    base, sep, size = text.partition(":")
+    if not sep:
+        raise argparse.ArgumentTypeError(f"expected BASE:SIZE, got {text!r}")
+    return int(base, 0), int(size, 0)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--dt-in", type=Path, default=DT_IN)
+    ap.add_argument("--out-dir", type=Path, default=Path("build/work/rk3588"))
+    ap.add_argument("--mem-size", type=lambda s: int(s, 0), default=MEM_SIZE)
+    ap.add_argument("--trustcache-len", type=lambda s: int(s, 0), required=True,
+                    help="bytes of the TrustCache staged at TC_PA")
+    ap.add_argument("--ramdisk-len", type=lambda s: int(s, 0), default=0)
+    ap.add_argument("--reserved", type=parse_region, action="append", default=[],
+                    help="firmware region BASE:SIZE from the M1 report; repeatable")
+    ap.add_argument("--extra-args", default="")
+    args = ap.parse_args(argv)
+    try:
+        check_layout(args.mem_size, args.ramdisk_len, args.reserved)
+        dt_blob = build_device_tree(args.dt_in.read_bytes(), ORANGEPI_5_PLUS, args.mem_size, args.trustcache_len,
+                                    args.ramdisk_len)
+        ba_blob = build_boot_args(len(dt_blob), args.mem_size, args.ramdisk_len, args.extra_args)
+    except LayoutError as e:
+        raise SystemExit(f"rk3588_boot_data: {e}") from None
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    (args.out_dir / "rk3588.dt").write_bytes(dt_blob)
+    (args.out_dir / "rk3588_boot_args.bin").write_bytes(ba_blob)
+    print(f"[rk3588] DT {len(dt_blob)} B at {DT_PA:#x}, boot_args at {BA_PA:#x}, memory {PHYS_BASE:#x}+"
+          f"{args.mem_size:#x}, ramdisk {args.ramdisk_len >> 20} MiB -> {args.out_dir}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

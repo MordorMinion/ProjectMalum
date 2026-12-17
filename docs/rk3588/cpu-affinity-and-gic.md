@@ -42,11 +42,12 @@ then matches the Pi 5's.
 
 ## Evidence
 
-`bringup/qemu-gicv3/rk3588_affinity.py` boots the M0 kernel on QEMU virt with `-smp 113`, where vCPUs
-0, 16, ..., 112 carry the RK3588's MPIDRs and the redistributor region has 113 frames, and a one-CPU device
-tree. It reaches the single-user shell on vCPU 0 (2026-12-17, 55 s). The "No CPU for phys_id" lines are
-`kprintf` output and do not reach the serial log with these boot-args. A negative test of the A76 hand-off
-needs the stub changes of M2 and is not run yet.
+`bringup/qemu-gicv3/rk3588_profile_qemu.py` boots the M0 kernel on QEMU virt with `-smp 113`, where vCPUs
+0, 16, ..., 112 carry the RK3588's MPIDRs and the redistributor region has 113 frames, and with the
+one-CPU device tree of `boards/rk3588-common/rk3588_boot_data.py` (MMIO and timer retargeted to QEMU's).
+It reaches the single-user shell on vCPU 0 (2026-12-17). The "No CPU for phys_id" lines are `kprintf`
+output and do not reach the serial log with these boot-args. A negative test of the A76 hand-off needs
+the stub changes of M5 and is not run yet.
 
 ## Consequences
 
