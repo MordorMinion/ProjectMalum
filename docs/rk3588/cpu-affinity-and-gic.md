@@ -1,6 +1,6 @@
 # CPU affinity and the GICv3 driver on the RK3588
 
-Status: proposed 2026-12-17, changes the plan's M2 (hand-off to an A76) for M2 to M4.
+Status: accepted 2026-12-17 by the project owner. Replaces the plan's M2 hand-off to an A76 for M2 to M4.
 
 ## Context
 

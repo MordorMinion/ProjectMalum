@@ -28,4 +28,4 @@ by `malum_xlate.py`; EL1 shim 5,311 B injected at `0xfffffe0008d80000`.
   `/reserved-memory` regions (checked in QEMU with a test DTB carrying both). The board run is pending
   (Orange Pi 5 Plus, 32 GB, mainline U-Boot; serial adapter on order); record the image sha256 `build.py`
   prints with the result.
-- The A76 hand-off is deferred to M5 by `docs/rk3588/cpu-affinity-and-gic.md` (proposed).
+- The A76 hand-off is deferred to M5 by `docs/rk3588/cpu-affinity-and-gic.md` (accepted 2026-12-17).
