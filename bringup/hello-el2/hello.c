@@ -1,7 +1,11 @@
 /* hello-el2: M1 bare-metal check of the RK3588 boot environment.
  *
- * Runs from U-Boot's booti with the MMU and caches off. Every access is to Device memory, so the code
- * avoids atomics and unaligned accesses (-mstrict-align) and reads the FDT a byte at a time. The boot
+ * Two ways in. From U-Boot's booti it runs with the MMU and caches off, where every access is to Device
+ * memory, so the code avoids atomics and unaligned accesses (-mstrict-align) and reads the FDT a byte at a
+ * time. From U-Boot's go (after bootm start/loados/prep has applied the same device tree fixups as booti)
+ * it runs with U-Boot's MMU and caches on and returns to U-Boot, which saves the report buffer (below) to
+ * the SD card: see sdcard.py. Secondary cores always start with the MMU off, so the boot core cleans the
+ * image to memory before each CPU_ON and invalidates it afterwards. The boot
  * core prints the FDT memory map (banks, memreserve, /reserved-memory), then starts each other core
  * through PSCI CPU_ON one at a time; each core dumps its ID registers and checks the M1 exit criteria,
  * then turns itself off with PSCI CPU_OFF. */
@@ -31,6 +35,41 @@ static volatile uint32_t slot_state[MAX_SLOTS];
         __asm__ volatile("mrs %0, " #reg : "=r"(v_));                                                        \
         v_;                                                                                                  \
     })
+
+extern char _start[] __attribute__((visibility("hidden")));
+extern char __bss_end[] __attribute__((visibility("hidden")));
+
+/* ---- Report buffer ----
+ * Everything printed is also appended here (without the carriage returns), at the start of .bss, which
+ * hello.ld places at image offset REPORT_OFFSET. report_finish() writes "m1len=<hex>" into env[] so that a
+ * U-Boot script can `env import -t` the length and save text[] to a file. */
+#define REPORT_ENV_BYTES 0x100
+#define REPORT_TEXT_BYTES 0xff00
+static volatile struct {
+    char env[REPORT_ENV_BYTES];
+    char text[REPORT_TEXT_BYTES];
+} m1_report __attribute__((section(".bss.m1report"), aligned(64), used));
+static volatile uint32_t report_len, report_lost;
+
+static void report_putc(char c) {
+    if (c == '\r') return;
+    if (report_len < REPORT_TEXT_BYTES - 64) /* keep room for the truncation note */
+        m1_report.text[report_len++] = c;
+    else
+        report_lost++;
+}
+
+/* Clean and invalidate the whole image (code, data, report, stacks) to the point of coherency. Needed when
+ * the boot core runs with caches on (U-Boot go) and a secondary core with them off; harmless otherwise. */
+static void sync_image(void) {
+    uint64_t ctr;
+    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+    const uintptr_t line = 4u << ((ctr >> 16) & 0xf);
+    __asm__ volatile("dsb sy" ::: "memory");
+    for (uintptr_t a = (uintptr_t)_start & ~(line - 1); a < (uintptr_t)__bss_end; a += line)
+        __asm__ volatile("dc civac, %0" ::"r"(a) : "memory");
+    __asm__ volatile("dsb sy" ::: "memory");
+}
 
 /* ---- UART ---- */
 
@@ -81,17 +120,22 @@ static void uart_flush(void) {
 }
 #endif
 
+static void out_c(char c) {
+    uart_putc_raw(c);
+    report_putc(c);
+}
+
 static void puts_(const char *s) {
     for (; *s; s++) {
         if (*s == '\n') uart_putc_raw('\r');
-        uart_putc_raw(*s);
+        out_c(*s);
     }
 }
 
 static void put_hex(uint64_t v) {
     puts_("0x");
     for (int shift = 60; shift >= 0; shift -= 4)
-        uart_putc_raw("0123456789abcdef"[(v >> shift) & 0xf]);
+        out_c("0123456789abcdef"[(v >> shift) & 0xf]);
 }
 
 static void put_dec(uint64_t v) {
@@ -107,7 +151,7 @@ static void put_dec(uint64_t v) {
 
 static void put_sdec(int64_t v) {
     if (v < 0) {
-        uart_putc_raw('-');
+        out_c('-');
         put_dec((uint64_t)(-(v + 1)) + 1);
     } else {
         put_dec((uint64_t)v);
@@ -161,7 +205,7 @@ static uint64_t read_cells(const volatile uint8_t *p, uint32_t cells) {
 
 static void put_fdt_str(const volatile uint8_t *s, uint32_t max_len) {
     for (uint32_t i = 0; i < max_len && s[i]; i++)
-        uart_putc_raw((char)s[i]);
+        out_c((char)s[i]);
 }
 
 static void put_range(uint64_t base, uint64_t size) {
@@ -484,9 +528,28 @@ static void reset_prompt(void) {
     }
 }
 
-void primary_main(uint64_t fdt_pa) {
+static void report_finish(void) {
+    if (report_lost) {
+        static const char note[] = "M1 report truncated: buffer full\n";
+        for (const char *c = note; *c; c++)
+            m1_report.text[report_len++] = *c;
+    }
+    static const char key[] = "m1len=0x";
+    uint32_t i = 0;
+    for (const char *c = key; *c; c++)
+        m1_report.env[i++] = *c;
+    for (int shift = 28; shift >= 0; shift -= 4)
+        m1_report.env[i++] = "0123456789abcdef"[(report_len >> shift) & 0xf];
+    m1_report.env[i++] = '\n';
+    m1_report.env[i] = '\0';
+    sync_image();
+}
+
+static void run_m1(uint64_t fdt_pa, const char *entered_by) {
     puts_("\nM1 hello-el2 board=" BOARD_NAME " image=");
-    put_hex((uintptr_t)primary_main);
+    put_hex((uintptr_t)_start);
+    puts_(" entered_by=");
+    puts_(entered_by);
     puts_("\n");
     print_fdt_memory_map((uintptr_t)fdt_pa);
 
@@ -509,14 +572,15 @@ void primary_main(uint64_t fdt_pa) {
         if (target == self) continue;
         slot++;
         slot_state[slot] = 0;
-        __asm__ volatile("dsb sy" ::: "memory");
-        /* The started core owns the UART until it reports, so nothing is printed between CPU_ON and then. */
+        /* The started core owns the UART and the report until it reports, so nothing is printed between
+         * CPU_ON and then. */
         puts_("M1 cpu_on mpidr=");
         put_hex(target);
         puts_(" slot=");
         put_dec(slot);
         puts_("\n");
         uart_flush();
+        sync_image();
         const int64_t rc = psci_call(PSCI_CPU_ON, target, (uintptr_t)secondary_entry, slot);
         cores++;
         uint32_t state = 0;
@@ -526,6 +590,7 @@ void primary_main(uint64_t fdt_pa) {
                 __asm__ volatile("dc civac, %0\n\tdsb sy" ::"r"(&slot_state[slot]) : "memory");
             }
         }
+        sync_image(); /* drop stale lines: the core wrote the report and its state with caches off */
         puts_("M1 cpu_on slot=");
         put_dec(slot);
         puts_(" rc=");
@@ -540,5 +605,43 @@ void primary_main(uint64_t fdt_pa) {
     puts_(" fail=");
     put_dec(cores - passed);
     puts_("\n");
+}
+
+void primary_main(uint64_t fdt_pa) {
+    run_m1(fdt_pa, "booti");
+    report_finish();
     reset_prompt();
+}
+
+static int parse_hex(const char *s, uint64_t *out) {
+    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) s += 2;
+    uint64_t v = 0;
+    int digits = 0;
+    for (; *s; s++, digits++) {
+        const char c = *s;
+        const int d = c >= '0' && c <= '9'   ? c - '0'
+                      : c >= 'a' && c <= 'f' ? c - 'a' + 10
+                      : c >= 'A' && c <= 'F' ? c - 'A' + 10
+                                             : -1;
+        if (d < 0 || digits == 16) return 0;
+        v = (v << 4) | (uint64_t)d;
+    }
+    *out = v;
+    return digits > 0;
+}
+
+/* U-Boot `go <image> <fdt>`: argv[1] is the device tree address. Returns to U-Boot (start.S restores its
+ * registers) with 0 once the report is complete, 1 if the device tree address is missing. */
+int64_t go_main(int64_t argc, char *const argv[]) {
+    uint64_t fdt_pa = 0;
+    if (argc < 2 || !parse_hex(argv[1], &fdt_pa)) {
+        puts_("\nM1 FAIL started by go without a device tree address: go <image> <fdt>\n");
+        report_finish();
+        return 1;
+    }
+    run_m1(fdt_pa, "go");
+    puts_("M1 DONE. Returning to U-Boot.\n");
+    uart_flush();
+    report_finish();
+    return 0;
 }

@@ -52,6 +52,58 @@ on QEMU virt (EL2, GICv3) at the `-kernel` address and at a moved address.
 
 Keep the log: it is the M1 evidence, and its line goes in `docs/rk3588/bringup-log.md`.
 
+## Run without a serial console: the M1 SD card
+
+`sdcard.py` builds a card image that runs hello-el2 once and saves the report on the card:
+
+```bash
+python3 bringup/hello-el2/sdcard.py --u-boot <path>/u-boot-rockchip.bin
+# build/bringup/hello-el2/m1-sdcard-rk3588.img (80 MiB)
+```
+
+The card holds U-Boot at sector 64 and a FAT32 partition from 16 MiB with `boot.scr`, `hello-el2.uimg`
+and `README.txt`. U-Boot runs `boot.scr`, which:
+
+1. saves U-Boot's environment as `m1-env.txt`;
+2. runs `bootm start`, `loados` and `prep` on `hello-el2.uimg`, which applies the same device tree
+   fixups as `booti` but returns to the prompt, then saves the fixed-up tree as `m1.dtb`;
+3. starts hello-el2 with `go`, with U-Boot's caches on. The boot core cleans the image to memory around
+   each secondary core start, since secondaries start with caches off;
+4. saves the report as `m1.log`. hello-el2 copies every line it prints into a buffer at image offset
+   `0x10000`, and returns the length as `m1len=<hex>` text for `env import`.
+
+`m1-env.txt` doubles as a "started" marker: while it exists, the script does nothing, so a crash that
+resets the board cannot loop. `m1-env.txt` without `m1.log` means hello-el2 hung or crashed, and the
+serial console is needed to see where. To run it again, delete the three `m1` files.
+The script avoids `setexpr` and `dcache`, which the board's default mainline configuration lacks.
+
+Write the image to a microSD card (it replaces everything on the card), insert it, and power on.
+On RK3588 the boot ROM tries SPI flash, then eMMC, then the SD card. If SPI flash or the eMMC holds a
+bootloader, that U-Boot starts instead: if it is a recent mainline U-Boot, it still finds and runs
+`boot.scr` on the card. After about a minute, power off and read the card on a PC.
+
+`tests/test_rk3588_m1_sdcard.py` boots the `qemu` profile card under QEMU's U-Boot (package
+`u-boot-qemu`) and checks that the saved `m1.log` equals the serial output.
+
+### U-Boot for the card
+
+Built outside this repository. The DDR init blob is Rockchip's (no open-source replacement for the
+RK3588), and BL31 is upstream TF-A:
+
+```bash
+git clone --depth 1 -b v2.16.0 https://review.trustedfirmware.org/TF-A/trusted-firmware-a tfa
+(cd tfa && git submodule update --init --depth 1 &&
+ make CROSS_COMPILE=aarch64-linux-gnu- PLAT=rk3588 bl31)
+git clone --depth 1 --filter=blob:none --sparse https://github.com/rockchip-linux/rkbin.git
+(cd rkbin && git sparse-checkout set bin/rk35)
+git clone --depth 1 -b v2026.10 https://source.denx.de/u-boot/u-boot.git
+cd u-boot && make orangepi-5-plus-rk3588_defconfig &&
+make CROSS_COMPILE=aarch64-linux-gnu- BL31=../tfa/build/rk3588/release/bl31/bl31.elf \
+     ROCKCHIP_TPL=../rkbin/bin/rk35/rk3588_ddr_lp4_2112MHz_lp5_2400MHz_v1.24.bin   # u-boot-rockchip.bin
+```
+
+Needs `swig`, `python3-pyelftools`, `libssl-dev` and `libgnutls28-dev` on the build host.
+
 ## Reading the result
 
 | Line | Expected on the RK3588 | If not |
