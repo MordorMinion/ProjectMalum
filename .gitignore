@@ -60,6 +60,7 @@
 *.wav
 *.mp4
 *.log
+!docs/rk3588/evidence/*.log
 
 # Editor / patch backups and OS noise
 *.orig

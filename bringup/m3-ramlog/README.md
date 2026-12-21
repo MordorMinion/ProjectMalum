@@ -79,6 +79,14 @@ CPU (a trap) can overlap a kernel console print on another; their characters the
 can rarely lose one (both writers read the same index). The stub serialises its own bring-up prints
 (PSCI `CPU_ON` returns once the started core has printed, waiting up to 100 ms).
 
+First M5 board run: the A76 entered the kernel, made the same four EL2 calls as under QEMU and then took an
+exception on SP_EL1 before the kernel had per-CPU data; XNU's handler then waits forever (`wfe` at
+`0xfffffe0009ece754`, seen by the monitor's PC samples). With the RAM log the kernel is now patched by
+`boards/rk3588-common/el1_fatal_report.py`: that `wfe` becomes `hvc #0x4d46`, and the stub prints
+`[EL2] EL1 FATAL before cpu data` with ESR/ELR/FAR/SPSR/SP/VBAR_EL1, the instruction words around ELR, the
+registers and the EL2 traps before it, then parks the core. `rk3588_profile_qemu.py --el1-fault-at VA`
+(repeatable) injects `udf #0` to test it.
+
 QEMU reference, idle in the single-user shell: thousands of WFI traps at one PC, `cntv_ctl=1` (virtual
 timer armed), `igrpen1=1`, `pmr=0xf8`, `waker=0`, PPI 27 enabled in `isenabler0`.
 

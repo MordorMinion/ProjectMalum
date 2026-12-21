@@ -134,6 +134,9 @@ def main() -> int:
                     help="stub heartbeat interval in seconds (timer and GIC state; traps WFI); 0 = none")
     ap.add_argument("--a76", action="store_true",
                     help="M5: run the kernel on the A76 MPIDRs (vCPUs 64, 80, 96, 112) with the gicv3_affinity patch")
+    ap.add_argument("--el1-fault-at", type=lambda v: int(v, 0), action="append", default=[], metavar="VA",
+                    help="test aid for el1_fatal_report (with --ramlog): replace the kernel instruction at VA with "
+                         "udf #0; repeatable")
     ap.add_argument("--ramlog", action="store_true",
                     help="pack with the RAM log (PL011 variant) and check, once the shell is reached, that the ring "
                          "in guest memory holds the same text as the serial console")
@@ -154,7 +157,13 @@ def main() -> int:
         kernel = pack.gicv3_timer_irq.patch_image(kernel)
     if args.a76:
         kernel = pack.gicv3_affinity.patch_image(kernel)
+    for va in args.el1_fault_at:
+        offset = va - pack.gicv3_timer_irq.VIRT_BASE
+        if not 0 <= offset <= len(kernel) - 4 or offset % 4:
+            raise SystemExit(f"--el1-fault-at {va:#x} is not an instruction in the kernel image")
+        kernel = kernel[:offset] + bytes(4) + kernel[offset + 4:]  # udf #0
     if args.ramlog:
+        kernel = pack.el1_fatal_report.patch_image(kernel)
         kernel = pack.console_16550.patch_image_ring(kernel, pack.kernel_va(pack.RAMLOG_TEXT_PA), uart="pl011")
     target = pack.a76(pack.QEMU_VIRT) if args.a76 else pack.QEMU_VIRT
     if args.monitor_coresight:

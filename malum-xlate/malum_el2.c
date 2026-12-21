@@ -771,6 +771,84 @@ void el2_handle_irq(TrapFrame *tf) {
     el2_handle_unhandled(tf);
 }
 
+#ifdef MALUM_EL1_FATAL_HVC_IMM
+/* Bring-up diagnostic (boards/rk3588-common/el1_fatal_report.py): the kernel's handler for an EL1 exception
+ * taken before it has per-CPU data issues hvc #MALUM_EL1_FATAL_HVC_IMM instead of waiting forever. ESR_EL1,
+ * ELR_EL1 and FAR_EL1 still describe that exception. Also prints the first EL2 traps, then parks the core. */
+#define TRAP_HISTORY 16u
+static uint64_t g_trap_esr[TRAP_HISTORY], g_trap_elr[TRAP_HISTORY], g_trap_x0[TRAP_HISTORY];
+static uint32_t g_trap_count;
+
+static void el2_hex32(uint32_t v) {
+    static const char h[] = "0123456789abcdef";
+    for (int i = 28; i >= 0; i -= 4)
+        uart_putc(h[(v >> i) & 0xfu]);
+}
+
+static void el2_kernel_words(uint64_t va) {
+    /* Kernel VA to PA: VA - VIRT_BASE + PHYS_BASE (malum_pack); only inside the kernel image. */
+    const uint64_t pa = va - 0xfffffe0006f04000ULL + 0x42f04000ULL;
+    if (va < 0xfffffe0007004000ULL || va >= 0xfffffe000c000000ULL || (va & 3u)) return;
+    uart_puts(" insn:");
+    for (uint64_t a = pa - 8u; a <= pa + 8u; a += 4u) {
+        uart_putc(a == pa ? '>' : ' ');
+        el2_hex32(*(volatile uint32_t *)a);
+    }
+}
+
+static void el2_report_el1_fatal(TrapFrame *tf) {
+    uint64_t esr = 0, elr = 0, far = 0, spsr = 0, sp = 0, sctlr = 0, tpidr = 0, vbar = 0;
+    __asm__ volatile("mrs %0, esr_el1" : "=r"(esr));
+    __asm__ volatile("mrs %0, elr_el1" : "=r"(elr));
+    __asm__ volatile("mrs %0, far_el1" : "=r"(far));
+    __asm__ volatile("mrs %0, spsr_el1" : "=r"(spsr));
+    __asm__ volatile("mrs %0, sp_el1" : "=r"(sp));
+    __asm__ volatile("mrs %0, sctlr_el1" : "=r"(sctlr));
+    __asm__ volatile("mrs %0, tpidr_el1" : "=r"(tpidr));
+    __asm__ volatile("mrs %0, vbar_el1" : "=r"(vbar));
+    uart_puts("\n[EL2] EL1 FATAL before cpu data, cpu=");
+    uart_hex(el2_current_cpu());
+    uart_puts("\n[EL2]  esr_el1=");
+    uart_hex(esr);
+    uart_puts(" elr_el1=");
+    uart_hex(elr);
+    uart_puts(" far_el1=");
+    uart_hex(far);
+    uart_puts("\n[EL2]  spsr_el1=");
+    uart_hex(spsr);
+    uart_puts(" sp_el1=");
+    uart_hex(sp);
+    uart_puts(" sctlr_el1=");
+    uart_hex(sctlr);
+    uart_puts(" tpidr_el1=");
+    uart_hex(tpidr);
+    uart_puts(" vbar_el1=");
+    uart_hex(vbar);
+    uart_puts("\n[EL2] ");
+    el2_kernel_words(elr);
+    for (uint32_t i = 0; i < 31u; ++i) {
+        if (i % 4u == 0u) uart_puts("\n[EL2] ");
+        uart_puts(" x");
+        if (i >= 10u) uart_putc((char)('0' + i / 10u));
+        uart_putc((char)('0' + i % 10u));
+        uart_putc('=');
+        uart_hex(tf->x[i]);
+    }
+    uart_puts("\n[EL2]  traps before it:");
+    for (uint32_t i = 0; i < g_trap_count && i < TRAP_HISTORY; ++i) {
+        uart_puts("\n[EL2]   esr=");
+        uart_hex(g_trap_esr[i]);
+        uart_puts(" elr=");
+        uart_hex(g_trap_elr[i]);
+        uart_puts(" x0=");
+        uart_hex(g_trap_x0[i]);
+    }
+    uart_puts("\n[EL2] parking this core\n");
+    for (;;)
+        __asm__ volatile("wfe");
+}
+#endif
+
 void el2_handle_sync(TrapFrame *tf) {
     uint64_t esr = 0, far = 0;
     __asm__ volatile("mrs %0, esr_el2" : "=r"(esr));
@@ -787,6 +865,15 @@ void el2_handle_sync(TrapFrame *tf) {
 #endif
 #ifdef MALUM_EL2_HEARTBEAT_S
     el2_heartbeat_tick();
+#endif
+#ifdef MALUM_EL1_FATAL_HVC_IMM
+    if (ec == 0x16u && (iss & 0xffffu) == MALUM_EL1_FATAL_HVC_IMM) el2_report_el1_fatal(tf);
+    if (ec != 0x01u && g_trap_count < TRAP_HISTORY) {
+        g_trap_esr[g_trap_count] = esr;
+        g_trap_elr[g_trap_count] = tf->elr;
+        g_trap_x0[g_trap_count] = tf->x[0];
+        g_trap_count++;
+    }
 #endif
 #if defined(EL2_TRAP_WFI) && !defined(TARGET_PI5)
     if (ec == 0x01u) {

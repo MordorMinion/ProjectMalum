@@ -32,6 +32,7 @@ HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 import console_16550  # noqa: E402
+import el1_fatal_report  # noqa: E402
 import gicv3_affinity  # noqa: E402
 import gicv3_timer_irq  # noqa: E402
 import rk3588_boot_data as rk  # noqa: E402  (also puts malum-xlate on sys.path)
@@ -145,7 +146,9 @@ def build_el2_stub(target: Target, out_dir: Path, ramlog: bool = False, wdt_dead
     elf, binary = out_dir / f"el2-{target.name}.elf", out_dir / f"el2-{target.name}.bin"
     defines = ["-DMALUM_UART_16550"] if target.uart == "16550" else []
     if ramlog:
-        defines.append(f"-DMALUM_RAMLOG_PA={RAMLOG_TEXT_PA:#x}ULL")
+        # With the RAM log the kernel is patched with el1_fatal_report (main).
+        defines += [f"-DMALUM_RAMLOG_PA={RAMLOG_TEXT_PA:#x}ULL",
+                    f"-DMALUM_EL1_FATAL_HVC_IMM={el1_fatal_report.FATAL_HVC_IMM:#x}u"]
     if wdt_deadline_s:
         if target.name != RK3588.name:
             raise PackError("the watchdog keep-alive is for the RK3588 board only")
@@ -309,7 +312,7 @@ def main(argv: list[str] | None = None) -> int:
         kernel = gicv3_timer_irq.patch_image(harness.KC_IMG.read_bytes())
         if args.a76:
             kernel = gicv3_affinity.patch_image(kernel)
-        kernel = (console_16550.patch_image_ring(kernel, kernel_va(RAMLOG_TEXT_PA))
+        kernel = (console_16550.patch_image_ring(el1_fatal_report.patch_image(kernel), kernel_va(RAMLOG_TEXT_PA))
                   if args.ramlog else console_16550.patch_image(kernel))
         dt_blob = rk.build_device_tree(rk.DT_IN.read_bytes(), rk.ORANGEPI_5_PLUS, args.mem_size, len(tc_blob), rd_len,
                                        cpus=rk.A76_CORES if args.a76 else rk.A55_CORES)
@@ -327,7 +330,7 @@ def main(argv: list[str] | None = None) -> int:
                 payloads.append(monitor_payload())
         image = pack(stage1, plan_offset, bss_end, payloads, EL2_PA, protected_region(args.mem_size))
     except (rk.LayoutError, console_16550.PatchError, gicv3_timer_irq.PatchError, gicv3_affinity.PatchError,
-            PackError) as e:
+            el1_fatal_report.PatchError, PackError) as e:
         raise SystemExit(f"pack_rk3588: {e}") from None
     write_atomically(args.out, image)
     lo, hi = protected_region(args.mem_size)

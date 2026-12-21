@@ -1,0 +1,11 @@
+
+============================================================
+[PI5-M27-EL2] 4-Core SMP Cortex-A76 EL2 Micro-Hypervisor Online!
+[PI5-M27-EL2] Target: Apple macOS 27.2.1 (26B131) vma2
+[PI5-M27-EL2] MIDR=0x00000000412fd050 MMFR0=0x0000000000101122 CNTFRQ=0x00000000016e3600
+[EL2] watchdog kept alive for 0x00000000000000f0 s
+[PI5-M27-EL2] Entering macOS 27.2.1 (26B131) EL1 @ 0x0000000045ed0480 boot_args=0x0000000048280000
+============================================================
+[EL2] kernel boot CPU 0x0000000000000004 (mpidr 0x0000000000000400): PSCI CPU_ON
+[EL2 SMP] Secondary CPU online -> EL1 cpu=0x0000000000000004
+[EL2 HVC/SMC] fid=0x000000008300ff01 @ 0xfffffe000a0a2924
