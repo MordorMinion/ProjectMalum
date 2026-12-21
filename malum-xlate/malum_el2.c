@@ -131,7 +131,7 @@ static inline void el2_relay_clear(uint64_t cpu) {
     }
 }
 
-#if defined(MALUM_WDT_BASE) || defined(MALUM_EL2_HEARTBEAT_S)
+#if defined(MALUM_WDT_BASE) || defined(MALUM_EL2_HEARTBEAT_S) || defined(MALUM_EL2_MONITOR_PA)
 #define EL2_TRAP_WFI 1
 static inline uint64_t el2_cntpct(void) {
     uint64_t v = 0;
@@ -145,7 +145,8 @@ static inline uint64_t el2_cntfrq(void) {
     return v ? v : 24000000ULL;
 }
 
-static uint64_t g_wfi_traps, g_sync_traps, g_last_wfi_elr;
+static uint64_t g_wfi_traps, g_sync_traps, g_last_wfi_elr, g_irq_traps, g_last_sync_esr, g_last_sync_elr,
+    g_el2_t0;
 #endif
 
 #ifdef MALUM_WDT_BASE
@@ -166,7 +167,13 @@ static inline void el2_wdt_feed(void) {
 #if defined(EL2_TRAP_WFI) && !defined(TARGET_PI5)
 /* Trapped WFI: wait at EL2 until an interrupt is pending for EL1 (ISR_EL1.I/F) or 2 ms pass. */
 static void el2_wait_wfi(TrapFrame *tf) {
-    g_wfi_traps++;
+    if (g_wfi_traps++ == 0) {
+        uart_puts("[EL2] first WFI trap at t_s=");
+        uart_hex((el2_cntpct() - g_el2_t0) / el2_cntfrq());
+        uart_puts(" elr=");
+        uart_hex(tf->elr);
+        uart_puts("\n");
+    }
     g_last_wfi_elr = tf->elr;
     tf->elr += 4;
     const uint64_t start = el2_cntpct(), limit = el2_cntfrq() / 500ULL;
@@ -242,6 +249,179 @@ static void el2_heartbeat_tick(void) {
     el2_heartbeat("[EL2 HB]");
 }
 #endif /* MALUM_EL2_HEARTBEAT_S */
+
+#ifdef MALUM_EL2_MONITOR_PA
+/* Optional monitor core, for boards without a debugger. el2_main starts one spare core (MALUM_MON_MPIDR) with
+ * PSCI CPU_ON at EL2; it never enters the kernel. Every MALUM_MON_PERIOD_S seconds (ten times that after
+ * MALUM_MON_FAST_S) it appends one line to its own NUL-terminated text log at MALUM_EL2_MONITOR_PA: the stub's
+ * trap counters, the boot core's PC sampled through its CoreSight PMU block (PMPCSR, when MALUM_MON_CSPMU_PA
+ * and MALUM_MON_DEBUG_PA are given) and the boot core's GIC redistributor state. A fault on the monitor core
+ * is logged by its own vectors (malum_el2.S); sampling then continues without the CoreSight reads. */
+#define MON_EDPRSR 0x314u
+#define MON_PMPCSR 0x200u
+#ifndef MALUM_MON_CORESIGHT_AFTER_S
+#define MALUM_MON_CORESIGHT_AFTER_S                                                                          \
+    30u /* a gated CoreSight block may hang the bus: sample without it first */
+#endif
+static uint32_t g_mon_pos, g_mon_faults, g_mon_ids_done;
+static uint64_t g_mon_t0;
+
+static void mon_putc(char c) {
+    if (g_mon_pos + 1u >= MALUM_MON_LOG_BYTES) return;
+    const uintptr_t pa = MALUM_EL2_MONITOR_PA + g_mon_pos++;
+    *(volatile char *)pa = c;
+    __asm__ volatile("dsb sy\ndc civac, %0\ndsb sy" ::"r"(pa) : "memory");
+}
+
+static void mon_puts(const char *str) {
+    while (*str)
+        mon_putc(*str++);
+}
+
+static void mon_hex(uint64_t v) {
+    int shift = 60;
+    mon_puts("0x");
+    while (shift > 0 && ((v >> shift) & 0xfULL) == 0)
+        shift -= 4;
+    for (; shift >= 0; shift -= 4)
+        mon_putc("0123456789abcdef"[(v >> shift) & 0xfULL]);
+}
+
+static void mon_field(const char *name, uint64_t v) {
+    mon_puts(name);
+    mon_hex(v);
+}
+
+static inline uint32_t mon_rd32(uintptr_t pa) {
+    return *(volatile uint32_t *)pa;
+}
+
+static inline uint64_t mon_rd64(const uint64_t *p) {
+    return *(volatile const uint64_t *)p;
+}
+
+#if defined(MALUM_MON_CSPMU_PA) && defined(MALUM_MON_DEBUG_PA)
+static void mon_delay_ticks(uint64_t ticks) {
+    const uint64_t start = el2_cntpct();
+    while (el2_cntpct() - start < ticks)
+        __asm__ volatile("yield");
+}
+
+/* 64 PMPCSR samples a few microseconds apart; prints up to 6 distinct values with their counts. */
+static void mon_sample_pc(void) {
+    uint64_t pc[6] = {0};
+    uint32_t count[6] = {0}, distinct = 0, other = 0, powered_down = 0;
+    for (uint32_t i = 0; i < 64; ++i) {
+        if ((mon_rd32(MALUM_MON_DEBUG_PA + MON_EDPRSR) & 1u) == 0) {
+            powered_down++;
+            continue;
+        }
+        const uint64_t lo = mon_rd32(MALUM_MON_CSPMU_PA + MON_PMPCSR);
+        const uint64_t v = ((uint64_t)mon_rd32(MALUM_MON_CSPMU_PA + MON_PMPCSR + 4u) << 32) | lo;
+        uint32_t k = 0;
+        while (k < distinct && pc[k] != v)
+            k++;
+        if (k < distinct) {
+            count[k]++;
+        } else if (distinct < 6u) {
+            pc[distinct] = v;
+            count[distinct++] = 1u;
+        } else {
+            other++;
+        }
+        mon_delay_ticks(13u + (i * 7u) % 41u);
+    }
+    mon_puts(" pc:");
+    for (uint32_t k = 0; k < distinct; ++k) {
+        mon_putc(' ');
+        mon_hex(pc[k]);
+        mon_putc('*');
+        mon_hex(count[k]);
+    }
+    if (other) mon_field(" other*", other);
+    if (powered_down) mon_field(" pd*", powered_down);
+}
+#endif
+
+static void mon_sample(void) {
+    const uint64_t t_s = (el2_cntpct() - g_mon_t0) / el2_cntfrq();
+#if defined(MALUM_MON_CSPMU_PA) && defined(MALUM_MON_DEBUG_PA)
+    const int coresight = g_mon_faults == 0 && t_s >= MALUM_MON_CORESIGHT_AFTER_S;
+    if (coresight && !g_mon_ids_done) {
+        g_mon_ids_done = 1u;
+        mon_field("[MON] boot core debug=", MALUM_MON_DEBUG_PA);
+        mon_field(" cspmu=", MALUM_MON_CSPMU_PA);
+        mon_puts(": reading ID registers\n");
+        mon_field("[MON] eddevid=", mon_rd32(MALUM_MON_DEBUG_PA + 0xfc8u));
+        mon_field(" eddevid1=", mon_rd32(MALUM_MON_DEBUG_PA + 0xfc4u));
+        mon_field(" edprsr=", mon_rd32(MALUM_MON_DEBUG_PA + MON_EDPRSR));
+        mon_field(" pmdevid=", mon_rd32(MALUM_MON_CSPMU_PA + 0xfc8u));
+        mon_field(" pmcfgr=", mon_rd32(MALUM_MON_CSPMU_PA + 0xe00u));
+        mon_putc('\n');
+    }
+#endif
+    mon_field("t_s=", t_s);
+    mon_field(" sync=", mon_rd64(&g_sync_traps));
+    mon_field(" wfi=", mon_rd64(&g_wfi_traps));
+    mon_field(" irq=", mon_rd64(&g_irq_traps));
+    mon_field(" esr=", mon_rd64(&g_last_sync_esr));
+    mon_field(" elr=", mon_rd64(&g_last_sync_elr));
+    mon_field(" wfi_elr=", mon_rd64(&g_last_wfi_elr));
+#ifdef MALUM_GICR_BASE
+    mon_field(" gicr0 waker=", mon_rd32(MALUM_GICR_BASE + 0x14u));
+    mon_field(" en=", mon_rd32(MALUM_GICR_BASE + 0x10100u));
+    mon_field(" pend=", mon_rd32(MALUM_GICR_BASE + 0x10200u));
+    mon_field(" act=", mon_rd32(MALUM_GICR_BASE + 0x10300u));
+    mon_field(" prio27=", (mon_rd32(MALUM_GICR_BASE + 0x10400u + 24u) >> 24) & 0xffu);
+#endif
+#ifdef MALUM_GICD_BASE
+    {
+        uint32_t spi_pending = 0;
+        for (uint32_t r = 1; r < 32; ++r)
+            for (uint32_t bits = mon_rd32(MALUM_GICD_BASE + 0x200u + 4u * r); bits; bits &= bits - 1u)
+                spi_pending++;
+        mon_field(" spi_pend=", spi_pending);
+    }
+#endif
+#if defined(MALUM_MON_CSPMU_PA) && defined(MALUM_MON_DEBUG_PA)
+    if (coresight) mon_sample_pc();
+#endif
+    mon_putc('\n');
+}
+
+void el2_monitor_fault(uint64_t esr, uint64_t elr, uint64_t far);
+void el2_monitor_fault(uint64_t esr, uint64_t elr, uint64_t far) {
+    g_mon_faults++;
+    mon_field("[MON] fault esr=", esr);
+    mon_field(" elr=", elr);
+    mon_field(" far=", far);
+    mon_puts(g_mon_faults < 4u ? "; continuing without CoreSight reads\n" : "; monitor stops\n");
+    if (g_mon_faults >= 4u)
+        for (;;)
+            __asm__ volatile("wfe");
+}
+
+void el2_monitor_main(void);
+void el2_monitor_main(void) {
+    if (g_mon_faults == 0) {
+        uint64_t mpidr = 0;
+        __asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
+        mon_puts("MALUM MONITOR v1\n[MON] core");
+        mon_field(" mpidr=", mpidr);
+        mon_field(" period_s=", MALUM_MON_PERIOD_S);
+        mon_putc('\n');
+    }
+    uint64_t next = el2_cntpct();
+    for (;;) {
+        while (el2_cntpct() < next)
+            __asm__ volatile("yield");
+        mon_sample();
+        const uint64_t elapsed_s = (el2_cntpct() - g_mon_t0) / el2_cntfrq();
+        next += (elapsed_s < MALUM_MON_FAST_S ? 1u : 10u) * MALUM_MON_PERIOD_S * el2_cntfrq();
+    }
+}
+
+#endif /* MALUM_EL2_MONITOR_PA */
 
 #ifdef TARGET_PI5
 static inline uint64_t read_cntpct(void) {
@@ -432,6 +612,9 @@ void el2_handle_irq(TrapFrame *tf) {
 #ifdef MALUM_WDT_BASE
     el2_wdt_feed();
 #endif
+#ifdef EL2_TRAP_WFI
+    g_irq_traps++;
+#endif
     uint64_t cpu = el2_current_cpu();
     if (g_relay_active[cpu]) {
         /* Physical IRQ arrived during the brief IMO|VI handoff window:
@@ -453,6 +636,8 @@ void el2_handle_sync(TrapFrame *tf) {
 #endif
 #ifdef EL2_TRAP_WFI
     g_sync_traps++;
+    g_last_sync_esr = esr;
+    g_last_sync_elr = tf->elr;
 #endif
 #ifdef MALUM_EL2_HEARTBEAT_S
     el2_heartbeat_tick();
@@ -671,6 +856,21 @@ void el2_secondary_main(uint64_t cpu_id) {
     enter_el1_kernel(entry, ctx);
 }
 
+#ifdef MALUM_EL2_MONITOR_PA
+extern void el2_monitor_trampoline(void);
+
+static void el2_start_monitor(void) {
+    g_mon_t0 = el2_cntpct();
+    const uint64_t rc =
+        psci_smc4(0xc4000003ULL, MALUM_MON_MPIDR, (uint64_t)(uintptr_t)el2_monitor_trampoline, 0ULL);
+    uart_puts("[EL2] monitor core mpidr=");
+    uart_hex(MALUM_MON_MPIDR);
+    uart_puts(" CPU_ON rc=");
+    uart_hex(rc);
+    uart_puts("\n");
+}
+#endif
+
 void el2_main(void) {
     for (int i = 0; i < MAX_CPUS; ++i) {
         g_cpu_entry[i]    = 0ULL;
@@ -699,6 +899,9 @@ void el2_main(void) {
     uart_puts(" MMFR0="); uart_hex(mmfr0);
     uart_puts(" CNTFRQ="); uart_hex(cntfrq); uart_puts("\n");
 
+#ifdef EL2_TRAP_WFI
+    g_el2_t0 = el2_cntpct();
+#endif
 #ifdef MALUM_EL2_HEARTBEAT_S
     g_hb_start = el2_cntpct();
     g_hb_next = g_hb_start + MALUM_EL2_HEARTBEAT_S * el2_cntfrq();
@@ -717,6 +920,9 @@ void el2_main(void) {
     el2_check_ramdisk();
 #endif
 
+#ifdef MALUM_EL2_MONITOR_PA
+    el2_start_monitor();
+#endif
     uart_puts("[PI5-M27-EL2] Entering macOS 27.2.1 (26B131) EL1 @ ");
     uart_hex(KERNEL_ENTRY_PA);
     uart_puts(" boot_args="); uart_hex(BOOT_ARGS_PA); uart_puts("\n");

@@ -160,6 +160,37 @@ el2_secondary_trampoline:
 9:  wfe
     b 9b
 
+#ifdef MALUM_EL2_MONITOR_PA
+/* Monitor core (malum_el2.c, MALUM_EL2_MONITOR_PA): entered at EL2 from PSCI_CPU_ON. It uses CPU 1's stack
+ * slot (the kernel runs on one CPU) and its own vectors: any exception is logged, then sampling restarts. */
+.global el2_monitor_trampoline
+el2_monitor_trampoline:
+    ldr x1, =0x4007b000
+    mov sp, x1
+    adr x1, mon_vectors
+    msr vbar_el2, x1
+    isb
+    bl el2_monitor_main
+8:  wfe
+    b 8b
+
+mon_fault:
+    mrs x0, esr_el2
+    mrs x1, elr_el2
+    mrs x2, far_el2
+    ldr x3, =0x4007b000
+    mov sp, x3
+    bl el2_monitor_fault
+    b el2_monitor_trampoline
+
+.balign 2048
+mon_vectors:
+    .rept 16
+    .balign 128
+    b mon_fault
+    .endr
+#endif
+
 .global enter_el1_kernel
 enter_el1_kernel:
     /* x0 = entry_pa, x1 = x0_arg */
