@@ -16,6 +16,7 @@ Inputs are the M0 build outputs (malum-xlate/boot_vma2_qemu.py); run from the re
 See docs/rk3588/cpu-affinity-and-gic.md.
 """
 import argparse
+import dataclasses
 import struct
 import subprocess
 import sys
@@ -67,7 +68,9 @@ def check_ring(monitor: Path, dump: Path, console: bytes) -> bool:
     ring = data[0x1000:0x1000 + index]
     text = ring.replace(b"\x00", b"")
     start = console.find(text[:64])
-    same = start >= 0 and console[start:start + len(text)] == text
+    # The kernel may print more after the prompt: the ring can run ahead of the captured console.
+    common = len(console) - start
+    same = start >= 0 and console[start:start + len(text)] == text[:common]
     ok = data.startswith(pack.RAMLOG_MAGIC) and index > 1000 and same
     print(f"[rk3588-profile] RAM log: magic={'ok' if data.startswith(pack.RAMLOG_MAGIC) else 'missing'} "
           f"index={index} stray NULs={len(ring) - len(text)} "
@@ -75,10 +78,30 @@ def check_ring(monitor: Path, dump: Path, console: bytes) -> bool:
     return ok
 
 
+def dump_monitor(monitor: Path, dump: Path) -> str:
+    """Save the monitor core's log through the QEMU monitor and return its text."""
+    import socket
+    dump.unlink(missing_ok=True)
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.connect(str(monitor))
+        sock.sendall(f"pmemsave {pack.MONITOR_PA:#x} {pack.MONITOR_BYTES:#x} {dump}\n".encode())
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and not (dump.is_file() and dump.stat().st_size == pack.MONITOR_BYTES):
+            time.sleep(0.5)
+        time.sleep(0.5)
+    return dump.read_bytes().split(b"\0", 1)[0].decode(errors="replace")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--timeout", type=int, default=300, help="seconds before QEMU is stopped (default 300)")
     ap.add_argument("--log", type=Path, default=harness.WORK / "qemu_rk3588_profile.log")
+    ap.add_argument("--monitor", action="store_true",
+                    help="with --ramlog: start the EL2 monitor core and print its log at the end")
+    ap.add_argument("--monitor-coresight", type=lambda v: [int(x, 0) for x in v.split(",")], default=None,
+                    metavar="DEBUG_PA,CSPMU_PA",
+                    help="CoreSight blocks for the monitor's PC samples (QEMU has none: an unmapped address "
+                         "exercises the monitor's fault path)")
     ap.add_argument("--heartbeat", type=int, default=0,
                     help="stub heartbeat interval in seconds (timer and GIC state; traps WFI); 0 = none")
     ap.add_argument("--ramlog", action="store_true",
@@ -99,11 +122,18 @@ def main() -> int:
     kernel = harness.KC_IMG.read_bytes()
     if args.ramlog:
         kernel = pack.console_16550.patch_image_ring(kernel, pack.kernel_va(pack.RAMLOG_TEXT_PA), uart="pl011")
-    stub = pack.build_el2_stub(pack.QEMU_VIRT, work, ramlog=args.ramlog, heartbeat_s=args.heartbeat or None)
+    target = pack.QEMU_VIRT
+    if args.monitor_coresight:
+        target = dataclasses.replace(target, debug_pa=args.monitor_coresight[0], cspmu_pa=args.monitor_coresight[1])
+    monitor_on = args.ramlog and args.monitor
+    stub = pack.build_el2_stub(target, work, ramlog=args.ramlog, heartbeat_s=args.heartbeat or None,
+                               monitor=monitor_on)
     payloads = pack.standard_payloads(stub, tc_blob,
                                       kernel, dt_blob, boot_args, ramdisk)
     if args.ramlog:
         payloads.append(pack.ramlog_payload())
+    if monitor_on:
+        payloads.append(pack.monitor_payload())
     image = pack.pack(stage1, plan_offset, bss_end, payloads, pack.EL2_PA, pack.protected_region(rk.MEM_SIZE))
     image_path = work / "malum-rk3588-qemu.img"
     pack.write_atomically(image_path, image)
@@ -131,6 +161,12 @@ def main() -> int:
                 log.write(chunk)
             if args.ramlog and SHELL_PROMPT in out:
                 ring_ok = check_ring(monitor, work / "ramlog.bin", bytes(out))
+            if monitor_on:
+                text = dump_monitor(monitor, work / "monitor.bin")
+                lines = text.splitlines()
+                print(f"[rk3588-profile] monitor log: {len(lines)} lines, "
+                      f"magic {'ok' if text.startswith(pack.MONITOR_MAGIC.decode()) else 'MISSING'}")
+                print("\n".join(lines[:4] + (["..."] if len(lines) > 7 else []) + lines[max(4, len(lines) - 3):]))
         finally:
             proc.terminate()
             proc.wait(timeout=10)

@@ -57,6 +57,10 @@ RAMLOG_MAGIC = b"MALUM RAMLOG v1\n"
 WDT_NS_BASE = 0xFEAF_0000  # RK3588 WDT_NS (DesignWare); TF-A routes its timeout to a global reset
 DEFAULT_WDT_DEADLINE_S = 150
 DEFAULT_HEARTBEAT_S = 10
+MONITOR_PA = 0x482E_0000  # monitor core's text log: after m3_card's canary, before the RAM log header
+MONITOR_BYTES = 0x1_F000
+MONITOR_MAGIC = b"MALUM MONITOR v1\n"
+MONITOR_PERIOD_S = 2
 IMAGE_MAGIC_OFFSET, IMAGE_SIZE_OFFSET = 0x38, 0x10
 
 
@@ -67,10 +71,14 @@ class Target:
     uart_base: int
     gicd_base: int
     gicr_base: int  # redistributor frame of the boot core
+    monitor_mpidr: int  # spare core for the EL2 monitor (PSCI CPU_ON target)
+    debug_pa: int | None = None  # boot core's CoreSight debug block (EDPRSR)
+    cspmu_pa: int | None = None  # boot core's CoreSight PMU block (PMPCSR)
 
 
-RK3588 = Target("rk3588", "16550", rk.UART2[0], rk.GICD[0], rk.GICR[0])
-QEMU_VIRT = Target("qemu", "pl011", 0x0900_0000, 0x0800_0000, 0x080A_0000)
+# CPU0 debug and CS-PMU blocks: Rockchip BSP rk3588-linux.dtsi, nodes "rockchip,debug" and "rockchip,cspmu".
+RK3588 = Target("rk3588", "16550", rk.UART2[0], rk.GICD[0], rk.GICR[0], 0x100, 0xFD10_4000, 0xFD10_C000)
+QEMU_VIRT = Target("qemu", "pl011", 0x0900_0000, 0x0800_0000, 0x080A_0000, 0x1)
 
 
 @dataclass(frozen=True)
@@ -113,9 +121,9 @@ def build_stage1(target: Target, out_dir: Path) -> tuple[bytes, int, int]:
 
 
 def build_el2_stub(target: Target, out_dir: Path, ramlog: bool = False, wdt_deadline_s: int | None = None,
-                   heartbeat_s: int | None = None) -> bytes:
+                   heartbeat_s: int | None = None, monitor: bool = False) -> bytes:
     """The EL2 stub for target; ramlog adds the RAM log, wdt_deadline_s the watchdog keep-alive (board only),
-    heartbeat_s a periodic dump of timer and GIC state (traps WFI)."""
+    heartbeat_s a periodic dump of timer and GIC state (traps WFI), monitor the monitor core (log at MONITOR_PA)."""
     elf, binary = out_dir / f"el2-{target.name}.elf", out_dir / f"el2-{target.name}.bin"
     defines = ["-DMALUM_UART_16550"] if target.uart == "16550" else []
     if ramlog:
@@ -125,10 +133,19 @@ def build_el2_stub(target: Target, out_dir: Path, ramlog: bool = False, wdt_dead
             raise PackError("the watchdog keep-alive is for the RK3588 board only")
         defines += [f"-DMALUM_WDT_BASE={WDT_NS_BASE:#x}ULL", f"-DMALUM_WDT_DEADLINE_S={wdt_deadline_s}ULL"]
     if heartbeat_s:
-        defines += [f"-DMALUM_EL2_HEARTBEAT_S={heartbeat_s}ULL", f"-DMALUM_GICR_BASE={target.gicr_base:#x}ULL",
-                    f"-DMALUM_GICD_BASE={target.gicd_base:#x}ULL"]
+        defines.append(f"-DMALUM_EL2_HEARTBEAT_S={heartbeat_s}ULL")
+    if monitor:
+        defines += [f"-DMALUM_EL2_MONITOR_PA={MONITOR_PA:#x}ULL", f"-DMALUM_MON_LOG_BYTES={MONITOR_BYTES:#x}u",
+                    f"-DMALUM_MON_MPIDR={target.monitor_mpidr:#x}ULL", f"-DMALUM_MON_PERIOD_S={MONITOR_PERIOD_S}u",
+                    f"-DMALUM_MON_FAST_S={wdt_deadline_s or DEFAULT_WDT_DEADLINE_S}u"]
+        if target.debug_pa is not None and target.cspmu_pa is not None:
+            defines += [f"-DMALUM_MON_DEBUG_PA={target.debug_pa:#x}ULL",
+                        f"-DMALUM_MON_CSPMU_PA={target.cspmu_pa:#x}ULL"]
+    if heartbeat_s or monitor:
+        defines += [f"-DMALUM_GICR_BASE={target.gicr_base:#x}ULL", f"-DMALUM_GICD_BASE={target.gicd_base:#x}ULL"]
+    # The stub runs with the MMU off (Device memory): no unaligned accesses, no FP/SIMD.
     _run(["aarch64-linux-gnu-gcc", "-ffreestanding", "-nostdlib", "-Os", "-Wall", "-Wextra", "-Werror",
-          "-mcpu=cortex-a76", *defines, f"-DMALUM_UART_BASE={target.uart_base:#x}ULL",
+          "-mcpu=cortex-a76", "-mstrict-align", "-mgeneral-regs-only", *defines, f"-DMALUM_UART_BASE={target.uart_base:#x}ULL",
           "-Wl,-T," + str(XLATE_DIR / "malum_el2.ld"), str(XLATE_DIR / "malum_el2.S"), str(XLATE_DIR / "malum_el2.c"),
           "-o", str(elf)])
     _run(["aarch64-linux-gnu-objcopy", "-O", "binary", str(elf), str(binary)])
@@ -203,6 +220,13 @@ def ramlog_payload() -> Payload:
     return Payload("RAM log", RAMLOG_HEADER_PA, bytes(header) + bytes(ring))
 
 
+def monitor_payload() -> Payload:
+    """Zeroed log for the monitor core; it writes MONITOR_MAGIC first. Inside top_kd, below the RAM log."""
+    if MONITOR_PA < BA_PA + 0x1000 or MONITOR_PA + MONITOR_BYTES > RAMLOG_HEADER_PA:
+        raise PackError("the monitor log does not fit between boot_args and the RAM log")
+    return Payload("monitor log", MONITOR_PA, bytes(MONITOR_BYTES))
+
+
 def protected_region(mem_size: int) -> tuple[int, int]:
     return rk.MALUM_LOW, PHYS_BASE + mem_size
 
@@ -236,6 +260,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--heartbeat", type=int, default=DEFAULT_HEARTBEAT_S,
                     help=f"with --ramlog: seconds between the stub's timer/GIC state dumps (default "
                          f"{DEFAULT_HEARTBEAT_S}; 0 = none)")
+    ap.add_argument("--no-monitor", action="store_true",
+                    help="with --ramlog: do not start the monitor core (PC samples of the boot core)")
     args = ap.parse_args(argv)
 
     inputs = [rk.DT_IN, harness.KC_IMG, harness.RD_TC] + ([harness.RD_IMG] if args.with_ramdisk else [])
@@ -256,10 +282,13 @@ def main(argv: list[str] | None = None) -> int:
         stage1, plan_offset, bss_end = build_stage1(RK3588, work)
         stub = build_el2_stub(RK3588, work, ramlog=args.ramlog,
                               wdt_deadline_s=args.wdt_deadline if args.ramlog else None,
-                              heartbeat_s=args.heartbeat if args.ramlog else None)
+                              heartbeat_s=args.heartbeat if args.ramlog else None,
+                              monitor=args.ramlog and not args.no_monitor)
         payloads = standard_payloads(stub, tc_blob, kernel, dt_blob, boot_args, ramdisk)
         if args.ramlog:
             payloads.append(ramlog_payload())
+            if not args.no_monitor:
+                payloads.append(monitor_payload())
         image = pack(stage1, plan_offset, bss_end, payloads, EL2_PA, protected_region(args.mem_size))
     except (rk.LayoutError, console_16550.PatchError, PackError) as e:
         raise SystemExit(f"pack_rk3588: {e}") from None

@@ -53,6 +53,12 @@ class Layout(unittest.TestCase):
         self.assertFalse(pack.RAMLOG_HEADER_PA <= m3_card.CANARY_PA < pack.RAMLOG_TEXT_PA + RING)
         self.assertGreaterEqual(m3_card.CANARY_PA, pack.BA_PA + 0x1000)
 
+    def test_monitor_log_sits_between_canary_and_ring(self):
+        payload = pack.monitor_payload()
+        self.assertEqual((payload.dst_pa, payload.data), (pack.MONITOR_PA, bytes(pack.MONITOR_BYTES)))
+        self.assertGreaterEqual(pack.MONITOR_PA, m3_card.CANARY_PA + 4 * m3_card.CANARY_WORDS)
+        self.assertLessEqual(pack.MONITOR_PA + pack.MONITOR_BYTES, pack.RAMLOG_HEADER_PA)
+
     def test_kernel_va_is_linear(self):
         self.assertEqual(pack.kernel_va(pack.KC_PA), 0xFFFFFE0007004000)
         self.assertEqual(pack.kernel_va(pack.RAMLOG_TEXT_PA), 0xFFFFFE000C300000)
@@ -64,7 +70,8 @@ class Layout(unittest.TestCase):
     @unittest.skipUnless(shutil.which("aarch64-linux-gnu-gcc"), "needs aarch64-linux-gnu-gcc")
     def test_board_stub_feeds_the_watchdog(self):
         with tempfile.TemporaryDirectory() as td:
-            pack.build_el2_stub(pack.RK3588, Path(td), ramlog=True, wdt_deadline_s=150, heartbeat_s=10)
+            pack.build_el2_stub(pack.RK3588, Path(td), ramlog=True, wdt_deadline_s=150, heartbeat_s=10,
+                                monitor=True)
             disasm = subprocess.run(["aarch64-linux-gnu-objdump", "-d", str(Path(td) / "el2-rk3588.elf")],
                                     check=True, capture_output=True, text=True).stdout
         for pattern in (r"#0xfeaf, lsl #16|#0xfeaf0000",       # WDT_NS
@@ -72,8 +79,14 @@ class Layout(unittest.TestCase):
                         r"#0x482ffffc|#0x48300000|#0x4830, lsl #16",  # ring index and text PA
                         r"dc\tcivac",
                         r"#0xfe69, lsl #16|#0xfe690000",       # GICR frame 0, SGI_base (heartbeat)
-                        r"cntv_ctl_el0"):
+                        r"cntv_ctl_el0",
+                        r"#0x482e, lsl #16|#0x482e0000",       # monitor log
+                        r"#0xfd10, lsl #16",                    # CPU0 CoreSight debug / PMU blocks
+                        r"#0xc200, lsl #0|#0xfd10c200|#0xc200\b",  # PMPCSR
+                        r"#0xc4000003|#0xc400, lsl #16"):       # PSCI CPU_ON
             self.assertTrue(re.search(pattern, disasm), f"{pattern} not in the stub disassembly")
+        for pattern in (r"\s[qv][0-9]+[,.]", r"\bfmov\b"):     # MMU off at EL2: no FP/SIMD
+            self.assertFalse(re.search(pattern, disasm), f"{pattern} in the stub disassembly")
 
 
 class Script(unittest.TestCase):
@@ -85,6 +98,7 @@ class Script(unittest.TestCase):
         self.assertEqual(order, sorted(order))
         self.assertIn("mw.l 0xfeaf0004 0xff", s)        # TOP 15: 2^31 cycles of 24 MHz, about 89 s
         self.assertIn(f"save ${{devtype}} ${{m3dev}} {pack.RAMLOG_HEADER_PA:#x} m3-ramlog.bin 0x101000", s)
+        self.assertIn("save ${devtype} ${m3dev} 0x482e0000 m3-monitor.bin 0x1f000", s)
         self.assertIn("*0xfd7c0c04", s)                 # CRU_GLB_RST_ST
         self.assertLess(s.index("m3-ramlog.bin; then"), s.index("m3-started.txt; then"))
         self.assertNotIn("'", s)
@@ -106,6 +120,13 @@ class Decode(unittest.TestCase):
         ring[4:8] = b"OLD:"
         text = m3_card.decode_ramlog(ramlog(bytes(ring), 4))
         self.assertTrue(text.startswith("OLD:a") and text.endswith("aNEW\n"))
+
+    def test_monitor(self):
+        log = pack.MONITOR_MAGIC + b"t_s=0x0 sync=0x1\n"
+        self.assertEqual(m3_card.decode_monitor(log + bytes(64)), log.decode())
+        self.assertEqual(m3_card.decode_monitor(bytes(pack.MONITOR_BYTES)), "")
+        with self.assertRaisesRegex(ValueError, "magic"):
+            m3_card.decode_monitor(b"junk\0")
 
     def test_no_magic(self):
         with self.assertRaisesRegex(ValueError, "magic"):

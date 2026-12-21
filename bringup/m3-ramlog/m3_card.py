@@ -79,6 +79,7 @@ fi
 if test -e {part} m3-started.txt; then
     echo "M3: second pass: saving the RAM log of the previous boot"
     save {part} {pack.RAMLOG_HEADER_PA:#x} m3-ramlog.bin {RING_SAVE_BYTES:#x}
+    save {part} {pack.MONITOR_PA:#x} m3-monitor.bin {pack.MONITOR_BYTES:#x}
     mw.l {p.scratch:#x} {CANARY_PATTERN:#x} {CANARY_WORDS:#x}
     if cmp.l {CANARY_PA:#x} {p.scratch:#x} {CANARY_WORDS:#x}; then
         setenv m3_canary intact
@@ -90,7 +91,7 @@ if test -e {part} m3-started.txt; then
     setexpr.l m3_ring_index *{pack.RAMLOG_TEXT_PA - 4:#x}
     env export -t {p.scratch:#x} reset_reason m3_glb_rst_st m3_canary m3_ring_index
     save {part} {p.scratch:#x} m3-result.txt ${{filesize}}
-    echo "M3: saved m3-ramlog.bin and m3-result.txt, canary ${{m3_canary}}. Done, you can power the board off."
+    echo "M3: saved m3-ramlog.bin, m3-monitor.bin and m3-result.txt, canary ${{m3_canary}}. Done, you can power the board off."
     exit
 fi
 echo "M3: first pass: canary, watchdog, then Malum"
@@ -115,6 +116,14 @@ Second boot (automatic after the reset): boot.scr saves
 m3-started.txt is U-Boot's environment from the first boot.
 To run again, delete the m3 files.
 """
+
+
+def decode_monitor(data: bytes) -> str:
+    """Text of m3-monitor.bin (the monitor core's log, NUL-terminated); empty if the monitor never ran."""
+    text = data.split(b"\0", 1)[0]
+    if text and not text.startswith(pack.MONITOR_MAGIC):
+        raise ValueError("m3-monitor.bin does not start with the monitor magic")
+    return text.decode(errors="replace")
 
 
 def decode_ramlog(data: bytes) -> str:
