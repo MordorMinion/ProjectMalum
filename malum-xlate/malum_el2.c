@@ -131,6 +131,23 @@ static inline void el2_relay_clear(uint64_t cpu) {
     }
 }
 
+#if defined(MALUM_WDT_BASE) || defined(MALUM_EL2_HEARTBEAT_S)
+#define EL2_TRAP_WFI 1
+static inline uint64_t el2_cntpct(void) {
+    uint64_t v = 0;
+    __asm__ volatile("isb\nmrs %0, cntpct_el0" : "=r"(v));
+    return v;
+}
+
+static inline uint64_t el2_cntfrq(void) {
+    uint64_t v = 0;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(v));
+    return v ? v : 24000000ULL;
+}
+
+static uint64_t g_wfi_traps, g_sync_traps, g_last_wfi_elr;
+#endif
+
 #ifdef MALUM_WDT_BASE
 /* Optional DesignWare watchdog keep-alive (RK3588 WDT_NS at 0xfeaf0000, armed by the boot script): the
  * stub restarts it on every trap until MALUM_WDT_DEADLINE_S seconds after entry, then stops, so the
@@ -141,23 +158,18 @@ static inline void el2_relay_clear(uint64_t cpu) {
 #endif
 static uint64_t g_wdt_deadline;
 
-static inline uint64_t el2_cntpct(void) {
-    uint64_t v = 0;
-    __asm__ volatile("isb\nmrs %0, cntpct_el0" : "=r"(v));
-    return v;
-}
-
 static inline void el2_wdt_feed(void) {
     if (el2_cntpct() < g_wdt_deadline) *(volatile uint32_t *)(MALUM_WDT_BASE + 0x0c) = 0x76u; /* WDT_CRR */
 }
+#endif /* MALUM_WDT_BASE */
 
-#ifndef TARGET_PI5
+#if defined(EL2_TRAP_WFI) && !defined(TARGET_PI5)
 /* Trapped WFI: wait at EL2 until an interrupt is pending for EL1 (ISR_EL1.I/F) or 2 ms pass. */
 static void el2_wait_wfi(TrapFrame *tf) {
+    g_wfi_traps++;
+    g_last_wfi_elr = tf->elr;
     tf->elr += 4;
-    uint64_t freq = 0;
-    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
-    const uint64_t start = el2_cntpct(), limit = (freq ? freq : 24000000ULL) / 500ULL;
+    const uint64_t start = el2_cntpct(), limit = el2_cntfrq() / 500ULL;
     do {
         uint64_t isr = 0;
         __asm__ volatile("mrs %0, isr_el1" : "=r"(isr));
@@ -166,7 +178,70 @@ static void el2_wait_wfi(TrapFrame *tf) {
     } while (el2_cntpct() - start < limit);
 }
 #endif
-#endif /* MALUM_WDT_BASE */
+
+#ifdef MALUM_EL2_HEARTBEAT_S
+/* Optional heartbeat for boards without a debugger: every MALUM_EL2_HEARTBEAT_S seconds (checked on each
+ * trap) the stub prints what an idle or stuck kernel is waiting on: trap counts, the last WFI's PC, the
+ * pending-interrupt summary, both EL1 timers, the CPU interface and, with MALUM_GICR_BASE/MALUM_GICD_BASE,
+ * the boot core's redistributor (frame 0) and the distributor. */
+#define SYSREG(name)                                                                                         \
+    ({                                                                                                       \
+        uint64_t v_;                                                                                         \
+        __asm__ volatile("mrs %0, " name : "=r"(v_));                                                        \
+        v_;                                                                                                  \
+    })
+static uint64_t g_hb_start, g_hb_next;
+
+static void el2_hb_field(const char *name, uint64_t v) {
+    uart_puts(name);
+    uart_hex(v);
+}
+
+static void el2_heartbeat(const char *tag) {
+    const uint64_t now = el2_cntpct();
+    uart_puts(tag);
+    el2_hb_field(" t_s=", (now - g_hb_start) / el2_cntfrq());
+    el2_hb_field(" sync=", g_sync_traps);
+    el2_hb_field(" wfi=", g_wfi_traps);
+    el2_hb_field(" wfi_elr=", g_last_wfi_elr);
+    el2_hb_field(" isr=", SYSREG("isr_el1"));
+    uart_puts("\n[EL2 HB]  timers:");
+    el2_hb_field(" cntv_ctl=", SYSREG("cntv_ctl_el0"));
+    el2_hb_field(" cntv_cval-cnt=", SYSREG("cntv_cval_el0") - SYSREG("cntvct_el0"));
+    el2_hb_field(" cntp_ctl=", SYSREG("cntp_ctl_el0"));
+    el2_hb_field(" cntp_cval-cnt=", SYSREG("cntp_cval_el0") - now);
+    uart_puts("\n[EL2 HB]  icc:");
+    el2_hb_field(" pmr=", SYSREG("S3_0_C4_C6_0"));       /* ICC_PMR_EL1 */
+    el2_hb_field(" igrpen1=", SYSREG("S3_0_C12_C12_7")); /* ICC_IGRPEN1_EL1 */
+    el2_hb_field(" ctlr=", SYSREG("S3_0_C12_C12_4"));    /* ICC_CTLR_EL1 */
+    el2_hb_field(" rpr=", SYSREG("S3_0_C12_C11_3"));     /* ICC_RPR_EL1 */
+    el2_hb_field(" hppir1=", SYSREG("S3_0_C12_C12_2"));  /* ICC_HPPIR1_EL1 */
+#ifdef MALUM_GICR_BASE
+    {
+        volatile uint32_t *rd = (volatile uint32_t *)MALUM_GICR_BASE;
+        volatile uint32_t *sgi = (volatile uint32_t *)(MALUM_GICR_BASE + 0x10000ULL);
+        uart_puts("\n[EL2 HB]  gicr0:");
+        el2_hb_field(" typer=", ((uint64_t)rd[0x0c / 4] << 32) | rd[0x08 / 4]);
+        el2_hb_field(" waker=", rd[0x14 / 4]);
+        el2_hb_field(" igroupr0=", sgi[0x080 / 4]);
+        el2_hb_field(" isenabler0=", sgi[0x100 / 4]);
+        el2_hb_field(" ispendr0=", sgi[0x200 / 4]);
+        el2_hb_field(" isactiver0=", sgi[0x300 / 4]);
+    }
+#endif
+#ifdef MALUM_GICD_BASE
+    el2_hb_field(" gicd_ctlr=", *(volatile uint32_t *)MALUM_GICD_BASE);
+#endif
+    uart_puts("\n");
+}
+
+static void el2_heartbeat_tick(void) {
+    const uint64_t now = el2_cntpct();
+    if (now < g_hb_next) return;
+    g_hb_next = now + MALUM_EL2_HEARTBEAT_S * el2_cntfrq();
+    el2_heartbeat("[EL2 HB]");
+}
+#endif /* MALUM_EL2_HEARTBEAT_S */
 
 #ifdef TARGET_PI5
 static inline uint64_t read_cntpct(void) {
@@ -264,7 +339,7 @@ static void el2_setup_cpu(uint64_t cpu_id) {
      * fast-paths EL0/IRQ-enabled WFE (0 us) and caps EL1 IRQ-masked WFE to 5 us! */
     hcr |= HCR_TWI | HCR_TWE; /* HCR_EL2.VM remains 0 ALWAYS */
 #endif
-#ifdef MALUM_WDT_BASE
+#ifdef EL2_TRAP_WFI
     hcr |= HCR_TWI;
 #endif
     if (cpu_id < MAX_CPUS) {
@@ -375,12 +450,18 @@ void el2_handle_sync(TrapFrame *tf) {
     uint32_t iss = (uint32_t)(esr & 0x1ffffff);
 #ifdef MALUM_WDT_BASE
     el2_wdt_feed();
-#ifndef TARGET_PI5
+#endif
+#ifdef EL2_TRAP_WFI
+    g_sync_traps++;
+#endif
+#ifdef MALUM_EL2_HEARTBEAT_S
+    el2_heartbeat_tick();
+#endif
+#if defined(EL2_TRAP_WFI) && !defined(TARGET_PI5)
     if (ec == 0x01u) {
         el2_wait_wfi(tf);
         return;
     }
-#endif
 #endif
 
 #ifdef TARGET_PI5
@@ -618,11 +699,13 @@ void el2_main(void) {
     uart_puts(" MMFR0="); uart_hex(mmfr0);
     uart_puts(" CNTFRQ="); uart_hex(cntfrq); uart_puts("\n");
 
+#ifdef MALUM_EL2_HEARTBEAT_S
+    g_hb_start = el2_cntpct();
+    g_hb_next = g_hb_start + MALUM_EL2_HEARTBEAT_S * el2_cntfrq();
+#endif
 #ifdef MALUM_WDT_BASE
     {
-        uint64_t freq = 0;
-        __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
-        g_wdt_deadline = el2_cntpct() + MALUM_WDT_DEADLINE_S * (freq ? freq : 24000000ULL);
+        g_wdt_deadline = el2_cntpct() + MALUM_WDT_DEADLINE_S * el2_cntfrq();
         el2_wdt_feed();
         uart_puts("[EL2] watchdog kept alive for ");
         uart_hex(MALUM_WDT_DEADLINE_S);
