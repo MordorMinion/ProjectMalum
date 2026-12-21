@@ -55,7 +55,8 @@ RAMLOG_TEXT_PA = 0x4830_0000
 RAMLOG_HEADER_PA = RAMLOG_TEXT_PA - 0x1000
 RAMLOG_MAGIC = b"MALUM RAMLOG v1\n"
 WDT_NS_BASE = 0xFEAF_0000  # RK3588 WDT_NS (DesignWare); TF-A routes its timeout to a global reset
-DEFAULT_WDT_DEADLINE_S = 300
+DEFAULT_WDT_DEADLINE_S = 150
+DEFAULT_HEARTBEAT_S = 10
 IMAGE_MAGIC_OFFSET, IMAGE_SIZE_OFFSET = 0x38, 0x10
 
 
@@ -64,10 +65,12 @@ class Target:
     name: str
     uart: str  # "16550" or "pl011"
     uart_base: int
+    gicd_base: int
+    gicr_base: int  # redistributor frame of the boot core
 
 
-RK3588 = Target("rk3588", "16550", rk.UART2[0])
-QEMU_VIRT = Target("qemu", "pl011", 0x0900_0000)
+RK3588 = Target("rk3588", "16550", rk.UART2[0], rk.GICD[0], rk.GICR[0])
+QEMU_VIRT = Target("qemu", "pl011", 0x0900_0000, 0x0800_0000, 0x080A_0000)
 
 
 @dataclass(frozen=True)
@@ -109,8 +112,10 @@ def build_stage1(target: Target, out_dir: Path) -> tuple[bytes, int, int]:
     return binary.read_bytes(), _symbol(elf, "stage1_plan"), _symbol(elf, "__bss_end")
 
 
-def build_el2_stub(target: Target, out_dir: Path, ramlog: bool = False, wdt_deadline_s: int | None = None) -> bytes:
-    """The EL2 stub for target; ramlog adds the RAM log, wdt_deadline_s the watchdog keep-alive (board only)."""
+def build_el2_stub(target: Target, out_dir: Path, ramlog: bool = False, wdt_deadline_s: int | None = None,
+                   heartbeat_s: int | None = None) -> bytes:
+    """The EL2 stub for target; ramlog adds the RAM log, wdt_deadline_s the watchdog keep-alive (board only),
+    heartbeat_s a periodic dump of timer and GIC state (traps WFI)."""
     elf, binary = out_dir / f"el2-{target.name}.elf", out_dir / f"el2-{target.name}.bin"
     defines = ["-DMALUM_UART_16550"] if target.uart == "16550" else []
     if ramlog:
@@ -119,6 +124,9 @@ def build_el2_stub(target: Target, out_dir: Path, ramlog: bool = False, wdt_dead
         if target is not RK3588:
             raise PackError("the watchdog keep-alive is for the RK3588 board only")
         defines += [f"-DMALUM_WDT_BASE={WDT_NS_BASE:#x}ULL", f"-DMALUM_WDT_DEADLINE_S={wdt_deadline_s}ULL"]
+    if heartbeat_s:
+        defines += [f"-DMALUM_EL2_HEARTBEAT_S={heartbeat_s}ULL", f"-DMALUM_GICR_BASE={target.gicr_base:#x}ULL",
+                    f"-DMALUM_GICD_BASE={target.gicd_base:#x}ULL"]
     _run(["aarch64-linux-gnu-gcc", "-ffreestanding", "-nostdlib", "-Os", "-Wall", "-Wextra", "-Werror",
           "-mcpu=cortex-a76", *defines, f"-DMALUM_UART_BASE={target.uart_base:#x}ULL",
           "-Wl,-T," + str(XLATE_DIR / "malum_el2.ld"), str(XLATE_DIR / "malum_el2.S"), str(XLATE_DIR / "malum_el2.c"),
@@ -225,6 +233,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--wdt-deadline", type=int, default=DEFAULT_WDT_DEADLINE_S,
                     help=f"with --ramlog: seconds the stub feeds the watchdog (default {DEFAULT_WDT_DEADLINE_S}; "
                          "0 = do not touch it)")
+    ap.add_argument("--heartbeat", type=int, default=DEFAULT_HEARTBEAT_S,
+                    help=f"with --ramlog: seconds between the stub's timer/GIC state dumps (default "
+                         f"{DEFAULT_HEARTBEAT_S}; 0 = none)")
     args = ap.parse_args(argv)
 
     inputs = [rk.DT_IN, harness.KC_IMG, harness.RD_TC] + ([harness.RD_IMG] if args.with_ramdisk else [])
@@ -244,7 +255,8 @@ def main(argv: list[str] | None = None) -> int:
         boot_args = rk.build_boot_args(len(dt_blob), args.mem_size, rd_len, args.extra_args)
         stage1, plan_offset, bss_end = build_stage1(RK3588, work)
         stub = build_el2_stub(RK3588, work, ramlog=args.ramlog,
-                              wdt_deadline_s=args.wdt_deadline if args.ramlog else None)
+                              wdt_deadline_s=args.wdt_deadline if args.ramlog else None,
+                              heartbeat_s=args.heartbeat if args.ramlog else None)
         payloads = standard_payloads(stub, tc_blob, kernel, dt_blob, boot_args, ramdisk)
         if args.ramlog:
             payloads.append(ramlog_payload())

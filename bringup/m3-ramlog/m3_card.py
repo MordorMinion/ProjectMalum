@@ -108,7 +108,7 @@ CARD_README = """\
 Malum M3 (RK3588) with the RAM log: no serial console needed.
 
 First boot: U-Boot runs boot.scr, which boots Malum. The kernel's console is copied into RAM, and the
-board resets itself when the kernel stops (about 90 s after it goes quiet, at most about 7 minutes).
+board resets itself when the kernel stops (about 90 s after it goes quiet, at most about 4 minutes).
 Second boot (automatic after the reset): boot.scr saves
   m3-ramlog.bin  the console text captured in RAM
   m3-result.txt  whether RAM survived the reset (m3_canary), the reset cause, the ring index

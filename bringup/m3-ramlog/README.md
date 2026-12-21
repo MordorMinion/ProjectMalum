@@ -9,7 +9,8 @@ the kernel. Instead the console is copied into RAM, and U-Boot saves it after th
 | --- | --- |
 | `console_16550.patch_image_ring` | Rewrites the kernel's 30-instruction console block. The five entry points stay at their offsets; transmit writes THR, then appends the byte to a 1 MiB ring and cleans its cache line to DRAM (`dc cvac`). Init's entry is the mirror, so each init call adds one stray byte (`w0`, usually NUL) |
 | `malum_el2.c`, `MALUM_RAMLOG_PA` | The stub appends what it prints to the same ring (MMU off, with `dc civac` around each access) |
-| `malum_el2.c`, `MALUM_WDT_BASE` | Traps WFI and feeds the RK3588 watchdog (`WDT_NS`, `0xfeaf0000`) on every trap until `MALUM_WDT_DEADLINE_S` (300 s) |
+| `malum_el2.c`, `MALUM_WDT_BASE` | Traps WFI and feeds the RK3588 watchdog (`WDT_NS`, `0xfeaf0000`) on every trap until `MALUM_WDT_DEADLINE_S` (`--wdt-deadline`, 150 s) |
+| `malum_el2.c`, `MALUM_EL2_HEARTBEAT_S` | Every 10 s (`--heartbeat`), on a trap, prints `[EL2 HB]` lines: trap and WFI counts, the last WFI's PC, `ISR_EL1`, both EL1 timers, the ICC registers, the boot core's GICR frame (`WAKER`, PPI group, enable, pending, active) and `GICD_CTLR`. Shows what an idle kernel waits on |
 | `pack_rk3588.py --ramlog` | Builds all of the above. The ring payload goes between boot_args and `RD_PA`: header page at `0x482ff000` (magic, u32 write index in its last word) and text at `0x48300000`. It lies inside `topOfKernelData`, so XNU maps it (VA = PA − `PHYS_BASE` + `VIRT_BASE`) and never allocates it. Stage 1 zeroes it at every boot |
 | `m3_card.py` | Builds the card: U-Boot, `boot.scr`, the packed image |
 
@@ -33,21 +34,32 @@ U-Boot as for the M1 card (`bringup/hello-el2/README.md`), plus `CONFIG_CMD_SETE
 3. **`m3-ramlog.bin` present:** nothing. Delete the m3 files to run again.
 
 The board resets about 89 s after the kernel stops trapping to the stub (a hang with interrupts
-masked, or an EL2 fault), and at most about 300 + 89 s after the stub starts. Turning the power off and
+masked, or an EL2 fault), and at most about 150 + 89 s after the stub starts. Turning the power off and
 on also runs pass 2, but a cold start most likely loses RAM.
 
 `m3_card.decode_ramlog()` turns `m3-ramlog.bin` back into text.
 
-## Open question
+## RAM across the reset
 
-Whether DRAM keeps its contents through the watchdog reset on this board. TF-A routes the watchdog to a
-first global reset and to the PMIC reset output, and the DDR init blob runs again. `m3_canary` answers
-it on the first run.
+DRAM keeps its contents through the watchdog reset on the Orange Pi 5 Plus (first run: `m3_canary=intact`),
+although TF-A routes the watchdog to a first global reset and to the PMIC reset output and the DDR init blob
+runs again. `CRU_GLB_RST_ST` read 0 and U-Boot did not set `reset_reason` on that run.
+
+## First board run (2026-12-21)
+
+RAM survived the watchdog reset (`m3_canary=intact`), and the log shows the kernel reaching `bsd_init`
+(`docs/rk3588/evidence/m3-2026-12-21-orangepi5plus.log`). It stops after `using 3413 buffer headers`,
+where QEMU goes straight on to AMFI's developer-mode line: no panic, no EL2 fault. The heartbeat was
+added after this run to tell an idle wait (WFI traps continue; look at the timer and GIC state) from a
+spin (no traps: the heartbeat stops and the board resets about 89 s later).
+
+QEMU reference, idle in the single-user shell: thousands of WFI traps at one PC, `cntv_ctl=1` (virtual
+timer armed), `igrpen1=1`, `pmr=0xf8`, `waker=0`, PPI 27 enabled in `isenabler0`.
 
 ## Verified
 
 On QEMU (`tests/test_rk3588_m3_card.py`, with `MALUM_SLOW_TESTS=1`): QEMU's own U-Boot runs the qemu profile
 card (PL011, no watchdog), Malum runs for 60 s, and the QEMU monitor resets the machine. The second pass
 then saves a ring equal to the console output from the stub banner to the reset, and the canary is intact.
-`rk3588_profile_qemu.py --ramlog` checks the ring against the console up to the single-user shell.
-Not yet run on the board.
+`rk3588_profile_qemu.py --ramlog [--heartbeat 10]` checks the ring against the console up to the single-user
+shell.

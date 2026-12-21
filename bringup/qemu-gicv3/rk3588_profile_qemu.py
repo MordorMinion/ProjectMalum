@@ -79,6 +79,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--timeout", type=int, default=300, help="seconds before QEMU is stopped (default 300)")
     ap.add_argument("--log", type=Path, default=harness.WORK / "qemu_rk3588_profile.log")
+    ap.add_argument("--heartbeat", type=int, default=0,
+                    help="stub heartbeat interval in seconds (timer and GIC state; traps WFI); 0 = none")
     ap.add_argument("--ramlog", action="store_true",
                     help="pack with the RAM log (PL011 variant) and check, once the shell is reached, that the ring "
                          "in guest memory holds the same text as the serial console")
@@ -97,7 +99,8 @@ def main() -> int:
     kernel = harness.KC_IMG.read_bytes()
     if args.ramlog:
         kernel = pack.console_16550.patch_image_ring(kernel, pack.kernel_va(pack.RAMLOG_TEXT_PA), uart="pl011")
-    payloads = pack.standard_payloads(pack.build_el2_stub(pack.QEMU_VIRT, work, ramlog=args.ramlog), tc_blob,
+    stub = pack.build_el2_stub(pack.QEMU_VIRT, work, ramlog=args.ramlog, heartbeat_s=args.heartbeat or None)
+    payloads = pack.standard_payloads(stub, tc_blob,
                                       kernel, dt_blob, boot_args, ramdisk)
     if args.ramlog:
         payloads.append(pack.ramlog_payload())

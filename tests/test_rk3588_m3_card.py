@@ -64,13 +64,15 @@ class Layout(unittest.TestCase):
     @unittest.skipUnless(shutil.which("aarch64-linux-gnu-gcc"), "needs aarch64-linux-gnu-gcc")
     def test_board_stub_feeds_the_watchdog(self):
         with tempfile.TemporaryDirectory() as td:
-            pack.build_el2_stub(pack.RK3588, Path(td), ramlog=True, wdt_deadline_s=300)
+            pack.build_el2_stub(pack.RK3588, Path(td), ramlog=True, wdt_deadline_s=150, heartbeat_s=10)
             disasm = subprocess.run(["aarch64-linux-gnu-objdump", "-d", str(Path(td) / "el2-rk3588.elf")],
                                     check=True, capture_output=True, text=True).stdout
         for pattern in (r"#0xfeaf, lsl #16|#0xfeaf0000",       # WDT_NS
                         r"#0x76\b",                             # WDT_CRR restart value
                         r"#0x482ffffc|#0x48300000|#0x4830, lsl #16",  # ring index and text PA
-                        r"dc\tcivac"):
+                        r"dc\tcivac",
+                        r"#0xfe69, lsl #16|#0xfe690000",       # GICR frame 0, SGI_base (heartbeat)
+                        r"cntv_ctl_el0"):
             self.assertTrue(re.search(pattern, disasm), f"{pattern} not in the stub disassembly")
 
 
