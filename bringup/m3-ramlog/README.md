@@ -66,6 +66,10 @@ TF-A the GIC runs with security enabled, so that write is ignored and the timer 
 `AppleARMGIC::handleInterrupt` only EOIs. `boards/rk3588-common/gicv3_timer_irq.py` services it there;
 `rk3588_profile_qemu.py --secure-gic` reproduces the board's GIC in QEMU and reaches the shell with it.
 
+The fourth run (`gicv3_timer_irq` and the ramdisk; `pack_rk3588.py --ramlog --with-ramdisk --wdt-deadline 240`)
+reached the single-user shell on the board 90–100 s after the stub started: M4
+(`docs/rk3588/evidence/m4-2026-12-21-orangepi5plus.log`). The card for that run is 528 MiB.
+
 QEMU reference, idle in the single-user shell: thousands of WFI traps at one PC, `cntv_ctl=1` (virtual
 timer armed), `igrpen1=1`, `pmr=0xf8`, `waker=0`, PPI 27 enabled in `isenabler0`.
 
