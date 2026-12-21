@@ -59,6 +59,13 @@ The second run (heartbeat card) gave the same 14,308 bytes and no `[EL2 HB]` lin
 10 s the kernel never trapped to the stub again. It is not idle (an idle kernel traps on WFI), so it is
 running or stuck at EL1 where the stub cannot see it. The monitor core was added to sample its PC.
 
+The third run (monitor card) found it: an interrupt storm on the virtual timer. PPI 27 is pending in
+every sample, every PC sample is in the IRQ path, and there were only 10 EL2 traps in total. The kernel
+expects the timer as an FIQ (`AppleARMGICv3::initBankedInterface` puts PPIs 25..30 in Group 0), but with
+TF-A the GIC runs with security enabled, so that write is ignored and the timer arrives as an IRQ that
+`AppleARMGIC::handleInterrupt` only EOIs. `boards/rk3588-common/gicv3_timer_irq.py` services it there;
+`rk3588_profile_qemu.py --secure-gic` reproduces the board's GIC in QEMU and reaches the shell with it.
+
 QEMU reference, idle in the single-user shell: thousands of WFI traps at one PC, `cntv_ctl=1` (virtual
 timer armed), `igrpen1=1`, `pmr=0xf8`, `waker=0`, PPI 27 enabled in `isenabler0`.
 

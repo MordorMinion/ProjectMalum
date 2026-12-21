@@ -40,6 +40,7 @@ RING_SAVE_BYTES = 0x1000 + pack.console_16550.RING_BYTES
 IMAGE_NAME = "malum-rk3588.img"
 CRU_GLB_RST_ST = 0xFD7C_0C04
 PART_SIZE = 256 * 1024 * 1024
+SCRATCH_BYTES = 0x1_0000  # canary reference (CANARY_WORDS) and env export
 
 
 @dataclasses.dataclass(frozen=True)
@@ -51,7 +52,7 @@ class Profile:
 
 
 PROFILES = {
-    "rk3588": Profile("rk3588", 0x0200_0000, 0x0A00_0000, True),
+    "rk3588": Profile("rk3588", 0x0200_0000, 0x3000_0000, True),  # scratch above a ramdisk image
     "qemu": Profile("qemu", 0x1_0000_0000, 0x1_2000_0000, False),
 }
 
@@ -141,9 +142,26 @@ def decode_ramlog(data: bytes) -> str:
     return ring.replace(b"\x00", b"").decode("utf-8", errors="replace").replace("\r", "")
 
 
+def check_placement(p: Profile, image_len: int) -> None:
+    """The loaded image must not cover U-Boot's scratch buffer (pass 1 writes it before booti) and, on the
+    board, must end below Malum's protected range."""
+    end = p.image_at + image_len
+    if p.image_at <= p.scratch < end or p.image_at < p.scratch + SCRATCH_BYTES <= end:
+        raise ValueError(f"image at {p.image_at:#x}..{end:#x} overlaps the scratch buffer at {p.scratch:#x}")
+    if p.watchdog and end > pack.rk.MALUM_LOW:
+        raise ValueError(f"image ends at {end:#x}, inside Malum's protected range from {pack.rk.MALUM_LOW:#x}")
+
+
+def partition_size(image_len: int) -> int:
+    """PART_SIZE, or the image plus 64 MiB rounded up to 64 MiB when that is larger (ramdisk images)."""
+    step = 64 * 1024 * 1024
+    return max(PART_SIZE, (image_len + 2 * step - 1) // step * step)
+
+
 def build_card(p: Profile, image: bytes, uboot: bytes | None, work: Path) -> bytes:
+    check_placement(p, len(image))
     files = {"boot.scr": sdcard.script_image(boot_script(p)), IMAGE_NAME: image, "README.txt": CARD_README.encode()}
-    return sdcard.assemble_card(sdcard.build_partition(files, work, PART_SIZE), uboot)
+    return sdcard.assemble_card(sdcard.build_partition(files, work, partition_size(len(image))), uboot)
 
 
 def main() -> int:

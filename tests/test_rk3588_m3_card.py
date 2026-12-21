@@ -89,6 +89,13 @@ class Layout(unittest.TestCase):
             self.assertFalse(re.search(pattern, disasm), f"{pattern} in the stub disassembly")
 
 
+    @unittest.skipUnless(shutil.which("aarch64-linux-gnu-gcc"), "needs aarch64-linux-gnu-gcc")
+    def test_qemu_stub_builds_with_monitor(self):
+        with tempfile.TemporaryDirectory() as td:  # QEMU has no CoreSight: the PC sampling is left out
+            pack.build_el2_stub(pack.QEMU_VIRT, Path(td), ramlog=True, heartbeat_s=10, monitor=True)
+            pack.build_el2_stub(pack.QEMU_VIRT, Path(td), ramlog=True, monitor=True)
+
+
 class Script(unittest.TestCase):
     def test_board_passes(self):
         s = m3_card.boot_script(m3_card.PROFILES["rk3588"])
@@ -102,6 +109,17 @@ class Script(unittest.TestCase):
         self.assertIn("*0xfd7c0c04", s)                 # CRU_GLB_RST_ST
         self.assertLess(s.index("m3-ramlog.bin; then"), s.index("m3-started.txt; then"))
         self.assertNotIn("'", s)
+
+    def test_ramdisk_image_fits(self):
+        rd_image = 440 * 2**20  # stage 1 + payloads + the 356 MiB ramdisk
+        for profile in m3_card.PROFILES.values():
+            m3_card.check_placement(profile, rd_image)
+        self.assertGreaterEqual(m3_card.partition_size(rd_image), rd_image + 32 * 2**20)
+        self.assertEqual(m3_card.partition_size(80 * 2**20), m3_card.PART_SIZE)
+        with self.assertRaisesRegex(ValueError, "scratch"):
+            m3_card.check_placement(m3_card.Profile("x", 0x0200_0000, 0x0A00_0000, False), rd_image)
+        with self.assertRaisesRegex(ValueError, "protected"):
+            m3_card.check_placement(m3_card.Profile("x", 0x0200_0000, 0x0100_0000, True), 0x3f00_0000)
 
     def test_qemu_profile_touches_no_rk3588_registers(self):
         s = m3_card.boot_script(m3_card.PROFILES["qemu"])

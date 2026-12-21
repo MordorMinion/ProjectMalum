@@ -16,6 +16,7 @@ Inputs are the M0 build outputs (malum-xlate/boot_vma2_qemu.py); run from the re
 See docs/rk3588/cpu-affinity-and-gic.md.
 """
 import argparse
+import select
 import dataclasses
 import struct
 import subprocess
@@ -102,6 +103,11 @@ def main() -> int:
                     metavar="DEBUG_PA,CSPMU_PA",
                     help="CoreSight blocks for the monitor's PC samples (QEMU has none: an unmapped address "
                          "exercises the monitor's fault path)")
+    ap.add_argument("--secure-gic", action="store_true",
+                    help="with --ramlog: act like the RK3588's GIC (security enabled), where the kernel cannot put "
+                         "the timer PPIs in Group 0: the monitor core keeps them in Group 1, so the timer is an IRQ")
+    ap.add_argument("--no-timer-irq-patch", action="store_true",
+                    help="leave out gicv3_timer_irq (with --secure-gic this reproduces the board's IRQ storm)")
     ap.add_argument("--heartbeat", type=int, default=0,
                     help="stub heartbeat interval in seconds (timer and GIC state; traps WFI); 0 = none")
     ap.add_argument("--ramlog", action="store_true",
@@ -120,14 +126,16 @@ def main() -> int:
     work.mkdir(parents=True, exist_ok=True)
     stage1, plan_offset, bss_end = pack.build_stage1(pack.QEMU_VIRT, work)
     kernel = harness.KC_IMG.read_bytes()
+    if not args.no_timer_irq_patch:
+        kernel = pack.gicv3_timer_irq.patch_image(kernel)
     if args.ramlog:
         kernel = pack.console_16550.patch_image_ring(kernel, pack.kernel_va(pack.RAMLOG_TEXT_PA), uart="pl011")
     target = pack.QEMU_VIRT
     if args.monitor_coresight:
         target = dataclasses.replace(target, debug_pa=args.monitor_coresight[0], cspmu_pa=args.monitor_coresight[1])
-    monitor_on = args.ramlog and args.monitor
+    monitor_on = args.ramlog and (args.monitor or args.secure_gic)
     stub = pack.build_el2_stub(target, work, ramlog=args.ramlog, heartbeat_s=args.heartbeat or None,
-                               monitor=monitor_on)
+                               monitor=monitor_on, force_group1=args.secure_gic)
     payloads = pack.standard_payloads(stub, tc_blob,
                                       kernel, dt_blob, boot_args, ramdisk)
     if args.ramlog:
@@ -154,6 +162,9 @@ def main() -> int:
         proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         try:
             while SHELL_PROMPT not in out and time.monotonic() - start < args.timeout:
+                # Wait at most 1 s for output, so a silent (stuck) kernel still ends at --timeout.
+                if not select.select([proc.stdout], [], [], 1.0)[0]:
+                    continue
                 chunk = proc.stdout.read1(65536)
                 if not chunk:
                     break

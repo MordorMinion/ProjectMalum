@@ -32,6 +32,7 @@ HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 import console_16550  # noqa: E402
+import gicv3_timer_irq  # noqa: E402
 import rk3588_boot_data as rk  # noqa: E402  (also puts malum-xlate on sys.path)
 import boot_vma2_qemu as harness  # noqa: E402
 from malum_pack import BA_PA, DT_PA, EL2_PA, KC_PA, PHYS_BASE, RD_PA, TC_PA, VIRT_BASE  # noqa: E402
@@ -121,9 +122,10 @@ def build_stage1(target: Target, out_dir: Path) -> tuple[bytes, int, int]:
 
 
 def build_el2_stub(target: Target, out_dir: Path, ramlog: bool = False, wdt_deadline_s: int | None = None,
-                   heartbeat_s: int | None = None, monitor: bool = False) -> bytes:
+                   heartbeat_s: int | None = None, monitor: bool = False, force_group1: bool = False) -> bytes:
     """The EL2 stub for target; ramlog adds the RAM log, wdt_deadline_s the watchdog keep-alive (board only),
-    heartbeat_s a periodic dump of timer and GIC state (traps WFI), monitor the monitor core (log at MONITOR_PA)."""
+    heartbeat_s a periodic dump of timer and GIC state (traps WFI), monitor the monitor core (log at MONITOR_PA);
+    force_group1 (QEMU test aid, needs monitor) makes the monitor keep the boot core's PPIs in Group 1."""
     elf, binary = out_dir / f"el2-{target.name}.elf", out_dir / f"el2-{target.name}.bin"
     defines = ["-DMALUM_UART_16550"] if target.uart == "16550" else []
     if ramlog:
@@ -138,6 +140,10 @@ def build_el2_stub(target: Target, out_dir: Path, ramlog: bool = False, wdt_dead
         defines += [f"-DMALUM_EL2_MONITOR_PA={MONITOR_PA:#x}ULL", f"-DMALUM_MON_LOG_BYTES={MONITOR_BYTES:#x}u",
                     f"-DMALUM_MON_MPIDR={target.monitor_mpidr:#x}ULL", f"-DMALUM_MON_PERIOD_S={MONITOR_PERIOD_S}u",
                     f"-DMALUM_MON_FAST_S={wdt_deadline_s or DEFAULT_WDT_DEADLINE_S}u"]
+        if force_group1:
+            if target is RK3588:
+                raise PackError("force_group1 is a QEMU test aid: the RK3588 GIC already ignores the kernel's Group 0")
+            defines.append("-DMALUM_MON_FORCE_GROUP1=1")
         if target.debug_pa is not None and target.cspmu_pa is not None:
             defines += [f"-DMALUM_MON_DEBUG_PA={target.debug_pa:#x}ULL",
                         f"-DMALUM_MON_CSPMU_PA={target.cspmu_pa:#x}ULL"]
@@ -275,8 +281,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         rk.check_layout(args.mem_size, rd_len, args.reserved)
         tc_blob = harness.build_trustcache()
-        kernel = (console_16550.patch_image_ring(harness.KC_IMG.read_bytes(), kernel_va(RAMLOG_TEXT_PA))
-                  if args.ramlog else console_16550.patch_image(harness.KC_IMG.read_bytes()))
+        kernel = gicv3_timer_irq.patch_image(harness.KC_IMG.read_bytes())
+        kernel = (console_16550.patch_image_ring(kernel, kernel_va(RAMLOG_TEXT_PA))
+                  if args.ramlog else console_16550.patch_image(kernel))
         dt_blob = rk.build_device_tree(rk.DT_IN.read_bytes(), rk.ORANGEPI_5_PLUS, args.mem_size, len(tc_blob), rd_len)
         boot_args = rk.build_boot_args(len(dt_blob), args.mem_size, rd_len, args.extra_args)
         stage1, plan_offset, bss_end = build_stage1(RK3588, work)
@@ -290,7 +297,7 @@ def main(argv: list[str] | None = None) -> int:
             if not args.no_monitor:
                 payloads.append(monitor_payload())
         image = pack(stage1, plan_offset, bss_end, payloads, EL2_PA, protected_region(args.mem_size))
-    except (rk.LayoutError, console_16550.PatchError, PackError) as e:
+    except (rk.LayoutError, console_16550.PatchError, gicv3_timer_irq.PatchError, PackError) as e:
         raise SystemExit(f"pack_rk3588: {e}") from None
     write_atomically(args.out, image)
     lo, hi = protected_region(args.mem_size)
