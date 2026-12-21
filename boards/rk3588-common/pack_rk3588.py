@@ -7,6 +7,11 @@ physical address and enters the EL2 stub (malum-xlate/malum_el2.c) at EL2_PA:
     EL2 stub -> EL2_PA, TrustCache -> TC_PA, kernel (console_16550.py applied) -> KC_PA,
     device tree -> DT_PA, boot_args -> BA_PA (rk3588_boot_data.py), ramdisk -> RD_PA (--with-ramdisk)
 
+With --ramlog (boards without a serial console attached) the kernel console and the stub also write
+everything to a 1 MiB ring in RAM (RAMLOG_TEXT_PA, inside the kernel's loaded region), and on the board
+the stub keeps the RK3588 watchdog fed until --wdt-deadline, so the board resets and U-Boot can save the
+ring (bringup/m3-card). The ring payload is zeroed by stage 1 at every boot.
+
 U-Boot must load the image outside [MALUM_LOW, end of kernel memory); stage 1 checks this at run time.
 Inputs are the M0 build outputs (see malum-xlate/README.md, Booting in QEMU). The qemu target swaps the
 UART for QEMU virt's PL011 so bringup/qemu-gicv3/rk3588_profile_qemu.py can boot the same packing.
@@ -29,7 +34,7 @@ sys.path.insert(0, str(HERE))
 import console_16550  # noqa: E402
 import rk3588_boot_data as rk  # noqa: E402  (also puts malum-xlate on sys.path)
 import boot_vma2_qemu as harness  # noqa: E402
-from malum_pack import BA_PA, DT_PA, EL2_PA, KC_PA, PHYS_BASE, RD_PA, TC_PA  # noqa: E402
+from malum_pack import BA_PA, DT_PA, EL2_PA, KC_PA, PHYS_BASE, RD_PA, TC_PA, VIRT_BASE  # noqa: E402
 
 STAGE1_DIR = HERE / "stage1"
 XLATE_DIR = REPO_ROOT / "malum-xlate"
@@ -44,6 +49,13 @@ PLAN_HEADER = struct.Struct("<IIQQQQ")
 COPY = struct.Struct("<QQQ")
 LINE_BYTES = 64
 PAYLOAD_ALIGN = 0x1_0000
+
+# RAM log: a 4 KiB header page (magic, layout text, u32 write index in its last word) followed by the ring.
+RAMLOG_TEXT_PA = 0x4830_0000
+RAMLOG_HEADER_PA = RAMLOG_TEXT_PA - 0x1000
+RAMLOG_MAGIC = b"MALUM RAMLOG v1\n"
+WDT_NS_BASE = 0xFEAF_0000  # RK3588 WDT_NS (DesignWare); TF-A routes its timeout to a global reset
+DEFAULT_WDT_DEADLINE_S = 300
 IMAGE_MAGIC_OFFSET, IMAGE_SIZE_OFFSET = 0x38, 0x10
 
 
@@ -97,11 +109,18 @@ def build_stage1(target: Target, out_dir: Path) -> tuple[bytes, int, int]:
     return binary.read_bytes(), _symbol(elf, "stage1_plan"), _symbol(elf, "__bss_end")
 
 
-def build_el2_stub(target: Target, out_dir: Path) -> bytes:
+def build_el2_stub(target: Target, out_dir: Path, ramlog: bool = False, wdt_deadline_s: int | None = None) -> bytes:
+    """The EL2 stub for target; ramlog adds the RAM log, wdt_deadline_s the watchdog keep-alive (board only)."""
     elf, binary = out_dir / f"el2-{target.name}.elf", out_dir / f"el2-{target.name}.bin"
-    uart = ["-DMALUM_UART_16550"] if target.uart == "16550" else []
+    defines = ["-DMALUM_UART_16550"] if target.uart == "16550" else []
+    if ramlog:
+        defines.append(f"-DMALUM_RAMLOG_PA={RAMLOG_TEXT_PA:#x}ULL")
+    if wdt_deadline_s:
+        if target is not RK3588:
+            raise PackError("the watchdog keep-alive is for the RK3588 board only")
+        defines += [f"-DMALUM_WDT_BASE={WDT_NS_BASE:#x}ULL", f"-DMALUM_WDT_DEADLINE_S={wdt_deadline_s}ULL"]
     _run(["aarch64-linux-gnu-gcc", "-ffreestanding", "-nostdlib", "-Os", "-Wall", "-Wextra", "-Werror",
-          "-mcpu=cortex-a76", *uart, f"-DMALUM_UART_BASE={target.uart_base:#x}ULL",
+          "-mcpu=cortex-a76", *defines, f"-DMALUM_UART_BASE={target.uart_base:#x}ULL",
           "-Wl,-T," + str(XLATE_DIR / "malum_el2.ld"), str(XLATE_DIR / "malum_el2.S"), str(XLATE_DIR / "malum_el2.c"),
           "-o", str(elf)])
     _run(["aarch64-linux-gnu-objcopy", "-O", "binary", str(elf), str(binary)])
@@ -158,6 +177,24 @@ def standard_payloads(el2_stub: bytes, tc_blob: bytes, kernel: bytes, dt_blob: b
     return payloads
 
 
+def kernel_va(pa: int) -> int:
+    """VA of pa in the kernel's static mapping of its loaded region (boot_args virtBase/physBase)."""
+    return pa - PHYS_BASE + VIRT_BASE
+
+
+def ramlog_payload() -> Payload:
+    """Header page plus zeroed ring; must end at or below RD_PA, inside top_kd (rk3588_boot_data)."""
+    ring = console_16550.RING_BYTES
+    if RAMLOG_TEXT_PA + ring > RD_PA or RAMLOG_HEADER_PA < BA_PA + 0x1000:
+        raise PackError("the RAM log does not fit between boot_args and the ramdisk")
+    text = (f"ring text at {RAMLOG_TEXT_PA:#x}, {ring:#x} bytes; u32 write index at {RAMLOG_TEXT_PA - 4:#x}\n"
+            "written by the patched kernel console and the EL2 stub (boards/rk3588-common/pack_rk3588.py)\n")
+    header = bytearray(0x1000)
+    header[:len(RAMLOG_MAGIC)] = RAMLOG_MAGIC
+    header[len(RAMLOG_MAGIC):len(RAMLOG_MAGIC) + len(text)] = text.encode()
+    return Payload("RAM log", RAMLOG_HEADER_PA, bytes(header) + bytes(ring))
+
+
 def protected_region(mem_size: int) -> tuple[int, int]:
     return rk.MALUM_LOW, PHYS_BASE + mem_size
 
@@ -183,6 +220,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--reserved", type=rk.parse_region, action="append", default=[],
                     help="firmware region BASE:SIZE from the M1 report; repeatable")
     ap.add_argument("--extra-args", default="", help="extra XNU boot-args")
+    ap.add_argument("--ramlog", action="store_true",
+                    help="mirror the console to the RAM log and keep the watchdog fed (no serial console)")
+    ap.add_argument("--wdt-deadline", type=int, default=DEFAULT_WDT_DEADLINE_S,
+                    help=f"with --ramlog: seconds the stub feeds the watchdog (default {DEFAULT_WDT_DEADLINE_S}; "
+                         "0 = do not touch it)")
     args = ap.parse_args(argv)
 
     inputs = [rk.DT_IN, harness.KC_IMG, harness.RD_TC] + ([harness.RD_IMG] if args.with_ramdisk else [])
@@ -196,11 +238,16 @@ def main(argv: list[str] | None = None) -> int:
     try:
         rk.check_layout(args.mem_size, rd_len, args.reserved)
         tc_blob = harness.build_trustcache()
-        kernel = console_16550.patch_image(harness.KC_IMG.read_bytes())
+        kernel = (console_16550.patch_image_ring(harness.KC_IMG.read_bytes(), kernel_va(RAMLOG_TEXT_PA))
+                  if args.ramlog else console_16550.patch_image(harness.KC_IMG.read_bytes()))
         dt_blob = rk.build_device_tree(rk.DT_IN.read_bytes(), rk.ORANGEPI_5_PLUS, args.mem_size, len(tc_blob), rd_len)
         boot_args = rk.build_boot_args(len(dt_blob), args.mem_size, rd_len, args.extra_args)
         stage1, plan_offset, bss_end = build_stage1(RK3588, work)
-        payloads = standard_payloads(build_el2_stub(RK3588, work), tc_blob, kernel, dt_blob, boot_args, ramdisk)
+        stub = build_el2_stub(RK3588, work, ramlog=args.ramlog,
+                              wdt_deadline_s=args.wdt_deadline if args.ramlog else None)
+        payloads = standard_payloads(stub, tc_blob, kernel, dt_blob, boot_args, ramdisk)
+        if args.ramlog:
+            payloads.append(ramlog_payload())
         image = pack(stage1, plan_offset, bss_end, payloads, EL2_PA, protected_region(args.mem_size))
     except (rk.LayoutError, console_16550.PatchError, PackError) as e:
         raise SystemExit(f"pack_rk3588: {e}") from None

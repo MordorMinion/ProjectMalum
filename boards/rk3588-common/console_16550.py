@@ -46,8 +46,72 @@ REWRITES = (
 )
 
 
+# ---- RAM log ("ring") mode, for boards without a serial console attached ----
+# The whole block is rewritten so that transmit also appends each byte to a 1 MiB ring in RAM, which a
+# later boot of U-Boot can save after a reset. The five entry points keep their offsets:
+#   +0x00 receive byte, +0x14 receive ready, +0x2c transmit byte, +0x3c transmit ready, +0x54 init.
+# Transmit writes THR/DR, then branches to the mirror at +0x54, which is also init's entry: init no longer
+# programs the UART (as above) and instead appends one byte (its w0) to the ring, harmlessly.
+# Mirror: x9 = ring text page (adrp), index u32 at text - 4, byte at text + (index & 0xfffff), the byte's
+# cache line cleaned to the point of coherency (dc cvac) so it survives a reset; x9-x11 are scratch.
+RING_BYTES = 0x10_0000
+UART_BASE_PTR_PAGE = 0xFFFFFE000AC7D000  # page of the mapped UART base pointer (ldr x8, [x8, #2496])
+_RING_BLOCKS = {
+    # aarch64-linux-gnu-as output; 0x90000008/0x90000009 are adrp x8/x9 placeholders filled by ring_block()
+    "16550": (
+        0x90000008, 0xF944E108, 0xB9400108, 0x12001D00, 0xD65F03C0,              # rx byte: RBR & 0xff
+        0x90000008, 0xF944E108, 0xB9401508, 0x12000100, 0xD65F03C0, 0xD503201F,  # rx ready: LSR & 1
+        0x90000008, 0xF944E108, 0xB9000100, 0x14000007,                          # tx byte: THR = w0; b mirror
+        0x90000008, 0xF944E108, 0xB9401508, 0x53051500, 0xD65F03C0, 0xD503201F,  # tx ready: LSR >> 5 & 1
+        0x90000009, 0xB85FC12A, 0x12004D4A, 0x8B2A412B, 0x39000160,              # mirror: adrp; ldur w10;
+        0xD50B7A2B, 0x1100054A, 0xB81FC12A, 0xD65F03C0,                          # and; add; strb; dc cvac;
+    ),                                                                           # add; stur; ret
+    "pl011": (  # same mirror, PL011 registers as in the original kernel (for QEMU virt)
+        0x90000008, 0xF944E108, 0xB9400108, 0x12001D00, 0xD65F03C0,
+        0x90000008, 0xF944E108, 0xB9401908, 0x52800029, 0x0A681120, 0xD65F03C0,
+        0x90000008, 0xF944E108, 0xB9000100, 0x14000007,
+        0x90000008, 0xF944E108, 0xB9401908, 0x52800029, 0x0A681520, 0xD65F03C0,
+        0x90000009, 0xB85FC12A, 0x12004D4A, 0x8B2A412B, 0x39000160,
+        0xD50B7A2B, 0x1100054A, 0xB81FC12A, 0xD65F03C0,
+    ),
+}
+
+
 class PatchError(ValueError):
     pass
+
+
+def adrp(pc: int, target: int, rd: int) -> int:
+    """Encode adrp rd, target (target's 4 KiB page) for an instruction at pc."""
+    delta = (target >> 12) - (pc >> 12)
+    if not -(1 << 20) <= delta < (1 << 20):
+        raise PatchError(f"adrp at {pc:#x} cannot reach {target:#x}")
+    imm = delta & 0x1F_FFFF
+    return 0x9000_0000 | ((imm & 3) << 29) | ((imm >> 2) << 5) | rd
+
+
+def ring_block(uart: str, ring_text_va: int) -> bytes:
+    """The rewritten console block for ring mode; ring_text_va is the page-aligned kernel VA of the text."""
+    if ring_text_va & 0xFFF:
+        raise PatchError(f"ring text VA {ring_text_va:#x} is not page aligned")
+    words = list(_RING_BLOCKS[uart])
+    for i, w in enumerate(words):
+        if w in (0x9000_0008, 0x9000_0009):
+            target = UART_BASE_PTR_PAGE if w == 0x9000_0008 else ring_text_va
+            words[i] = adrp(BLOCK_VA + 4 * i, target, w & 0x1F)
+    return struct.pack(f"<{len(words)}I", *words)
+
+
+def patch_image_ring(image: bytes, ring_text_va: int, uart: str = "16550") -> bytes:
+    """Return a copy of image whose console uses uart ("16550" or "pl011") and mirrors output to the ring."""
+    off = _block_offset()
+    if len(image) < off + BLOCK_LEN:
+        raise PatchError(f"image is {len(image):#x} bytes; the console block ends at {off + BLOCK_LEN:#x}")
+    if hashlib.sha256(image[off:off + BLOCK_LEN]).hexdigest() != BLOCK_SHA256:
+        raise PatchError("console block does not match the unpatched 26B131 vma2 kernel; refusing to patch")
+    out = bytearray(image)
+    out[off:off + BLOCK_LEN] = ring_block(uart, ring_text_va)
+    return bytes(out)
 
 
 def _block_offset() -> int:

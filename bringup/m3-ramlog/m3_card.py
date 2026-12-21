@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Build an SD card image that boots Malum (M3) and saves the kernel's console after the board resets.
+
+For boards without a serial console attached. The image is packed with pack_rk3588.py --ramlog: the
+kernel console and the EL2 stub copy everything they print into a 1 MiB ring in RAM, and the stub keeps
+the RK3588 watchdog fed until a deadline. U-Boot runs boot.scr from the card in three passes, told apart
+by the files already on the card:
+
+  1. no m3 files: fill a canary region with a pattern, load the image, arm the watchdog (about 89 s
+     without feeding), save U-Boot's environment as m3-started.txt and boot the image with booti;
+  2. after the reset (watchdog, or the user turning the power off and on): save the ring as
+     m3-ramlog.bin and the canary check, reset cause and ring index as m3-result.txt;
+  3. m3-ramlog.bin present: do nothing.
+
+Whether RAM keeps its contents through the reset is not known for this board: m3_canary in m3-result.txt
+says whether the canary pattern survived. decode_ramlog() turns m3-ramlog.bin back into text.
+"""
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import hashlib
+import shutil
+import struct
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO_ROOT = HERE.parents[1]
+sys.path.insert(0, str(REPO_ROOT / "bringup" / "hello-el2"))
+sys.path.insert(0, str(REPO_ROOT / "boards" / "rk3588-common"))
+import pack_rk3588 as pack  # noqa: E402
+import sdcard  # noqa: E402
+
+CANARY_PA = 0x482C_0000          # between boot_args and the RAM log header: nothing writes it after U-Boot
+CANARY_WORDS = 0x4000            # 64 KiB
+CANARY_PATTERN = 0x5A5A_A5A5
+RING_SAVE_BYTES = 0x1000 + pack.console_16550.RING_BYTES
+IMAGE_NAME = "malum-rk3588.img"
+CRU_GLB_RST_ST = 0xFD7C_0C04
+PART_SIZE = 256 * 1024 * 1024
+
+
+@dataclasses.dataclass(frozen=True)
+class Profile:
+    board: str
+    image_at: int     # booti address: outside Malum's protected range
+    scratch: int      # env export and canary reference buffer
+    watchdog: bool    # arm the RK3588 watchdog and read the CRU reset status
+
+
+PROFILES = {
+    "rk3588": Profile("rk3588", 0x0200_0000, 0x0A00_0000, True),
+    "qemu": Profile("qemu", 0x1_0000_0000, 0x1_2000_0000, False),
+}
+
+
+def boot_script(p: Profile) -> str:
+    part, wdt = "${devtype} ${m3dev}", pack.WDT_NS_BASE
+    arm = f"""\
+mw.l {wdt + 0x4:#x} 0xff
+mw.l {wdt + 0xc:#x} 0x76
+mw.l {wdt:#x} 0x1
+setexpr.l m3_wdt_count_a *{wdt + 0x8:#x}
+sleep 1
+setexpr.l m3_wdt_count_b *{wdt + 0x8:#x}
+echo "M3: watchdog armed, counter ${{m3_wdt_count_a}} then ${{m3_wdt_count_b}}"
+""" if p.watchdog else 'echo "M3: no watchdog on this profile"\n'
+    reset_status = f"setexpr.l m3_glb_rst_st *{CRU_GLB_RST_ST:#x}\n" if p.watchdog else "setenv m3_glb_rst_st none\n"
+    return f"""\
+# Malum M3 with the RAM log, board profile {p.board}. Built by bringup/m3-ramlog/m3_card.py.
+# Pass 1 boots Malum; after the reset pass 2 saves the RAM log. Delete the m3 files to run again.
+setenv m3dev ${{devnum}}:${{distro_bootpart}}
+if test -e {part} m3-ramlog.bin; then
+    echo "M3: m3-ramlog.bin is on the card, so this run is complete. Delete the m3 files to run again."
+    exit
+fi
+if test -e {part} m3-started.txt; then
+    echo "M3: second pass: saving the RAM log of the previous boot"
+    save {part} {pack.RAMLOG_HEADER_PA:#x} m3-ramlog.bin {RING_SAVE_BYTES:#x}
+    mw.l {p.scratch:#x} {CANARY_PATTERN:#x} {CANARY_WORDS:#x}
+    if cmp.l {CANARY_PA:#x} {p.scratch:#x} {CANARY_WORDS:#x}; then
+        setenv m3_canary intact
+    else
+        setenv m3_canary changed
+    fi
+    env exists reset_reason || setenv reset_reason unknown
+    {reset_status.strip()}
+    setexpr.l m3_ring_index *{pack.RAMLOG_TEXT_PA - 4:#x}
+    env export -t {p.scratch:#x} reset_reason m3_glb_rst_st m3_canary m3_ring_index
+    save {part} {p.scratch:#x} m3-result.txt ${{filesize}}
+    echo "M3: saved m3-ramlog.bin and m3-result.txt, canary ${{m3_canary}}. Done, you can power the board off."
+    exit
+fi
+echo "M3: first pass: canary, watchdog, then Malum"
+mw.l {CANARY_PA:#x} {CANARY_PATTERN:#x} {CANARY_WORDS:#x}
+load {part} {p.image_at:#x} {IMAGE_NAME}
+{arm.rstrip()}
+env export -t {p.scratch:#x}
+save {part} {p.scratch:#x} m3-started.txt ${{filesize}}
+booti {p.image_at:#x} - ${{fdtcontroladdr}}
+echo "M3: booti returned"
+"""
+
+
+CARD_README = """\
+Malum M3 (RK3588) with the RAM log: no serial console needed.
+
+First boot: U-Boot runs boot.scr, which boots Malum. The kernel's console is copied into RAM, and the
+board resets itself when the kernel stops (about 90 s after it goes quiet, at most about 7 minutes).
+Second boot (automatic after the reset): boot.scr saves
+  m3-ramlog.bin  the console text captured in RAM
+  m3-result.txt  whether RAM survived the reset (m3_canary), the reset cause, the ring index
+m3-started.txt is U-Boot's environment from the first boot.
+To run again, delete the m3 files.
+"""
+
+
+def decode_ramlog(data: bytes) -> str:
+    """Text of an m3-ramlog.bin (header page plus ring), oldest byte first."""
+    if not data.startswith(pack.RAMLOG_MAGIC):
+        raise ValueError("not a RAM log: magic missing (RAM did not survive, or the kernel never started)")
+    ring = data[0x1000:0x1000 + pack.console_16550.RING_BYTES]
+    index = struct.unpack_from("<I", data, 0xFFC)[0]
+    end = len(ring.rstrip(b"\x00"))
+    if end < len(ring):  # stage 1 zeroed the ring, so trailing zeros mean it never wrapped
+        ring = ring[:end]
+    else:  # wrapped: the oldest byte is at the write index
+        pos = index & (len(ring) - 1)
+        ring = ring[pos:] + ring[:pos]
+    return ring.replace(b"\x00", b"").decode("utf-8", errors="replace").replace("\r", "")
+
+
+def build_card(p: Profile, image: bytes, uboot: bytes | None, work: Path) -> bytes:
+    files = {"boot.scr": sdcard.script_image(boot_script(p)), IMAGE_NAME: image, "README.txt": CARD_README.encode()}
+    return sdcard.assemble_card(sdcard.build_partition(files, work, PART_SIZE), uboot)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--board", choices=sorted(PROFILES), default="rk3588")
+    ap.add_argument("--image", type=Path, required=True, help="malum image packed with pack_rk3588.py --ramlog")
+    ap.add_argument("--u-boot", type=Path, help="u-boot-rockchip.bin for sector 64 (rk3588)")
+    ap.add_argument("--out", type=Path, help="default build/rk3588/m3-sdcard-<board>.img")
+    args = ap.parse_args()
+    for tool in ("mkfs.vfat", "mcopy"):
+        if not shutil.which(tool):
+            raise SystemExit(f"{tool} not found (packages: dosfstools, mtools)")
+    image = args.image.read_bytes()
+    if pack.RAMLOG_MAGIC not in image:
+        raise SystemExit(f"{args.image} has no RAM log payload: pack it with --ramlog")
+    out = args.out or Path(f"build/rk3588/m3-sdcard-{args.board}.img")
+    with tempfile.TemporaryDirectory() as tmp:
+        card = build_card(PROFILES[args.board], image, args.u_boot.read_bytes() if args.u_boot else None, Path(tmp))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(card)
+    print(f"[m3-card] {out}: {len(card) // 2**20} MiB, sha256 {hashlib.sha256(card).hexdigest()}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

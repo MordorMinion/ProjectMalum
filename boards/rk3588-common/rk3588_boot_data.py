@@ -146,7 +146,9 @@ def build_device_tree(stock: bytes, board: Board, mem_size: int, tc_len: int, rd
 
 def build_boot_args(dt_len: int, mem_size: int, rd_len: int = 0, extra: str = "") -> bytes:
     """XNU boot_args v2 at BA_PA: same layout as malum_pack.py, without a boot framebuffer."""
-    loaded_end = (RD_PA + rd_len) if rd_len else (BA_PA + 0x1_0000)
+    # Without a ramdisk the loaded region still ends at RD_PA, so that it covers the RAM log between
+    # boot_args and RD_PA (pack_rk3588.py --ramlog). top_kd is the same 4 MiB-rounded value as before.
+    loaded_end = (RD_PA + rd_len) if rd_len else RD_PA
     top_kd = (loaded_end + 0x3F_FFFF) & ~0x3F_FFFF
     ba = bytearray(0x1000)
     struct.pack_into("<HH", ba, 0, 2, 2)

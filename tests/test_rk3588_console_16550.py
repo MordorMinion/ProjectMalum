@@ -135,5 +135,73 @@ class EmulatedConsole(unittest.TestCase):
             self.assertEqual(self.call("16550", func, {0x14: 0x21})[1], [])
 
 
+RING_VA = 0xFFFFFE000C300000  # kernel VA of pack_rk3588.RAMLOG_TEXT_PA
+
+
+class RingBlock(unittest.TestCase):
+    """Ring mode needs no kernel image: the whole block is generated. Checks its encodings and, on
+    unicorn, that transmit writes the UART and appends to the ring, which wraps at RING_BYTES."""
+
+    def test_entry_points_and_encodings(self):
+        for uart in ("16550", "pl011"):
+            block = con.ring_block(uart, RING_VA)
+            self.assertEqual(len(block), con.BLOCK_LEN)
+            words = struct.unpack("<30I", block)
+            self.assertEqual(words[0], 0x90002428)  # adrp x8 of the original block, re-encoded
+            self.assertEqual(words[14], 0x14000007)  # transmit: b +0x54
+            self.assertEqual(words[21], con.adrp(INIT, RING_VA, 9))
+            self.assertEqual(words[29], 0xD65F03C0)
+        with self.assertRaisesRegex(con.PatchError, "page aligned"):
+            con.ring_block("16550", RING_VA + 8)
+        with self.assertRaisesRegex(con.PatchError, "cannot reach"):
+            con.adrp(INIT, INIT + (1 << 33), 9)
+
+    def test_patch_image_ring_checks_the_block(self):
+        fake = bytearray(con._block_offset() + con.BLOCK_LEN)
+        with self.assertRaisesRegex(con.PatchError, "does not match"):
+            con.patch_image_ring(bytes(fake), RING_VA)
+        with self.assertRaisesRegex(con.PatchError, "ends at"):
+            con.patch_image_ring(b"", RING_VA)
+
+    @unittest.skipUnless(unicorn, "needs python3-unicorn")
+    def test_transmit_mirrors_into_the_ring(self):
+        emu = unicorn.Uc(unicorn.UC_ARCH_ARM64, unicorn.UC_MODE_ARM)
+        page = con.BLOCK_VA & ~0xFFF
+        emu.mem_map(page, 0x1000)
+        emu.mem_write(con.BLOCK_VA, con.ring_block("16550", RING_VA))
+        emu.mem_map(UART_BASE_PTR & ~0xFFF, 0x1000)
+        emu.mem_write(UART_BASE_PTR, struct.pack("<Q", UART_VA))
+        emu.mem_map(UART_VA, 0x1000)
+        emu.mem_map(RING_VA - 0x1000, 0x1000 + con.RING_BYTES)
+        emu.mem_map(RETURN_VA, 0x1000)
+        uart_writes = []
+        emu.hook_add(unicorn.UC_HOOK_MEM_WRITE, lambda _u, _a, addr, size, value, _d:
+                     uart_writes.append((addr - UART_VA, value)), begin=UART_VA, end=UART_VA + 0xFFF)
+
+        def call(func, x0=0):
+            emu.reg_write(a64.UC_ARM64_REG_X0, x0)
+            emu.reg_write(a64.UC_ARM64_REG_LR, RETURN_VA)
+            emu.emu_start(func, RETURN_VA, count=64)
+            return emu.reg_read(a64.UC_ARM64_REG_X0) & 0xFFFFFFFF
+
+        def index():
+            return struct.unpack("<I", emu.mem_read(RING_VA - 4, 4))[0]
+
+        for ch in b"M3\n":
+            call(TRANSMIT_BYTE, ch)
+        self.assertEqual(uart_writes, [(0, ord("M")), (0, ord("3")), (0, ord("\n"))])
+        self.assertEqual(bytes(emu.mem_read(RING_VA, 3)), b"M3\n")
+        self.assertEqual(index(), 3)
+        call(INIT, 0x41)  # init appends its w0 and writes no register
+        self.assertEqual((bytes(emu.mem_read(RING_VA + 3, 1)), index(), len(uart_writes)), (b"A", 4, 3))
+        emu.mem_write(UART_VA + 0x14, struct.pack("<I", 0x21))  # LSR: THRE | DR
+        self.assertEqual((call(TRANSMIT_READY), call(RECEIVE_READY)), (1, 1))
+        emu.mem_write(RING_VA - 4, struct.pack("<I", con.RING_BYTES - 1))
+        call(TRANSMIT_BYTE, ord("x"))
+        call(TRANSMIT_BYTE, ord("y"))
+        self.assertEqual(bytes(emu.mem_read(RING_VA + con.RING_BYTES - 1, 1)), b"x")
+        self.assertEqual((bytes(emu.mem_read(RING_VA, 1)), index()), (b"y", 1))  # wrapped to the start
+
+
 if __name__ == "__main__":
     unittest.main()

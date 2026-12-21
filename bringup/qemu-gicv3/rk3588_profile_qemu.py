@@ -49,10 +49,39 @@ def build_device_tree(tc_len: int, rd_len: int) -> bytes:
     return dt.serialize()
 
 
+def check_ring(monitor: Path, dump: Path, console: bytes) -> bool:
+    """Save the RAM log through the QEMU monitor and compare its text with the serial console output."""
+    import socket
+    dump.unlink(missing_ok=True)
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.connect(str(monitor))
+        sock.sendall(f"pmemsave {pack.RAMLOG_HEADER_PA:#x} {0x1000 + pack.console_16550.RING_BYTES:#x} {dump}\n"
+                     .encode())
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and not (dump.is_file() and dump.stat().st_size == 0x101000):
+            time.sleep(0.5)
+        time.sleep(0.5)
+    data = dump.read_bytes()
+    index = struct.unpack_from("<I", data, 0xFFC)[0]
+    # The kernel calls the console's init entry, which in ring mode appends its w0 (0 here): drop NULs.
+    ring = data[0x1000:0x1000 + index]
+    text = ring.replace(b"\x00", b"")
+    start = console.find(text[:64])
+    same = start >= 0 and console[start:start + len(text)] == text
+    ok = data.startswith(pack.RAMLOG_MAGIC) and index > 1000 and same
+    print(f"[rk3588-profile] RAM log: magic={'ok' if data.startswith(pack.RAMLOG_MAGIC) else 'missing'} "
+          f"index={index} stray NULs={len(ring) - len(text)} "
+          f"{'equals the console from the stub banner on' if same else 'DIFFERS from the console'}")
+    return ok
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--timeout", type=int, default=300, help="seconds before QEMU is stopped (default 300)")
     ap.add_argument("--log", type=Path, default=harness.WORK / "qemu_rk3588_profile.log")
+    ap.add_argument("--ramlog", action="store_true",
+                    help="pack with the RAM log (PL011 variant) and check, once the shell is reached, that the ring "
+                         "in guest memory holds the same text as the serial console")
     args = ap.parse_args()
 
     for path in (harness.DT_IN, harness.KC_IMG, harness.RD_IMG, harness.RD_TC):
@@ -65,8 +94,13 @@ def main() -> int:
     work = harness.WORK / "rk3588-qemu"
     work.mkdir(parents=True, exist_ok=True)
     stage1, plan_offset, bss_end = pack.build_stage1(pack.QEMU_VIRT, work)
-    payloads = pack.standard_payloads(pack.build_el2_stub(pack.QEMU_VIRT, work), tc_blob,
-                                      harness.KC_IMG.read_bytes(), dt_blob, boot_args, ramdisk)
+    kernel = harness.KC_IMG.read_bytes()
+    if args.ramlog:
+        kernel = pack.console_16550.patch_image_ring(kernel, pack.kernel_va(pack.RAMLOG_TEXT_PA), uart="pl011")
+    payloads = pack.standard_payloads(pack.build_el2_stub(pack.QEMU_VIRT, work, ramlog=args.ramlog), tc_blob,
+                                      kernel, dt_blob, boot_args, ramdisk)
+    if args.ramlog:
+        payloads.append(pack.ramlog_payload())
     image = pack.pack(stage1, plan_offset, bss_end, payloads, pack.EL2_PA, pack.protected_region(rk.MEM_SIZE))
     image_path = work / "malum-rk3588-qemu.img"
     pack.write_atomically(image_path, image)
@@ -74,7 +108,12 @@ def main() -> int:
     cmd = ["qemu-system-aarch64", "-M", "virt,virtualization=on,gic-version=3", "-cpu", "cortex-a76",
            "-smp", str(SMP), "-m", "8G", "-nographic",
            "-device", f"loader,file={image_path},addr={LOAD_PA:#x},cpu-num=0,force-raw=on"]
+    monitor = work / "monitor.sock"
+    if args.ramlog:
+        monitor.unlink(missing_ok=True)
+        cmd += ["-monitor", f"unix:{monitor},server,nowait"]
 
+    ring_ok = False
     args.log.parent.mkdir(parents=True, exist_ok=True)
     start = time.monotonic()
     out = bytearray()
@@ -87,11 +126,13 @@ def main() -> int:
                     break
                 out.extend(chunk)
                 log.write(chunk)
+            if args.ramlog and SHELL_PROMPT in out:
+                ring_ok = check_ring(monitor, work / "ramlog.bin", bytes(out))
         finally:
             proc.terminate()
             proc.wait(timeout=10)
             proc.stdout.close()
-    reached = SHELL_PROMPT in out
+    reached = SHELL_PROMPT in out and (not args.ramlog or ring_ok)
     print(f"[rk3588-profile] {'shell reached' if reached else 'no shell'} after {time.monotonic() - start:.0f} s; "
           f"log {args.log}")
     return 0 if reached else 1

@@ -121,10 +121,10 @@ def report_offset(elf: Path) -> int:
     return hello_build.symbol_value(elf, "m1_report")
 
 
-def build_partition(files: dict[str, bytes], work: Path) -> bytes:
+def build_partition(files: dict[str, bytes], work: Path, size: int = PART_SIZE) -> bytes:
     fat = work / "fat.img"
     with fat.open("wb") as f:
-        f.truncate(PART_SIZE)
+        f.truncate(size)
     subprocess.run(["mkfs.vfat", "-F", "32", "-n", "M1", str(fat)], check=True, capture_output=True)
     for name, data in files.items():
         (work / name).write_bytes(data)
@@ -145,13 +145,16 @@ def build_card(p: Profile, uboot: bytes | None, work: Path) -> bytes:
         UIMG_NAME: uimage(hello_img.read_bytes(), IH_TYPE_KERNEL, p.load, "hello-el2 " + p.board),
         "README.txt": CARD_README.encode(),
     }
-    part = build_partition(files, work)
+    return assemble_card(build_partition(files, work), uboot)
+
+
+def assemble_card(part: bytes, uboot: bytes | None) -> bytes:
+    """MBR with one bootable FAT32 (LBA) partition at PART_START, and U-Boot at sector 64 if given."""
     if uboot is not None and UBOOT_OFFSET + len(uboot) > PART_START:
         raise CardError(f"U-Boot ({len(uboot)} bytes) runs into the partition at {PART_START:#x}")
-    card = bytearray(PART_START + PART_SIZE)
-    # MBR: one bootable FAT32 (LBA) partition.
+    card = bytearray(PART_START + len(part))
     entry = struct.pack("<B3sB3sII", 0x80, b"\xfe\xff\xff", 0x0C, b"\xfe\xff\xff",
-                        PART_START // SECTOR, PART_SIZE // SECTOR)
+                        PART_START // SECTOR, len(part) // SECTOR)
     card[446:462] = entry
     card[510:512] = b"\x55\xaa"
     if uboot is not None:
