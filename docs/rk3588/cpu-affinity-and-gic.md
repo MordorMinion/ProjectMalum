@@ -29,10 +29,16 @@ Boot XNU on the RK3588's boot core, the A55 with MPIDR `0x000`, as a single CPU 
 virtual MPIDR equal to the real one, no hand-off and no driver patch. Both core types implement ARMv8.2-A;
 M1's register dump confirms the A55 meets the same checks before M3.
 
-For the A76s (M5), keep the virtual MPIDRs but number them 4..7 (`reg` and `VMPIDR_EL2` Aff0), and rewrite
-three instructions of AppleARMGICv3 so the driver uses Aff1 as `phys_id`: `ubfx x22, x25, #32, #16` in
-`mapGICMemory`, and the Aff1 and target-list fields in `sendIPI`. The stub's PSCI translation (`n << 8`)
-then matches the Pi 5's.
+For the A76s (M5), keep the virtual MPIDRs but number them 4..7 (`reg` and `VMPIDR_EL2` Aff0), and patch
+AppleARMGICv3 so the driver uses Aff1 as `phys_id` (`boards/rk3588-common/gicv3_affinity.py`):
+`ubfx x22, x25, #32, #16` in `mapGICMemory` becomes a call to a five-instruction shim (Aff1 if Aff0 is 0,
+else `0xffff`, which matches no CPU), and `sendIPI` takes Aff1 from `phys_id` with target-list bit 0. The
+stub's PSCI translation (`n << 8`) then matches the Pi 5's. The stub hands off from the boot A55 to the A76
+`0x400` (PSCI `CPU_ON` into its secondary path with boot_args), and the A55 runs the monitor.
+
+`mapGICMemory` keeps the last frame that matches a CPU. On the RK3588 Aff0 is always 0, so a plain
+`ubfx #40, #8` would do; the Aff0 test is there for QEMU, where vCPUs 64..79 all have Aff1 4, so that the
+same patch can be tested there.
 
 ## Alternatives
 
@@ -49,8 +55,17 @@ It reaches the single-user shell on vCPU 0 (2026-12-17). The "No CPU for phys_id
 output and do not reach the serial log with these boot-args. A negative test of the A76 hand-off needs
 the stub changes of M5 and is not run yet.
 
+With `--a76` (2026-12-21) the same runner puts the kernel on vCPUs 64, 80, 96 and 112 (MPIDRs
+`0x400`..`0x700`): the stub hands off to vCPU 64, the kernel starts the other three through PSCI, and the
+single-user shell reports `hw.ncpu: 4`, `hw.activecpu: 4`; four background shell loops complete. With
+`--secure-gic` as well (timer as a Group 1 IRQ in all four frames, as on the board) the shell is reached in
+about 105 s (`tests/test_rk3588_gicv3_affinity.py`, slow test).
+
 ## Consequences
 
 - M2 to M4 run on one A55 at bootloader clocks: slower than an A76, functionally the same ISA.
-- M5 owns the A76 work: the three-instruction AppleARMGICv3 patch in `malum-xlate`, with tests, and the
-  stub's CPU numbering. The patch is build-specific (26B131) and must check the original bytes.
+- M5 owns the A76 work: the AppleARMGICv3 patch in the board layer, with tests, and the stub's CPU
+  numbering (`MALUM_BOOT_CPU`, `MALUM_MAX_CPUS`, `MALUM_PSCI_AFF1`). The patch is build-specific (26B131)
+  and checks the original bytes.
+- The patch assumes the RK3588's redistributor frame for core n reports affinity `n << 8`; the monitor
+  prints the watched frame's `GICR_TYPER` affinity (`aff=`) so the board run confirms it.

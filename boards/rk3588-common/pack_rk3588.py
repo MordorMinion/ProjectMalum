@@ -25,13 +25,14 @@ import struct
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 import console_16550  # noqa: E402
+import gicv3_affinity  # noqa: E402
 import gicv3_timer_irq  # noqa: E402
 import rk3588_boot_data as rk  # noqa: E402  (also puts malum-xlate on sys.path)
 import boot_vma2_qemu as harness  # noqa: E402
@@ -75,11 +76,26 @@ class Target:
     monitor_mpidr: int  # spare core for the EL2 monitor (PSCI CPU_ON target)
     debug_pa: int | None = None  # boot core's CoreSight debug block (EDPRSR)
     cspmu_pa: int | None = None  # boot core's CoreSight PMU block (PMPCSR)
+    aff1_stride: int = rk.GICR_FRAME_BYTES  # bytes between the redistributor frames of MPIDR Aff1 n and n + 1
+    boot_cpu: int | None = None  # kernel boot core (Aff1) when it is not the bootloader's core (A76 mode)
 
 
 # CPU0 debug and CS-PMU blocks: Rockchip BSP rk3588-linux.dtsi, nodes "rockchip,debug" and "rockchip,cspmu".
 RK3588 = Target("rk3588", "16550", rk.UART2[0], rk.GICD[0], rk.GICR[0], 0x100, 0xFD10_4000, 0xFD10_C000)
-QEMU_VIRT = Target("qemu", "pl011", 0x0900_0000, 0x0800_0000, 0x080A_0000, 0x1)
+RK3588_A76_DEBUG_PA, RK3588_A76_CSPMU_PA = 0xFD12_4000, 0xFD12_C000  # CPU4's blocks, same source
+# QEMU virt gives vCPU n Aff1 = n // 16, Aff0 = n % 16: vCPUs 64, 80, 96, 112 have the A76 MPIDRs.
+QEMU_VIRT = Target("qemu", "pl011", 0x0900_0000, 0x0800_0000, 0x080A_0000, 0x1,
+                   aff1_stride=16 * rk.GICR_FRAME_BYTES)
+
+
+def a76(target: Target) -> Target:
+    """target with the kernel on the A76 cores (M5): the stub hands off to the first, and the bootloader's
+    A55 runs the monitor, which watches that core's redistributor and CoreSight blocks."""
+    core = rk.A76_CORES[0]
+    debug_pa, cspmu_pa = ((RK3588_A76_DEBUG_PA, RK3588_A76_CSPMU_PA) if target.name == RK3588.name
+                          else (target.debug_pa, target.cspmu_pa))
+    return replace(target, gicr_base=target.gicr_base + core * target.aff1_stride, debug_pa=debug_pa,
+                   cspmu_pa=cspmu_pa, boot_cpu=core)
 
 
 @dataclass(frozen=True)
@@ -131,7 +147,7 @@ def build_el2_stub(target: Target, out_dir: Path, ramlog: bool = False, wdt_dead
     if ramlog:
         defines.append(f"-DMALUM_RAMLOG_PA={RAMLOG_TEXT_PA:#x}ULL")
     if wdt_deadline_s:
-        if target is not RK3588:
+        if target.name != RK3588.name:
             raise PackError("the watchdog keep-alive is for the RK3588 board only")
         defines += [f"-DMALUM_WDT_BASE={WDT_NS_BASE:#x}ULL", f"-DMALUM_WDT_DEADLINE_S={wdt_deadline_s}ULL"]
     if heartbeat_s:
@@ -141,12 +157,19 @@ def build_el2_stub(target: Target, out_dir: Path, ramlog: bool = False, wdt_dead
                     f"-DMALUM_MON_MPIDR={target.monitor_mpidr:#x}ULL", f"-DMALUM_MON_PERIOD_S={MONITOR_PERIOD_S}u",
                     f"-DMALUM_MON_FAST_S={wdt_deadline_s or DEFAULT_WDT_DEADLINE_S}u"]
         if force_group1:
-            if target is RK3588:
+            if target.name == RK3588.name:
                 raise PackError("force_group1 is a QEMU test aid: the RK3588 GIC already ignores the kernel's Group 0")
             defines.append("-DMALUM_MON_FORCE_GROUP1=1")
+            if target.boot_cpu is not None:
+                defines += [f"-DMALUM_MON_FORCE_FRAMES={len(rk.A76_CORES)}u",
+                            f"-DMALUM_MON_FORCE_STRIDE={target.aff1_stride:#x}u"]
         if target.debug_pa is not None and target.cspmu_pa is not None:
             defines += [f"-DMALUM_MON_DEBUG_PA={target.debug_pa:#x}ULL",
                         f"-DMALUM_MON_CSPMU_PA={target.cspmu_pa:#x}ULL"]
+    if target.boot_cpu is not None:
+        # Kernel CPUs are numbered by core (virtual MPIDR Aff0 = 4..7); PSCI targets carry it in Aff1.
+        defines += ["-DMALUM_MAX_CPUS=8", "-DMALUM_PSCI_AFF1=1", "-DMALUM_SMP_FLUSH=1",
+                    f"-DMALUM_BOOT_CPU={target.boot_cpu}ULL"]
     if heartbeat_s or monitor:
         defines += [f"-DMALUM_GICR_BASE={target.gicr_base:#x}ULL", f"-DMALUM_GICD_BASE={target.gicd_base:#x}ULL"]
     # The stub runs with the MMU off (Device memory): no unaligned accesses, no FP/SIMD.
@@ -268,6 +291,8 @@ def main(argv: list[str] | None = None) -> int:
                          f"{DEFAULT_HEARTBEAT_S}; 0 = none)")
     ap.add_argument("--no-monitor", action="store_true",
                     help="with --ramlog: do not start the monitor core (PC samples of the boot core)")
+    ap.add_argument("--a76", action="store_true",
+                    help="M5: run the kernel on the four A76 cores (the A55 hands off and runs the monitor)")
     args = ap.parse_args(argv)
 
     inputs = [rk.DT_IN, harness.KC_IMG, harness.RD_TC] + ([harness.RD_IMG] if args.with_ramdisk else [])
@@ -282,12 +307,16 @@ def main(argv: list[str] | None = None) -> int:
         rk.check_layout(args.mem_size, rd_len, args.reserved)
         tc_blob = harness.build_trustcache()
         kernel = gicv3_timer_irq.patch_image(harness.KC_IMG.read_bytes())
+        if args.a76:
+            kernel = gicv3_affinity.patch_image(kernel)
         kernel = (console_16550.patch_image_ring(kernel, kernel_va(RAMLOG_TEXT_PA))
                   if args.ramlog else console_16550.patch_image(kernel))
-        dt_blob = rk.build_device_tree(rk.DT_IN.read_bytes(), rk.ORANGEPI_5_PLUS, args.mem_size, len(tc_blob), rd_len)
+        dt_blob = rk.build_device_tree(rk.DT_IN.read_bytes(), rk.ORANGEPI_5_PLUS, args.mem_size, len(tc_blob), rd_len,
+                                       cpus=rk.A76_CORES if args.a76 else rk.A55_CORES)
         boot_args = rk.build_boot_args(len(dt_blob), args.mem_size, rd_len, args.extra_args)
-        stage1, plan_offset, bss_end = build_stage1(RK3588, work)
-        stub = build_el2_stub(RK3588, work, ramlog=args.ramlog,
+        target = a76(RK3588) if args.a76 else RK3588
+        stage1, plan_offset, bss_end = build_stage1(target, work)
+        stub = build_el2_stub(target, work, ramlog=args.ramlog,
                               wdt_deadline_s=args.wdt_deadline if args.ramlog else None,
                               heartbeat_s=args.heartbeat if args.ramlog else None,
                               monitor=args.ramlog and not args.no_monitor)
@@ -297,7 +326,8 @@ def main(argv: list[str] | None = None) -> int:
             if not args.no_monitor:
                 payloads.append(monitor_payload())
         image = pack(stage1, plan_offset, bss_end, payloads, EL2_PA, protected_region(args.mem_size))
-    except (rk.LayoutError, console_16550.PatchError, gicv3_timer_irq.PatchError, PackError) as e:
+    except (rk.LayoutError, console_16550.PatchError, gicv3_timer_irq.PatchError, gicv3_affinity.PatchError,
+            PackError) as e:
         raise SystemExit(f"pack_rk3588: {e}") from None
     write_atomically(args.out, image)
     lo, hi = protected_region(args.mem_size)

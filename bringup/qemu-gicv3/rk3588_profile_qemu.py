@@ -10,7 +10,9 @@ virt's PL011 instead of UART2's 16550, so the kernel's console is left unpatched
 With GICv3, QEMU virt gives vCPU n the MPIDR Aff1 = n // 16, Aff0 = n % 16, so with -smp 113 the vCPUs 0,
 16, ..., 112 carry the RK3588's MPIDRs 0x000..0x700 and the redistributor region holds a frame for each vCPU.
 XNU runs on vCPU 0, the stand-in for the boot A55; the other vCPUs stay off, as on the board before PSCI
-CPU_ON. Exit status 0 when the single-user shell prompt appears.
+CPU_ON. With --a76 (M5) it runs on vCPUs 64, 80, 96 and 112 instead, the A76 MPIDRs 0x400..0x700, after the
+stub's hand-off from vCPU 0. Exit status 0 when the single-user shell prompt appears (with --a76, also all
+four kernel CPUs online).
 
 Inputs are the M0 build outputs (malum-xlate/boot_vma2_qemu.py); run from the repository root.
 See docs/rk3588/cpu-affinity-and-gic.md.
@@ -22,6 +24,7 @@ import struct
 import subprocess
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -38,11 +41,13 @@ SHELL_PROMPT = b"localhost:/ root#"
 LOAD_PA = 0x1_0000_0000  # QEMU RAM is 0x40000000 + 8 GiB
 
 
-def build_device_tree(tc_len: int, rd_len: int) -> bytes:
-    dt = DeviceTree(rk.build_device_tree(harness.DT_IN.read_bytes(), rk.ORANGEPI_5_PLUS, rk.MEM_SIZE, tc_len, rd_len))
+def build_device_tree(tc_len: int, rd_len: int, cpus: tuple[int, ...] = rk.A55_CORES) -> bytes:
+    dt = DeviceTree(rk.build_device_tree(harness.DT_IN.read_bytes(), rk.ORANGEPI_5_PLUS, rk.MEM_SIZE, tc_len, rd_len,
+                                         cpus=cpus))
     dt.set_u32("/device-tree", "clock-frequency", harness.QEMU_FREQ)
-    for prop in ("timebase-frequency", "fixed-frequency"):
-        dt.set("/device-tree/cpus/cpu0", prop, struct.pack("<Q", harness.QEMU_FREQ))
+    for node in dt.children["/device-tree/cpus"]:
+        for prop in ("timebase-frequency", "fixed-frequency"):
+            dt.set(node, prop, struct.pack("<Q", harness.QEMU_FREQ))
     dt.set("/device-tree/arm-io", "ranges", struct.pack("<QQQ", 0, harness.QEMU_ARM_IO, 0x38000000))
     dt.set("/device-tree/arm-io/uart0", "reg", struct.pack("<QQ", 0x09000000 - harness.QEMU_ARM_IO, 0x1000))
     # GICD, GICR (one frame per vCPU, from QEMU's 0x080a0000), ITS: offsets in /arm-io.
@@ -51,8 +56,17 @@ def build_device_tree(tc_len: int, rd_len: int) -> bytes:
     return dt.serialize()
 
 
-def check_ring(monitor: Path, dump: Path, console: bytes) -> bool:
-    """Save the RAM log through the QEMU monitor and compare its text with the serial console output."""
+RING_MAX_LOST = 16  # --a76: bytes the ring may lack (see check_ring)
+
+
+def check_ring(monitor: Path, dump: Path, console: bytes, concurrent: bool = False) -> bool:
+    """Save the RAM log through the QEMU monitor and compare its text with the serial console output.
+
+    concurrent: the kernel runs on several CPUs. A stub print on one (EL2 trap) can then overlap a kernel
+    console print on another; the kernel cannot serialise them, so their characters interleave in a different
+    order in the ring and on the UART, and the ring can lose one when both read the same write index. The
+    check is then that the ring holds no byte the console lacks, lacks at most RING_MAX_LOST bytes, and
+    reaches the shell prompt."""
     import socket
     dump.unlink(missing_ok=True)
     with socket.socket(socket.AF_UNIX) as sock:
@@ -72,10 +86,18 @@ def check_ring(monitor: Path, dump: Path, console: bytes) -> bool:
     # The kernel may print more after the prompt: the ring can run ahead of the captured console.
     common = len(console) - start
     same = start >= 0 and console[start:start + len(text)] == text[:common]
+    verdict = "equals the console from the stub banner on" if same else "DIFFERS from the console"
+    if concurrent and not same and start >= 0:
+        prompt_end = text.rfind(SHELL_PROMPT) + len(SHELL_PROMPT)
+        cut = console.find(SHELL_PROMPT, start)
+        ring_part, console_part = Counter(text[:prompt_end]), Counter(console[start:cut + len(SHELL_PROMPT)])
+        extra, lost = sum((ring_part - console_part).values()), sum((console_part - ring_part).values())
+        same = prompt_end > len(SHELL_PROMPT) and cut >= 0 and extra == 0 and lost <= RING_MAX_LOST
+        verdict = (f"{'matches' if same else 'DIFFERS from'} the console up to interleaving "
+                   f"(bytes extra {extra}, lost {lost}, limit {RING_MAX_LOST})")
     ok = data.startswith(pack.RAMLOG_MAGIC) and index > 1000 and same
     print(f"[rk3588-profile] RAM log: magic={'ok' if data.startswith(pack.RAMLOG_MAGIC) else 'missing'} "
-          f"index={index} stray NULs={len(ring) - len(text)} "
-          f"{'equals the console from the stub banner on' if same else 'DIFFERS from the console'}")
+          f"index={index} stray NULs={len(ring) - len(text)} {verdict}")
     return ok
 
 
@@ -110,6 +132,8 @@ def main() -> int:
                     help="leave out gicv3_timer_irq (with --secure-gic this reproduces the board's IRQ storm)")
     ap.add_argument("--heartbeat", type=int, default=0,
                     help="stub heartbeat interval in seconds (timer and GIC state; traps WFI); 0 = none")
+    ap.add_argument("--a76", action="store_true",
+                    help="M5: run the kernel on the A76 MPIDRs (vCPUs 64, 80, 96, 112) with the gicv3_affinity patch")
     ap.add_argument("--ramlog", action="store_true",
                     help="pack with the RAM log (PL011 variant) and check, once the shell is reached, that the ring "
                          "in guest memory holds the same text as the serial console")
@@ -120,7 +144,7 @@ def main() -> int:
             raise SystemExit(f"missing input {path}: see malum-xlate/README.md, Booting in QEMU")
     tc_blob = harness.build_trustcache()
     ramdisk = harness.RD_IMG.read_bytes()
-    dt_blob = build_device_tree(len(tc_blob), len(ramdisk))
+    dt_blob = build_device_tree(len(tc_blob), len(ramdisk), rk.A76_CORES if args.a76 else rk.A55_CORES)
     boot_args = rk.build_boot_args(len(dt_blob), rk.MEM_SIZE, len(ramdisk))
     work = harness.WORK / "rk3588-qemu"
     work.mkdir(parents=True, exist_ok=True)
@@ -128,9 +152,11 @@ def main() -> int:
     kernel = harness.KC_IMG.read_bytes()
     if not args.no_timer_irq_patch:
         kernel = pack.gicv3_timer_irq.patch_image(kernel)
+    if args.a76:
+        kernel = pack.gicv3_affinity.patch_image(kernel)
     if args.ramlog:
         kernel = pack.console_16550.patch_image_ring(kernel, pack.kernel_va(pack.RAMLOG_TEXT_PA), uart="pl011")
-    target = pack.QEMU_VIRT
+    target = pack.a76(pack.QEMU_VIRT) if args.a76 else pack.QEMU_VIRT
     if args.monitor_coresight:
         target = dataclasses.replace(target, debug_pa=args.monitor_coresight[0], cspmu_pa=args.monitor_coresight[1])
     monitor_on = args.ramlog and (args.monitor or args.secure_gic)
@@ -171,7 +197,7 @@ def main() -> int:
                 out.extend(chunk)
                 log.write(chunk)
             if args.ramlog and SHELL_PROMPT in out:
-                ring_ok = check_ring(monitor, work / "ramlog.bin", bytes(out))
+                ring_ok = check_ring(monitor, work / "ramlog.bin", bytes(out), concurrent=args.a76)
             if monitor_on:
                 text = dump_monitor(monitor, work / "monitor.bin")
                 lines = text.splitlines()
@@ -183,6 +209,10 @@ def main() -> int:
             proc.wait(timeout=10)
             proc.stdout.close()
     reached = SHELL_PROMPT in out and (not args.ramlog or ring_ok)
+    if args.a76:
+        online = out.count(b"[EL2 SMP] Secondary CPU online")
+        print(f"[rk3588-profile] kernel CPUs entered: {online} of {len(rk.A76_CORES)}")
+        reached = reached and online == len(rk.A76_CORES)
     print(f"[rk3588-profile] {'shell reached' if reached else 'no shell'} after {time.monotonic() - start:.0f} s; "
           f"log {args.log}")
     return 0 if reached else 1

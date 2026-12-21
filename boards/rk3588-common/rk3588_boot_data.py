@@ -28,6 +28,9 @@ from nvram import NVRAMBootSpec, empty_bank  # noqa: E402
 
 TIMER_HZ = 24_000_000
 A55_NOMINAL_HZ = 1_800_000_000  # reported clock only; the core runs at the bootloader's setting
+A76_NOMINAL_HZ = 2_400_000_000
+A55_CORES = (0,)  # M2..M4: the boot A55 alone (MPIDR 0x000)
+A76_CORES = (4, 5, 6, 7)  # M5: the four A76s (MPIDR 0x400..0x700); the stub hands off to the first
 ARM_IO_BASE, ARM_IO_SIZE = 0xF000_0000, 0x1000_0000
 GICD = (0xFE60_0000, 0x1_0000)
 GICR_FRAME_BYTES = 0x2_0000
@@ -85,7 +88,9 @@ def _drop(dt: DeviceTree, path: str) -> None:
 
 
 def build_device_tree(stock: bytes, board: Board, mem_size: int, tc_len: int, rd_len: int = 0,
-                      random_seed: bytes | None = None) -> bytes:
+                      random_seed: bytes | None = None, cpus: tuple[int, ...] = A55_CORES) -> bytes:
+    """cpus: hardware core numbers (MPIDR Aff1) the kernel runs on, boot CPU first. Each becomes cpuN with
+    cpu-id N and reg = its core number, which the stub also puts in the virtual MPIDR's Aff0."""
     dt = DeviceTree(stock)
     dt.resolve_placeholders()
     dt.set_u32("/device-tree", "clock-frequency", TIMER_HZ)
@@ -118,17 +123,22 @@ def build_device_tree(stock: bytes, board: Board, mem_size: int, tc_len: int, rd
            + b"\x00")
     dt.put("/device-tree/product", "product-soc-name", b"Rockchip RK3588\x00")
 
+    if not cpus or len(set(cpus)) != len(cpus) or not all(0 <= c <= 7 for c in cpus):
+        raise LayoutError(f"cpus must be distinct RK3588 core numbers 0..7, got {cpus}")
+    keep = {f"/device-tree/cpus/cpu{i}" for i in range(len(cpus))}
     for path in list(dt.children["/device-tree/cpus"]):
-        if path != "/device-tree/cpus/cpu0":
+        if path not in keep:
             _drop(dt, path)
-    cpu0 = "/device-tree/cpus/cpu0"
-    # reg 0 is the boot A55's real MPIDR affinity: AppleARMGICv3 picks its redistributor by this value.
-    dt.set(cpu0, "reg", struct.pack("<I", 0))
-    dt.set(cpu0, "cpu-id", struct.pack("<I", 0))
-    dt.set(cpu0, "state", b"running\x00")
-    for prop in ("timebase-frequency", "fixed-frequency"):
-        dt.set(cpu0, prop, struct.pack("<Q", TIMER_HZ))
-    dt.set(cpu0, "clock-frequency", struct.pack("<Q", A55_NOMINAL_HZ))
+    for i, core in enumerate(cpus):
+        node = f"/device-tree/cpus/cpu{i}"
+        # reg is the virtual MPIDR's Aff0; AppleARMGICv3 reads it as the GIC affinity, which for the A76s
+        # takes the gicv3_affinity patch (docs/rk3588/cpu-affinity-and-gic.md).
+        dt.set(node, "reg", struct.pack("<I", core))
+        dt.set(node, "cpu-id", struct.pack("<I", i))
+        dt.set(node, "state", b"running\x00" if i == 0 else b"waiting\x00")
+        for prop in ("timebase-frequency", "fixed-frequency"):
+            dt.set(node, prop, struct.pack("<Q", TIMER_HZ))
+        dt.set(node, "clock-frequency", struct.pack("<Q", A76_NOMINAL_HZ if core >= 4 else A55_NOMINAL_HZ))
 
     # Children of /arm-io are addressed relative to ARM_IO_BASE (PE_get_soc_base_phys needs it non-zero).
     dt.set("/device-tree/arm-io", "ranges", struct.pack("<QQQ", 0, ARM_IO_BASE, ARM_IO_SIZE))

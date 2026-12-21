@@ -29,7 +29,11 @@
 #define BOOT_ARGS_PA    0x48280000ULL
 #define RAMDISK_PA 0x48400000ULL       /* malum_pack.py RD_PA */
 #define RAMDISK_STAGE_PA 0x08000000ULL /* malum_pack.py INITRD_STAGE_PA */
+#ifdef MALUM_MAX_CPUS
+#define MAX_CPUS MALUM_MAX_CPUS /* RK3588 A76s run as CPUs 4..7 (boards/rk3588-common) */
+#else
 #define MAX_CPUS        4
+#endif
 
 #define HCR_IMO   (1ULL << 4)
 #define HCR_VI    (1ULL << 7)
@@ -71,6 +75,10 @@ static void ramlog_putc(char c) {
     ramlog_line_civac(byte_pa);
     ramlog_line_civac(idx_pa);
 }
+
+/* Two cores appending to the ring together lose characters (both read the same write index). In SMP
+ * bring-up the started core prints at once, so PSCI CPU_ON returns only once it has (bounded wait). */
+static volatile uint32_t g_cpu_reported[MAX_CPUS];
 #endif
 
 static inline void uart_putc(char c) {
@@ -303,6 +311,13 @@ static inline uint64_t mon_rd64(const uint64_t *p) {
     return *(volatile const uint64_t *)p;
 }
 
+#ifdef MALUM_MON_FORCE_GROUP1
+#ifndef MALUM_MON_FORCE_FRAMES /* redistributor frames to keep in Group 1, MALUM_MON_FORCE_STRIDE bytes apart */
+#define MALUM_MON_FORCE_FRAMES 1u
+#define MALUM_MON_FORCE_STRIDE 0u
+#endif
+#endif
+
 #if (defined(MALUM_MON_CSPMU_PA) && defined(MALUM_MON_DEBUG_PA)) || defined(MALUM_MON_FORCE_GROUP1)
 static void mon_delay_ticks(uint64_t ticks) {
     const uint64_t start = el2_cntpct();
@@ -384,6 +399,7 @@ static void mon_gic_dump(const char *when) {
     mon_field(": gicd typer=", mon_rd32(MALUM_GICD_BASE + 0x4u));
     mon_field(" ctlr=", mon_rd32(MALUM_GICD_BASE));
     mon_field(" gicr ctlr=", mon_rd32(MALUM_GICR_BASE));
+    mon_field(" aff=", mon_rd32(MALUM_GICR_BASE + 0xcu)); /* GICR_TYPER[63:32]: this frame's MPIDR affinity */
     mon_field(" igroupr0=", mon_rd32(sgi + 0x80u));
     mon_field(" igrpmodr0=", mon_rd32(sgi + 0xd00u));
     mon_field(" icfgr0=", mon_rd32(sgi + 0xc00u));
@@ -524,7 +540,8 @@ void el2_monitor_main(void) {
 #ifdef MALUM_MON_FORCE_GROUP1
             /* Test aid for QEMU, whose GIC runs with security disabled: every millisecond, undo the kernel's
              * Group 0 setting of PPIs 25..30, as a GIC with security enabled ignores it (RK3588 + TF-A). */
-            *(volatile uint32_t *)(MALUM_GICR_BASE + 0x10080u) = 0xffffffffu;
+            for (uint32_t f = 0; f < MALUM_MON_FORCE_FRAMES; ++f)
+                *(volatile uint32_t *)(MALUM_GICR_BASE + f * MALUM_MON_FORCE_STRIDE + 0x10080u) = 0xffffffffu;
             mon_delay_ticks(el2_cntfrq() / 1000u);
 #else
             __asm__ volatile("yield");
@@ -672,7 +689,7 @@ static void el2_setup_cpu(uint64_t cpu_id) {
     __asm__ volatile("isb");
 }
 
-#ifdef TARGET_PI5
+#if defined(TARGET_PI5) || defined(MALUM_SMP_FLUSH)
 /* Clean physical address range [pa, pa+len) from CPU0's PIPT L1/L2/L3 caches to PoC
  * so secondary Cortex-A76 cores starting with SCTLR_EL1.M=0 (non-cacheable) see
  * CPU0's ResetHandlerData, CpuDataEntries, cpu_data_t, const_boot_args, and cpu_ttep! */
@@ -711,6 +728,20 @@ static void el2_flush_xnu_smp_handoff(void) {
 #endif
 
 extern void el2_secondary_trampoline(void);
+
+#ifdef MALUM_RAMLOG_PA
+static void el2_wait_reported(uint64_t cpu) {
+    uint64_t frq = 0, start = 0, now = 0;
+    __asm__ volatile("mrs %0, cntfrq_el0\nisb\nmrs %1, cntpct_el0" : "=r"(frq), "=r"(start));
+    do {
+        if (g_cpu_reported[cpu]) return;
+        __asm__ volatile("yield\nisb\nmrs %0, cntpct_el0" : "=r"(now)::"memory");
+    } while (now - start < frq / 10u); /* 100 ms */
+    uart_puts("[EL2 SMP] no report within 100 ms from cpu=");
+    uart_hex(cpu);
+    uart_puts("\n");
+}
+#endif
 
 static inline uint64_t psci_smc4(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3) {
     register uint64_t x0 __asm__("x0") = a0;
@@ -799,6 +830,9 @@ void el2_handle_sync(TrapFrame *tf) {
             uart_puts(" entry="); uart_hex(entry);
             uart_puts(" ctx="); uart_hex(ctx); uart_puts("\n");
             if (target > 0 && target < MAX_CPUS) {
+#ifdef MALUM_RAMLOG_PA
+                g_cpu_reported[target] = 0u;
+#endif
                 g_cpu_ctx[target] = ctx;
                 __asm__ volatile("dmb ishst" ::: "memory");
                 g_cpu_entry[target] = entry;
@@ -809,12 +843,27 @@ void el2_handle_sync(TrapFrame *tf) {
 #ifdef TARGET_PI5
                 el2_flush_xnu_smp_handoff();
                 uint64_t psci_mpidr = target << 8; /* BCM2712 Cortex-A76 uses Aff1 = core ID */
+#elif defined(MALUM_PSCI_AFF1)
+#ifdef MALUM_SMP_FLUSH
+                el2_flush_xnu_smp_handoff();
+#endif
+                uint64_t psci_mpidr = target << 8; /* RK3588: core number in Aff1, Aff0 = 0 */
 #else
                 uint64_t psci_mpidr = target;
 #endif
                 uint64_t rc = psci_smc4(0xc4000003ULL, psci_mpidr,
                                         (uint64_t)(uintptr_t)el2_secondary_trampoline, target);
+#ifdef MALUM_RAMLOG_PA
+                if (rc == 0) {
+                    el2_wait_reported(target);
+                } else {
+                    uart_puts("[EL2 SMP] smc PSCI_CPU_ON rc=");
+                    uart_hex(rc);
+                    uart_puts("\n");
+                }
+#else
                 uart_puts("[EL2 SMP] smc PSCI_CPU_ON rc="); uart_hex(rc); uart_puts("\n");
+#endif
                 __asm__ volatile("sev" ::: "memory");
                 tf->x[0] = (rc == 0 || rc == (uint64_t)-4LL) ? 0ULL : rc;
             } else {
@@ -968,12 +1017,17 @@ void el2_secondary_main(uint64_t cpu_id) {
     uint64_t ctx   = g_cpu_ctx[cpu_id];
     el2_setup_cpu(cpu_id);
     uart_puts("[EL2 SMP] Secondary CPU online -> EL1 cpu="); uart_hex(cpu_id); uart_puts("\n");
+#ifdef MALUM_RAMLOG_PA
+    g_cpu_reported[cpu_id] = 1u;
+    __asm__ volatile("dsb sy\nsev" ::: "memory");
+#endif
     enter_el1_kernel(entry, ctx);
 }
 
 #ifdef MALUM_EL2_MONITOR_PA
 extern void el2_monitor_trampoline(void);
 
+#ifndef MALUM_BOOT_CPU /* with a hand-off, the bootloader's core becomes the monitor */
 static void el2_start_monitor(void) {
     g_mon_t0 = el2_cntpct();
     const uint64_t rc =
@@ -983,6 +1037,46 @@ static void el2_start_monitor(void) {
     uart_puts(" CPU_ON rc=");
     uart_hex(rc);
     uart_puts("\n");
+}
+#endif
+#endif
+
+#ifdef MALUM_BOOT_CPU
+/* RK3588 M5: the kernel's boot CPU is not the core the bootloader started (an A55) but MALUM_BOOT_CPU, an
+ * A76 whose MPIDR is MALUM_BOOT_CPU << 8. It goes through the secondary path (el2_secondary_trampoline,
+ * el2_secondary_main: virtual MPIDR 0x80000000 | MALUM_BOOT_CPU) and enters the kernel's cold-boot entry
+ * with boot_args. This core then runs the monitor, if built in, or parks; it prints nothing after a
+ * successful CPU_ON, so it never writes the console or RAM log together with the kernel. */
+_Static_assert(MALUM_BOOT_CPU > 0 && MALUM_BOOT_CPU < MAX_CPUS, "MALUM_BOOT_CPU indexes the per-CPU arrays");
+static void el2_hand_off(void) {
+    const uint64_t cpu = MALUM_BOOT_CPU;
+    uart_puts("[EL2] kernel boot CPU ");
+    uart_hex(cpu);
+    uart_puts(" (mpidr ");
+    uart_hex(cpu << 8);
+    uart_puts("): PSCI CPU_ON\n");
+    g_cpu_ctx[cpu] = BOOT_ARGS_PA;
+    __asm__ volatile("dmb ishst" ::: "memory");
+    g_cpu_entry[cpu] = KERNEL_ENTRY_PA;
+    __asm__ volatile("dsb sy\ndc civac, %0\ndc civac, %1\ndsb sy" ::"r"(&g_cpu_ctx[cpu]),
+                     "r"(&g_cpu_entry[cpu])
+                     : "memory");
+    const uint64_t rc =
+        psci_smc4(0xc4000003ULL, cpu << 8, (uint64_t)(uintptr_t)el2_secondary_trampoline, cpu);
+    __asm__ volatile("sev" ::: "memory");
+    if (rc != 0) {
+        uart_puts("[EL2] kernel boot CPU: CPU_ON failed, rc=");
+        uart_hex(rc);
+        uart_puts("\n");
+    }
+#ifdef MALUM_EL2_MONITOR_PA
+    if (rc == 0) {
+        g_mon_t0 = el2_cntpct();
+        el2_monitor_trampoline(); /* does not return */
+    }
+#endif
+    for (;;)
+        __asm__ volatile("wfe");
 }
 #endif
 
@@ -1035,7 +1129,7 @@ void el2_main(void) {
     el2_check_ramdisk();
 #endif
 
-#ifdef MALUM_EL2_MONITOR_PA
+#if defined(MALUM_EL2_MONITOR_PA) && !defined(MALUM_BOOT_CPU)
     el2_start_monitor();
 #endif
     uart_puts("[PI5-M27-EL2] Entering macOS 27.2.1 (26B131) EL1 @ ");
@@ -1043,5 +1137,9 @@ void el2_main(void) {
     uart_puts(" boot_args="); uart_hex(BOOT_ARGS_PA); uart_puts("\n");
     uart_puts("============================================================\n");
 
+#ifdef MALUM_BOOT_CPU
+    el2_hand_off();
+#else
     enter_el1_kernel(KERNEL_ENTRY_PA, BOOT_ARGS_PA);
+#endif
 }

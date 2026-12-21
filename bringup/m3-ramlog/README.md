@@ -70,6 +70,15 @@ The fourth run (`gicv3_timer_irq` and the ramdisk; `pack_rk3588.py --ramlog --wi
 reached the single-user shell on the board 90–100 s after the stub started: M4
 (`docs/rk3588/evidence/m4-2026-12-21-orangepi5plus.log`). The card for that run is 528 MiB.
 
+M5 card (`pack_rk3588.py --ramlog --with-ramdisk --a76 --wdt-deadline 240`, 528 MiB): the stub prints
+`[EL2] kernel boot CPU 0x4 (mpidr 0x400): PSCI CPU_ON` and hands off to the first A76, which enters the
+kernel as CPU 4; the kernel starts CPUs 5..7 (`[EL2 SMP] PSCI_CPU_ON` and `Secondary CPU online` lines).
+The boot A55 then runs the monitor, which watches CPU 4: its redistributor frame (`aff=` should read
+`0x400`) and its CoreSight blocks at `0xfd124000`/`0xfd12c000`. With four kernel CPUs, an EL2 print on one
+CPU (a trap) can overlap a kernel console print on another; their characters then interleave, and the ring
+can rarely lose one (both writers read the same index). The stub serialises its own bring-up prints
+(PSCI `CPU_ON` returns once the started core has printed, waiting up to 100 ms).
+
 QEMU reference, idle in the single-user shell: thousands of WFI traps at one PC, `cntv_ctl=1` (virtual
 timer armed), `igrpen1=1`, `pmr=0xf8`, `waker=0`, PPI 27 enabled in `isenabler0`.
 
@@ -79,4 +88,4 @@ On QEMU (`tests/test_rk3588_m3_card.py`, with `MALUM_SLOW_TESTS=1`): QEMU's own 
 card (PL011, no watchdog), Malum runs for 60 s, and the QEMU monitor resets the machine. The second pass
 then saves a ring equal to the console output from the stub banner to the reset, and the canary is intact.
 `rk3588_profile_qemu.py --ramlog [--heartbeat 10]` checks the ring against the console up to the single-user
-shell.
+shell; with `--a76` it requires the same bytes up to interleaving (none extra, at most 16 lost).

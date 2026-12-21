@@ -79,6 +79,23 @@ class DeviceTreeContents(unittest.TestCase):
             self.assertEqual(self.u64s(cpu0, prop), [24_000_000])
         self.assertEqual(self.dt.get("/device-tree", "clock-frequency"), struct.pack("<I", 24_000_000))
 
+    def test_a76_cpus(self):
+        dt = DeviceTree(rk.build_device_tree(self.stock, rk.ORANGEPI_5_PLUS, rk.MEM_SIZE, TC_LEN, RD_LEN, bytes(256),
+                                             cpus=rk.A76_CORES))
+        nodes = dt.children["/device-tree/cpus"]
+        self.assertEqual(nodes, [f"/device-tree/cpus/cpu{i}" for i in range(4)])
+        for i, node in enumerate(nodes):
+            self.assertEqual(dt.get(node, "reg"), struct.pack("<I", 4 + i))  # the stub's virtual MPIDR Aff0
+            self.assertEqual(dt.get(node, "cpu-id"), struct.pack("<I", i))
+            self.assertEqual(dt.get(node, "state"), b"running\x00" if i == 0 else b"waiting\x00")
+            self.assertEqual(dt.get(node, "clock-frequency"), struct.pack("<Q", rk.A76_NOMINAL_HZ))
+
+    def test_bad_cpu_sets_rejected(self):
+        for cpus in ((), (4, 4), (8,), (-1,)):
+            with self.subTest(cpus=cpus), self.assertRaises(rk.LayoutError):
+                rk.build_device_tree(self.stock, rk.ORANGEPI_5_PLUS, rk.MEM_SIZE, TC_LEN, RD_LEN, bytes(256),
+                                     cpus=cpus)
+
     def test_mmio_addresses(self):
         self.assertEqual(self.u64s("/device-tree/arm-io", "ranges"), [0, 0xF000_0000, 0x1000_0000])
         base = 0xF000_0000
