@@ -50,7 +50,33 @@ static volatile uint64_t g_relay_hcr[MAX_CPUS];
 static volatile uint32_t g_relay_active[MAX_CPUS];
 static volatile uint64_t g_relay_pulses[MAX_CPUS];
 
+#ifdef MALUM_RAMLOG_PA
+/* Optional RAM log (boards without a serial console attached): every byte the stub prints is also
+ * appended to the 1 MiB ring whose text starts at MALUM_RAMLOG_PA, with its u32 write index just below.
+ * The kernel's console appends to the same ring through its cacheable mapping, so each access first
+ * cleans and invalidates the line (the stub runs with the MMU off, non-cacheable). */
+static inline void ramlog_line_civac(uintptr_t pa) {
+    __asm__ volatile("dc civac, %0\n\tdsb sy" ::"r"(pa) : "memory");
+}
+
+static void ramlog_putc(char c) {
+    const uintptr_t idx_pa = MALUM_RAMLOG_PA - 4u;
+    ramlog_line_civac(idx_pa);
+    const uint32_t i = *(volatile uint32_t *)idx_pa & 0xfffffu;
+    const uintptr_t byte_pa = MALUM_RAMLOG_PA + i;
+    ramlog_line_civac(byte_pa);
+    *(volatile uint8_t *)byte_pa = (uint8_t)c;
+    *(volatile uint32_t *)idx_pa = i + 1u;
+    __asm__ volatile("dsb sy" ::: "memory");
+    ramlog_line_civac(byte_pa);
+    ramlog_line_civac(idx_pa);
+}
+#endif
+
 static inline void uart_putc(char c) {
+#ifdef MALUM_RAMLOG_PA
+    ramlog_putc(c);
+#endif
 #ifdef MALUM_UART_16550
     /* DesignWare APB 16550 with 32-bit registers at a 4-byte stride (RK3588): THR +0x00, LSR +0x14;
      * wait for LSR.THRE (bit 5). */
@@ -104,6 +130,43 @@ static inline void el2_relay_clear(uint64_t cpu) {
         __asm__ volatile("msr hcr_el2, %0\nisb" :: "r"(g_relay_hcr[cpu]) : "memory");
     }
 }
+
+#ifdef MALUM_WDT_BASE
+/* Optional DesignWare watchdog keep-alive (RK3588 WDT_NS at 0xfeaf0000, armed by the boot script): the
+ * stub restarts it on every trap until MALUM_WDT_DEADLINE_S seconds after entry, then stops, so the
+ * board resets within one watchdog period of the deadline or of the kernel going quiet. WFI is trapped
+ * (HCR_EL2.TWI) so that an idle kernel keeps feeding it. */
+#ifndef MALUM_WDT_DEADLINE_S
+#define MALUM_WDT_DEADLINE_S 300ULL
+#endif
+static uint64_t g_wdt_deadline;
+
+static inline uint64_t el2_cntpct(void) {
+    uint64_t v = 0;
+    __asm__ volatile("isb\nmrs %0, cntpct_el0" : "=r"(v));
+    return v;
+}
+
+static inline void el2_wdt_feed(void) {
+    if (el2_cntpct() < g_wdt_deadline) *(volatile uint32_t *)(MALUM_WDT_BASE + 0x0c) = 0x76u; /* WDT_CRR */
+}
+
+#ifndef TARGET_PI5
+/* Trapped WFI: wait at EL2 until an interrupt is pending for EL1 (ISR_EL1.I/F) or 2 ms pass. */
+static void el2_wait_wfi(TrapFrame *tf) {
+    tf->elr += 4;
+    uint64_t freq = 0;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
+    const uint64_t start = el2_cntpct(), limit = (freq ? freq : 24000000ULL) / 500ULL;
+    do {
+        uint64_t isr = 0;
+        __asm__ volatile("mrs %0, isr_el1" : "=r"(isr));
+        if (isr & 0xc0ULL) return;
+        __asm__ volatile("yield");
+    } while (el2_cntpct() - start < limit);
+}
+#endif
+#endif /* MALUM_WDT_BASE */
 
 #ifdef TARGET_PI5
 static inline uint64_t read_cntpct(void) {
@@ -201,6 +264,9 @@ static void el2_setup_cpu(uint64_t cpu_id) {
      * fast-paths EL0/IRQ-enabled WFE (0 us) and caps EL1 IRQ-masked WFE to 5 us! */
     hcr |= HCR_TWI | HCR_TWE; /* HCR_EL2.VM remains 0 ALWAYS */
 #endif
+#ifdef MALUM_WDT_BASE
+    hcr |= HCR_TWI;
+#endif
     if (cpu_id < MAX_CPUS) {
         g_relay_hcr[cpu_id] = hcr;
         g_relay_active[cpu_id] = 0u;
@@ -288,6 +354,9 @@ static inline uint64_t psci_smc4(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t
 void el2_handle_unhandled(TrapFrame *tf);
 
 void el2_handle_irq(TrapFrame *tf) {
+#ifdef MALUM_WDT_BASE
+    el2_wdt_feed();
+#endif
     uint64_t cpu = el2_current_cpu();
     if (g_relay_active[cpu]) {
         /* Physical IRQ arrived during the brief IMO|VI handoff window:
@@ -304,6 +373,15 @@ void el2_handle_sync(TrapFrame *tf) {
     __asm__ volatile("mrs %0, far_el2" : "=r"(far));
     uint32_t ec  = (uint32_t)((esr >> 26) & 0x3f);
     uint32_t iss = (uint32_t)(esr & 0x1ffffff);
+#ifdef MALUM_WDT_BASE
+    el2_wdt_feed();
+#ifndef TARGET_PI5
+    if (ec == 0x01u) {
+        el2_wait_wfi(tf);
+        return;
+    }
+#endif
+#endif
 
 #ifdef TARGET_PI5
     if (ec == 0x01u) {
@@ -540,6 +618,17 @@ void el2_main(void) {
     uart_puts(" MMFR0="); uart_hex(mmfr0);
     uart_puts(" CNTFRQ="); uart_hex(cntfrq); uart_puts("\n");
 
+#ifdef MALUM_WDT_BASE
+    {
+        uint64_t freq = 0;
+        __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
+        g_wdt_deadline = el2_cntpct() + MALUM_WDT_DEADLINE_S * (freq ? freq : 24000000ULL);
+        el2_wdt_feed();
+        uart_puts("[EL2] watchdog kept alive for ");
+        uart_hex(MALUM_WDT_DEADLINE_S);
+        uart_puts(" s\n");
+    }
+#endif
     el2_setup_cpu(0);
 #ifdef MALUM_EL2_RAMDISK_CHECK
     el2_check_ramdisk();
