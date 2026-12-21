@@ -263,7 +263,10 @@ static void el2_heartbeat_tick(void) {
 #define MALUM_MON_CORESIGHT_AFTER_S                                                                          \
     30u /* a gated CoreSight block may hang the bus: sample without it first */
 #endif
-static uint32_t g_mon_pos, g_mon_faults, g_mon_ids_done;
+static uint32_t g_mon_pos, g_mon_faults, g_mon_gic_dumps;
+#if defined(MALUM_MON_CSPMU_PA) && defined(MALUM_MON_DEBUG_PA)
+static uint32_t g_mon_ids_done;
+#endif
 static uint64_t g_mon_t0;
 
 static void mon_putc(char c) {
@@ -300,12 +303,15 @@ static inline uint64_t mon_rd64(const uint64_t *p) {
     return *(volatile const uint64_t *)p;
 }
 
-#if defined(MALUM_MON_CSPMU_PA) && defined(MALUM_MON_DEBUG_PA)
+#if (defined(MALUM_MON_CSPMU_PA) && defined(MALUM_MON_DEBUG_PA)) || defined(MALUM_MON_FORCE_GROUP1)
 static void mon_delay_ticks(uint64_t ticks) {
     const uint64_t start = el2_cntpct();
     while (el2_cntpct() - start < ticks)
         __asm__ volatile("yield");
 }
+#endif
+
+#if defined(MALUM_MON_CSPMU_PA) && defined(MALUM_MON_DEBUG_PA)
 
 /* 64 PMPCSR samples a few microseconds apart; prints up to 6 distinct values with their counts. */
 static void mon_sample_pc(void) {
@@ -343,6 +349,107 @@ static void mon_sample_pc(void) {
 }
 #endif
 
+#if defined(MALUM_GICD_BASE) && defined(MALUM_GICR_BASE)
+#define MON_ACTIVE_SCANS 2048u
+/* Interrupt registers of words 1.. (SPIs) that GICD_TYPER.ITLinesNumber says exist, at most 32. */
+static uint32_t mon_gicd_words(void) {
+    const uint32_t n = (mon_rd32(MALUM_GICD_BASE + 0x4u) & 0x1fu) + 1u;
+    return n > 32u ? 32u : n;
+}
+
+static uint32_t mon_ctz(uint32_t v) {
+    uint32_t n = 0;
+    while (!(v & 1u)) {
+        v >>= 1;
+        n++;
+    }
+    return n;
+}
+
+/* " name: id id ..." for the set bits of a GICD bitmap register (SPIs only). */
+static void mon_spi_list(const char *name, uint32_t off) {
+    mon_puts(name);
+    for (uint32_t w = 1; w < mon_gicd_words(); ++w)
+        for (uint32_t bits = mon_rd32(MALUM_GICD_BASE + off + 4u * w); bits; bits &= bits - 1u) {
+            mon_putc(' ');
+            mon_hex(32u * w + mon_ctz(bits));
+        }
+}
+
+/* Configuration of both GIC parts; pending SPIs with priority, group and route. */
+static void mon_gic_dump(const char *when) {
+    const uintptr_t sgi = MALUM_GICR_BASE + 0x10000u;
+    mon_puts("[MON] gic ");
+    mon_puts(when);
+    mon_field(": gicd typer=", mon_rd32(MALUM_GICD_BASE + 0x4u));
+    mon_field(" ctlr=", mon_rd32(MALUM_GICD_BASE));
+    mon_field(" gicr ctlr=", mon_rd32(MALUM_GICR_BASE));
+    mon_field(" igroupr0=", mon_rd32(sgi + 0x80u));
+    mon_field(" igrpmodr0=", mon_rd32(sgi + 0xd00u));
+    mon_field(" icfgr0=", mon_rd32(sgi + 0xc00u));
+    mon_field(" icfgr1=", mon_rd32(sgi + 0xc04u));
+    mon_field(" isenabler0=", mon_rd32(sgi + 0x100u));
+    mon_field(" prio24_27=", mon_rd32(sgi + 0x400u + 24u));
+    mon_field(" prio28_31=", mon_rd32(sgi + 0x400u + 28u));
+    mon_spi_list("\n[MON]  spi enabled:", 0x100u);
+    mon_puts("\n[MON]  spi pending (id/prio/group/route):");
+    for (uint32_t w = 1; w < mon_gicd_words(); ++w)
+        for (uint32_t bits = mon_rd32(MALUM_GICD_BASE + 0x200u + 4u * w); bits; bits &= bits - 1u) {
+            const uint32_t id = 32u * w + mon_ctz(bits);
+            mon_putc(' ');
+            mon_hex(id);
+            mon_putc('/');
+            mon_hex((mon_rd32(MALUM_GICD_BASE + 0x400u + (id & ~3u)) >> (8u * (id & 3u))) & 0xffu);
+            mon_putc('/');
+            mon_hex((mon_rd32(MALUM_GICD_BASE + 0x80u + 4u * w) >> (id & 31u)) & 1u);
+            mon_putc('/');
+            mon_hex(mon_rd32(MALUM_GICD_BASE + 0x6000u + 8u * id));
+        }
+    mon_spi_list("\n[MON]  spi active:", 0x300u);
+    mon_putc('\n');
+}
+
+/* Which interrupt is being handled: MON_ACTIVE_SCANS quick scans of every active bit (SGI/PPI in the
+ * boot core's GICR frame, SPIs in GICD), up to 8 INTIDs with how many scans saw each. */
+static void mon_sample_gic(void) {
+    const uint32_t words = mon_gicd_words();
+    uint32_t id[8] = {0}, count[8] = {0}, distinct = 0, idle = 0, other = 0;
+    for (uint32_t scan = 0; scan < MON_ACTIVE_SCANS; ++scan) {
+        uint32_t seen = 0;
+        for (uint32_t w = 0; w < words; ++w) {
+            uint32_t bits =
+                w == 0 ? mon_rd32(MALUM_GICR_BASE + 0x10300u) : mon_rd32(MALUM_GICD_BASE + 0x300u + 4u * w);
+            for (; bits; bits &= bits - 1u) {
+                const uint32_t intid = 32u * w + mon_ctz(bits);
+                uint32_t k = 0;
+                seen = 1u;
+                while (k < distinct && id[k] != intid)
+                    k++;
+                if (k < distinct) {
+                    count[k]++;
+                } else if (distinct < 8u) {
+                    id[distinct] = intid;
+                    count[distinct++] = 1u;
+                } else {
+                    other++;
+                }
+            }
+        }
+        if (!seen) idle++;
+    }
+    mon_puts(" active:");
+    for (uint32_t k = 0; k < distinct; ++k) {
+        mon_putc(' ');
+        mon_hex(id[k]);
+        mon_putc('*');
+        mon_hex(count[k]);
+    }
+    mon_field(" none*", idle);
+    if (other) mon_field(" other*", other);
+    mon_spi_list(" spi_pend:", 0x200u);
+}
+#endif
+
 static void mon_sample(void) {
     const uint64_t t_s = (el2_cntpct() - g_mon_t0) / el2_cntfrq();
 #if defined(MALUM_MON_CSPMU_PA) && defined(MALUM_MON_DEBUG_PA)
@@ -360,6 +467,12 @@ static void mon_sample(void) {
         mon_putc('\n');
     }
 #endif
+#if defined(MALUM_GICD_BASE) && defined(MALUM_GICR_BASE)
+    if (!g_mon_gic_dumps || (g_mon_gic_dumps == 1u && t_s >= 10u) || (g_mon_gic_dumps == 2u && t_s >= 60u)) {
+        mon_gic_dump(g_mon_gic_dumps == 0 ? "before the kernel" : "kernel running");
+        g_mon_gic_dumps++;
+    }
+#endif
     mon_field("t_s=", t_s);
     mon_field(" sync=", mon_rd64(&g_sync_traps));
     mon_field(" wfi=", mon_rd64(&g_wfi_traps));
@@ -374,14 +487,8 @@ static void mon_sample(void) {
     mon_field(" act=", mon_rd32(MALUM_GICR_BASE + 0x10300u));
     mon_field(" prio27=", (mon_rd32(MALUM_GICR_BASE + 0x10400u + 24u) >> 24) & 0xffu);
 #endif
-#ifdef MALUM_GICD_BASE
-    {
-        uint32_t spi_pending = 0;
-        for (uint32_t r = 1; r < 32; ++r)
-            for (uint32_t bits = mon_rd32(MALUM_GICD_BASE + 0x200u + 4u * r); bits; bits &= bits - 1u)
-                spi_pending++;
-        mon_field(" spi_pend=", spi_pending);
-    }
+#if defined(MALUM_GICD_BASE) && defined(MALUM_GICR_BASE)
+    mon_sample_gic();
 #endif
 #if defined(MALUM_MON_CSPMU_PA) && defined(MALUM_MON_DEBUG_PA)
     if (coresight) mon_sample_pc();
@@ -413,8 +520,16 @@ void el2_monitor_main(void) {
     }
     uint64_t next = el2_cntpct();
     for (;;) {
-        while (el2_cntpct() < next)
+        while (el2_cntpct() < next) {
+#ifdef MALUM_MON_FORCE_GROUP1
+            /* Test aid for QEMU, whose GIC runs with security disabled: every millisecond, undo the kernel's
+             * Group 0 setting of PPIs 25..30, as a GIC with security enabled ignores it (RK3588 + TF-A). */
+            *(volatile uint32_t *)(MALUM_GICR_BASE + 0x10080u) = 0xffffffffu;
+            mon_delay_ticks(el2_cntfrq() / 1000u);
+#else
             __asm__ volatile("yield");
+#endif
+        }
         mon_sample();
         const uint64_t elapsed_s = (el2_cntpct() - g_mon_t0) / el2_cntfrq();
         next += (elapsed_s < MALUM_MON_FAST_S ? 1u : 10u) * MALUM_MON_PERIOD_S * el2_cntfrq();
