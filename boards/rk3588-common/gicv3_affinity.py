@@ -13,6 +13,12 @@ Aff1:Aff0, in two places (docs/rk3588/cpu-affinity-and-gic.md):
 - sendIPI builds ICC_SGI1R_EL1 with Aff1 = phys_id[15:8] and target-list bit phys_id[3:0]. Patched to
   Aff1 = phys_id and target list bit 0 (Aff0 = 0).
 
+The kernel's pe_fiq_init (pe_fiq.c, find_gicr_pe_base) wakes the current CPU's redistributor, found by
+comparing MPIDR[15:0] with GICR_TYPER[47:32]; in GICv3 mode upstream's EL1 shim supplies the (virtual)
+MPIDR. Patched to compare the virtual Aff0 (the core number) in the Aff1 position: `and w0, w8, #0xffff`
+becomes `ubfiz w0, w8, #8, #8`. Without it the kernel panics before its first console line on the board
+("cannot find GICR base for core 0"); on QEMU it matched vCPU 4's frame instead.
+
 The other affinity user, AppleARMGIC::getSequentialCpuid, looks up ml_get_cpu_number(MPIDR & 0xffff), which
 the virtual MPIDR already satisfies. Build-specific (macOS 27.2.1 26B131 vma2): every original is checked
 before anything is written. The shim goes in the EL1 shim region, just below gicv3_timer_irq's trampoline;
@@ -29,10 +35,12 @@ MAP_VA = 0xFFFF_FE00_07FA_FCCC  # mapGICMemory: ubfx x22, x25, #32, #16 (x25 = G
 MAP_ORIG = 0xD360_BF36
 SHIM_VA = TIMER_TRAMP_VA - 0x80
 
-# (VA, original, replacement, what) for sendIPI; x8 = phys_id.
-SEND_IPI = (
+# (VA, original, replacement, what): sendIPI (x8 = phys_id) and pe_fiq_init (w8 = virtual MPIDR).
+REWRITES = (
     (0xFFFF_FE00_07FA_FA1C, 0xD348_FD09, 0xAA08_03E9, "sendIPI: lsr x9, x8, #8 -> mov x9, x8 (Aff1 = phys_id)"),
     (0xFFFF_FE00_07FA_FA28, 0x9240_0D0C, 0xD280_000C, "sendIPI: and x12, x8, #0xf -> mov x12, #0 (Aff0 = 0)"),
+    (0xFFFF_FE00_0A7F_7B28, 0x1200_3D00, 0x5318_1D00,
+     "pe_fiq_init: and w0, w8, #0xffff -> ubfiz w0, w8, #8, #8 (core number as Aff1)"),
 )
 
 SHIM = (
@@ -57,7 +65,7 @@ def patch_image(image: bytes) -> bytes:
     if _rd(image, MAP_VA) != MAP_ORIG:
         raise PatchError(f"unexpected instruction {_rd(image, MAP_VA):#010x} in mapGICMemory at {MAP_VA:#x} "
                          "(not the expected kernel, or already patched)")
-    for va, orig, _new, what in SEND_IPI:
+    for va, orig, _new, what in REWRITES:
         if _rd(image, va) != orig:
             raise PatchError(f"{what}: found {_rd(image, va):#010x} at {va:#x}")
     shim_tramp = _branch_target(SHIM_IRQ_HOOK_VA, _rd(image, SHIM_IRQ_HOOK_VA))
@@ -68,6 +76,6 @@ def patch_image(image: bytes) -> bytes:
     out = bytearray(image)
     struct.pack_into(f"<{len(SHIM)}I", out, SHIM_VA - VIRT_BASE, *SHIM)
     struct.pack_into("<I", out, MAP_VA - VIRT_BASE, _bl(MAP_VA, SHIM_VA))
-    for va, _orig, new, _what in SEND_IPI:
+    for va, _orig, new, _what in REWRITES:
         struct.pack_into("<I", out, va - VIRT_BASE, new)
     return bytes(out)

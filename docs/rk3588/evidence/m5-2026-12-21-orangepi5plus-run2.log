@@ -1,0 +1,65 @@
+
+============================================================
+[PI5-M27-EL2] 4-Core SMP Cortex-A76 EL2 Micro-Hypervisor Online!
+[PI5-M27-EL2] Target: Apple macOS 27.2.1 (26B131) vma2
+[PI5-M27-EL2] MIDR=0x00000000412fd050 MMFR0=0x0000000000101122 CNTFRQ=0x00000000016e3600
+[EL2] watchdog kept alive for 0x00000000000000f0 s
+[PI5-M27-EL2] Entering macOS 27.2.1 (26B131) EL1 @ 0x0000000045ed0480 boot_args=0x0000000048280000
+============================================================
+[EL2] kernel boot CPU 0x0000000000000004 (mpidr 0x0000000000000400): PSCI CPU_ON
+[EL2 SMP] Secondary CPU online -> EL1 cpu=0x0000000000000004
+[EL2 HVC/SMC] fid=0x000000008300ff01 @ 0xfffffe000a0a2924
+panic(cpu 0 caller 0xfffffe000a7f7b90): find_gicr_pe_base: cannot find GICR base for core 0 @pe_fiq.c:67
+Nested panic detected - entry count: 2 panic_caller: 0xfffffe000a8494e8
+Kernel text exec slide: 0x0000000002ec4000
+Kernel text exec base: 0xfffffe0009ec8000
+Kernel UUID: 3F0A40AB-530C-3483-AE15-A0C9CA1E1F70
+Panicked thread: 0xfffffe000ac9dc80, backtrace: 0xfffffe000ac8f8c0, tid: 0
+		  lr: 0xfffffe0009f2669c  fp: 0xfffffe000ac8f940
+		  lr: 0xfffffe0009f26088  fp: 0xfffffe000ac8fad0
+		  lr: 0xfffffe000a839fc4  fp: 0xfffffe000ac8faf0
+		  lr: 0xfffffe000a8494e8  fp: 0xfffffe000ac8fc70
+		  lr: 0xfffffe000a0a85e8  fp: 0xfffffe000ac8fc90
+		  lr: 0xfffffe0009ece718  fp: 0xfffffe000ac8fca0
+		  lr: 0xfffffe0009f26bf8  fp: 0xfffffe000ac877d0
+		  lr: 0xfffffe0009f26bf8  fp: 0xfffffe000ac87860
+		  lr: 0xfffffe000a0a66c0  fp: 0xfffffe000ac878d0
+		  lr: 0xfffffe000a0a483c  fp: 0xfffffe000ac87990
+		  lr: 0xfffffe0009ece5ac  fp: 0xfffffe000ac879a0
+		  lr: 0xfffffe0009f26ea8  fp: 0xfffffe000ac87e80
+		  lr: 0xfffffe000a839fc4  fp: 0xfffffe000ac87ea0
+		  lr: 0xfffffe000a7f7b90  fp: 0xfffffe000ac87f20
+		  lr: 0xfffffe000a848e7c  fp: 0xfffffe000ac87ff0
+		  lr: 0xfffffe000a848238  fp: 0x0000000000000000
+         can't perform kext scan: no kext summaryNested panic string:
+Invalid kernel stack pointer (probable corruption or early boot). at pc 0xfffffe000a0ad39c, lr 0xfffffe0009f26bf8 (saved state: 0xfffffe000ac8fcb0)
+	  x0:  0xfffffe00070636c0 x1:  0x0000000000000001  x2:  0x0000000000000000  x3:  0x0000000000000000
+	  x4:  0x0000000000000010 x5:  0x0000000000000001  x6:  0x0000000000000001  x7:  0xfffffe000a7f7b90
+	  x8:  0x0000000000000000 x9:  0x0000000000000000  x10: 0x0000000000000321  x11: 0xfffffe000c300320
+	  x12: 0x000000000000003d x13: 0x0000000000000000  x14: 0xfffffe0007049d36  x15: 0x0000000000000001
+	  x16: 0x000000000000d7e1 x17: 0x0000000000000a98  x18: 0x0000000000100000  x19: 0xfffffe000ac35980
+	  x20: 0xfffffe000ac39000 x21: 0xfffffe000aba8140  x22: 0x0000000000000000  x23: 0xfffffe000ab78000
+	  x24: 0xfffffe00070636c0 x25: 0xfffffe000abaf000  x26: 0xfffffe000ac35000  x27: 0x0000000000000000
+	  x28: 0x0000000000000000 fp:  0xfffffe000ac877d0  lr:  0xfffffe0009f26bf8  sp:  0xfffffe000ac87690
+	  pc:  0xfffffe000a0ad39c cpsr: 0x604013c4         esr: 0x0000000096000045  far: 0x00000000000000b1
+
+<end nested panic string>
+
+[EL2] EL1 FATAL before cpu data, cpu=0x0000000000000004
+[EL2]  esr_el1=0x0000000002000000 elr_el1=0xfffffe0009f26ea8 far_el1=0x00000000000000b1
+[EL2]  spsr_el1=0x00000000204013c5 sp_el1=0xfffffe000ac8f5f0 sctlr_el1=0x000010003454593d tpidr_el1=0xfffffe000ac9dc80 vbar_el1=0xfffffe0009ec8000
+[EL2]  insn: b900455f f9000144>e7ffdeff f940c908 8b884128
+[EL2]  x0=0xfffffe000ac8f600 x1=0x0000000002000000 x2=0x00000000000000b1 x3=0xfffffe000ac8fae8
+[EL2]  x4=0x0000000000000000 x5=0x0000000000000000 x6=0x0000000000000001 x7=0xfffffe000a8494e8
+[EL2]  x8=0xfffffe000ac9dc80 x9=0x0000000000000000 x10=0xfffffe000aba8140 x11=0xfffffe00070dc211
+[EL2]  x12=0x000000000000003d x13=0x0000000000000000 x14=0xfffffe0007049d3b x15=0x0000000000000001
+[EL2]  x16=0x2badfe000abac174 x17=0x0000000000000a98 x18=0xfffffe000ac90000 x19=0xfffffe000705ce05
+[EL2]  x20=0x00000000000000b1 x21=0xfffffe000ac8f600 x22=0xfffffe0009ece71c x23=0x0000000000000004
+[EL2]  x24=0x0000000000000000 x25=0x0000000000000000 x26=0x0000000000000000 x27=0x0000000000000001
+[EL2]  x28=0xfffffe000ac9dc80 x29=0xfffffe000ac8f5f0 x30=0xfffffe0009ece750
+[EL2]  traps before it:
+[EL2]   esr=0x000000005a000000 elr=0x0000000045ed4354 x0=0x00000000c1000000
+[EL2]   esr=0x000000005a000000 elr=0xfffffe000a09a648 x0=0x00000000c1000001
+[EL2]   esr=0x000000005a000000 elr=0xfffffe000a0a288c x0=0x00000000c10000f0
+[EL2]   esr=0x000000005a000000 elr=0xfffffe000a0a2924 x0=0x000000008300ff01
+[EL2] parking this core

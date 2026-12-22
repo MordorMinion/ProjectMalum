@@ -40,6 +40,11 @@ stub's PSCI translation (`n << 8`) then matches the Pi 5's. The stub hands off f
 `ubfx #40, #8` would do; the Aff0 test is there for QEMU, where vCPUs 64..79 all have Aff1 4, so that the
 same patch can be tested there.
 
+The kernel has a third lookup, outside the kext: `pe_fiq_init` compares `MPIDR[15:0]` with
+`GICR_TYPER[47:32]` to wake the CPU's redistributor. The patch compares the virtual Aff0 as Aff1 there. The
+first QEMU runs missed it because vCPUs 4..7 have frames with affinity 4..7; with `--a76` the device tree's
+GICR region now starts at vCPU 64's frame, so such a mismatch fails as on the board.
+
 ## Alternatives
 
 - Hand off to an A76 with Malum's numbering (the plan's M2): the redistributor mix-up above.

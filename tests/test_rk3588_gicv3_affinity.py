@@ -40,9 +40,10 @@ class Shim(unittest.TestCase):
             "csel\tx22, x22, x9, eq\t// eq = none", "ret"])
 
     @unittest.skipUnless(HAVE_OBJDUMP, "needs aarch64-linux-gnu-objdump")
-    def test_send_ipi_rewrites(self):
-        self.assertEqual([instructions([orig, new], va) for va, orig, new, _ in g.SEND_IPI],
-                         [["lsr\tx9, x8, #8", "mov\tx9, x8"], ["and\tx12, x8, #0xf", "mov\tx12, #0x0                   \t// #0"]])
+    def test_rewrites(self):
+        self.assertEqual([instructions([orig, new], va) for va, orig, new, _ in g.REWRITES],
+                         [["lsr\tx9, x8, #8", "mov\tx9, x8"], ["and\tx12, x8, #0xf", "mov\tx12, #0x0                   \t// #0"],
+                          ["and\tw0, w8, #0xffff", "ubfiz\tw0, w8, #8, #8"]])
 
     def test_below_the_timer_trampoline(self):
         self.assertLessEqual(g.SHIM_VA + 4 * len(g.SHIM), gicv3_timer_irq.TRAMP_VA)
@@ -59,7 +60,7 @@ class OnTheKernel(unittest.TestCase):
     def test_only_the_three_sites_and_the_shim_change(self):
         diff = {i for i in range(0, len(self.image), 4) if self.image[i:i + 4] != self.patched[i:i + 4]}
         shim = set(range(g.SHIM_VA - g.VIRT_BASE, g.SHIM_VA - g.VIRT_BASE + 4 * len(g.SHIM), 4))
-        sites = {g.MAP_VA - g.VIRT_BASE} | {va - g.VIRT_BASE for va, *_ in g.SEND_IPI}
+        sites = {g.MAP_VA - g.VIRT_BASE} | {va - g.VIRT_BASE for va, *_ in g.REWRITES}
         self.assertEqual(diff, shim | sites)
         self.assertEqual(g._branch_target(g.MAP_VA, g._rd(self.patched, g.MAP_VA)), g.SHIM_VA)
 
@@ -67,11 +68,11 @@ class OnTheKernel(unittest.TestCase):
         with self.assertRaisesRegex(g.PatchError, "already patched"):
             g.patch_image(self.patched)
 
-    def test_refuses_another_send_ipi(self):
+    def test_refuses_another_rewrite_site(self):
         image = bytearray(self.image)
-        va = g.SEND_IPI[1][0]
+        va = g.REWRITES[1][0]
         image[va - g.VIRT_BASE:va - g.VIRT_BASE + 4] = b"\x1f\x20\x03\xd5"  # nop
-        with self.assertRaisesRegex(g.PatchError, "sendIPI"):
+        with self.assertRaisesRegex(g.PatchError, "sendIPI: and"):
             g.patch_image(bytes(image))
 
     def test_refuses_a_kernel_without_the_shim(self):

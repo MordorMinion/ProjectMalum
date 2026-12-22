@@ -50,9 +50,12 @@ def build_device_tree(tc_len: int, rd_len: int, cpus: tuple[int, ...] = rk.A55_C
             dt.set(node, prop, struct.pack("<Q", harness.QEMU_FREQ))
     dt.set("/device-tree/arm-io", "ranges", struct.pack("<QQQ", 0, harness.QEMU_ARM_IO, 0x38000000))
     dt.set("/device-tree/arm-io/uart0", "reg", struct.pack("<QQ", 0x09000000 - harness.QEMU_ARM_IO, 0x1000))
-    # GICD, GICR (one frame per vCPU, from QEMU's 0x080a0000), ITS: offsets in /arm-io.
-    gicr_bytes = SMP * GICR_FRAME_BYTES
-    dt.set("/device-tree/arm-io/gic", "reg", struct.pack("<6Q", 0x0, 0x10000, 0xa0000, gicr_bytes, 0x80000, 0x10000))
+    # GICD, GICR (one frame per vCPU, from QEMU's 0x080a0000), ITS: offsets in /arm-io. With the A76s the
+    # region starts at vCPU 64's frame: as on the board, no frame then has an affinity whose Aff0 is the core
+    # number (vCPUs 4..7 would), so a lookup that compares the wrong affinity field fails as it does there.
+    first = cpus[0] * 16 if cpus[0] >= 4 else 0
+    gicr = (0xa0000 + first * GICR_FRAME_BYTES, (SMP - first) * GICR_FRAME_BYTES)
+    dt.set("/device-tree/arm-io/gic", "reg", struct.pack("<6Q", 0x0, 0x10000, *gicr, 0x80000, 0x10000))
     return dt.serialize()
 
 
