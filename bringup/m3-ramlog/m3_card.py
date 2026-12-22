@@ -14,6 +14,9 @@ by the files already on the card:
 
 Whether RAM keeps its contents through the reset is not known for this board: m3_canary in m3-result.txt
 says whether the canary pattern survived. decode_ramlog() turns m3-ramlog.bin back into text.
+
+With --serial the card is for a board with a serial console: boot.scr loads the image and boots it every
+time, arms no watchdog and writes nothing to the card. Pack that image with --wdt-deadline 0 --heartbeat 0.
 """
 from __future__ import annotations
 
@@ -106,6 +109,28 @@ echo "M3: booti returned"
 """
 
 
+def serial_boot_script(p: Profile) -> str:
+    part = "${devtype} ${devnum}:${distro_bootpart}"
+    return f"""\
+# Malum with a serial console, board profile {p.board}. Built by bringup/m3-ramlog/m3_card.py --serial.
+echo "Malum: loading {IMAGE_NAME}"
+if load {part} {p.image_at:#x} {IMAGE_NAME}; then
+    booti {p.image_at:#x} - ${{fdtcontroladdr}}
+    echo "Malum: booti returned"
+else
+    echo "Malum: cannot load {IMAGE_NAME}"
+fi
+"""
+
+
+SERIAL_README = """\
+Malum (RK3588) for a board with a serial console: UART2, 1500000 baud, 8N1, no flow control.
+
+Every boot runs boot.scr, which loads malum-rk3588.img (about 40 s) and boots it to a shell.
+There is no watchdog reset and nothing is written to the card. To get U-Boot's prompt instead, press a
+key during its countdown.
+"""
+
 CARD_README = """\
 Malum M3 (RK3588) with the RAM log: no serial console needed.
 
@@ -158,9 +183,10 @@ def partition_size(image_len: int) -> int:
     return max(PART_SIZE, (image_len + 2 * step - 1) // step * step)
 
 
-def build_card(p: Profile, image: bytes, uboot: bytes | None, work: Path) -> bytes:
+def build_card(p: Profile, image: bytes, uboot: bytes | None, work: Path, serial: bool = False) -> bytes:
     check_placement(p, len(image))
-    files = {"boot.scr": sdcard.script_image(boot_script(p)), IMAGE_NAME: image, "README.txt": CARD_README.encode()}
+    script, readme = (serial_boot_script(p), SERIAL_README) if serial else (boot_script(p), CARD_README)
+    files = {"boot.scr": sdcard.script_image(script), IMAGE_NAME: image, "README.txt": readme.encode()}
     return sdcard.assemble_card(sdcard.build_partition(files, work, partition_size(len(image))), uboot)
 
 
@@ -170,16 +196,19 @@ def main() -> int:
     ap.add_argument("--image", type=Path, required=True, help="malum image packed with pack_rk3588.py --ramlog")
     ap.add_argument("--u-boot", type=Path, help="u-boot-rockchip.bin for sector 64 (rk3588)")
     ap.add_argument("--out", type=Path, help="default build/rk3588/m3-sdcard-<board>.img")
+    ap.add_argument("--serial", action="store_true",
+                    help="boot every time, without the watchdog and the passes that save the RAM log")
     args = ap.parse_args()
     for tool in ("mkfs.vfat", "mcopy"):
         if not shutil.which(tool):
             raise SystemExit(f"{tool} not found (packages: dosfstools, mtools)")
     image = args.image.read_bytes()
-    if pack.RAMLOG_MAGIC not in image:
+    if not args.serial and pack.RAMLOG_MAGIC not in image:
         raise SystemExit(f"{args.image} has no RAM log payload: pack it with --ramlog")
     out = args.out or Path(f"build/rk3588/m3-sdcard-{args.board}.img")
     with tempfile.TemporaryDirectory() as tmp:
-        card = build_card(PROFILES[args.board], image, args.u_boot.read_bytes() if args.u_boot else None, Path(tmp))
+        card = build_card(PROFILES[args.board], image, args.u_boot.read_bytes() if args.u_boot else None, Path(tmp),
+                          args.serial)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(card)
     print(f"[m3-card] {out}: {len(card) // 2**20} MiB, sha256 {hashlib.sha256(card).hexdigest()}")

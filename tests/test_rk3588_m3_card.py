@@ -110,6 +110,25 @@ class Script(unittest.TestCase):
         self.assertLess(s.index("m3-ramlog.bin; then"), s.index("m3-started.txt; then"))
         self.assertNotIn("'", s)
 
+    def test_serial_card_only_loads_and_boots(self):
+        for profile in m3_card.PROFILES.values():
+            s = m3_card.serial_boot_script(profile)
+            self.assertLess(s.index(f"load ${{devtype}} ${{devnum}}:${{distro_bootpart}} {profile.image_at:#x} "),
+                            s.index(f"booti {profile.image_at:#x} - ${{fdtcontroladdr}}"))
+            for word in ("mw", "save", "m3-started", "0xfeaf"):  # no watchdog, nothing written to the card
+                self.assertNotIn(word, s)
+
+    @unittest.skipUnless(shutil.which("aarch64-linux-gnu-gcc"), "needs aarch64-linux-gnu-gcc")
+    def test_serial_card_stub_leaves_the_watchdog_alone(self):
+        with tempfile.TemporaryDirectory() as td:
+            pack.build_el2_stub(pack.a76(pack.RK3588), Path(td), ramlog=True, wdt_deadline_s=0, heartbeat_s=0,
+                                monitor=True)
+            elf = Path(td) / "el2-rk3588.elf"
+            disasm = subprocess.run(["aarch64-linux-gnu-objdump", "-d", str(elf)], check=True, capture_output=True,
+                                    text=True).stdout
+            self.assertNotIn(b"[EL2 HB]", elf.read_bytes())
+        self.assertFalse(re.search(r"#0xfeaf, lsl #16|#0xfeaf0000", disasm), "the stub touches WDT_NS")
+
     def test_ramdisk_image_fits(self):
         rd_image = 440 * 2**20  # stage 1 + payloads + the 356 MiB ramdisk
         for profile in m3_card.PROFILES.values():
@@ -153,25 +172,38 @@ class Decode(unittest.TestCase):
 
 @unittest.skipUnless(SLOW, "set MALUM_SLOW_TESTS=1 for the 2-minute QEMU run")
 class QemuReset(unittest.TestCase):
-    def test_second_pass_saves_the_console(self):
+    def build_card(self, work: Path, serial: bool = False) -> Path:
+        """A qemu profile card without a ramdisk."""
         import rk3588_profile_qemu as q
         harness = q.harness
         for path in (harness.DT_IN, harness.KC_IMG, harness.RD_TC, QEMU_UBOOT):
             if not path.is_file():
                 self.skipTest(f"missing {path}")
+        tc = harness.build_trustcache()
+        dt = q.build_device_tree(len(tc), 0)
+        ba = rk.build_boot_args(len(dt), rk.MEM_SIZE, 0)
+        stage1, plan, bss = pack.build_stage1(pack.QEMU_VIRT, work)
+        kernel = pack.console_16550.patch_image_ring(harness.KC_IMG.read_bytes(),
+                                                     pack.kernel_va(pack.RAMLOG_TEXT_PA), uart="pl011")
+        payloads = pack.standard_payloads(pack.build_el2_stub(pack.QEMU_VIRT, work, ramlog=True), tc, kernel,
+                                          dt, ba, None) + [pack.ramlog_payload()]
+        image = pack.pack(stage1, plan, bss, payloads, pack.EL2_PA, pack.protected_region(rk.MEM_SIZE))
+        card = work / "card.img"
+        card.write_bytes(m3_card.build_card(m3_card.PROFILES["qemu"], image, None, work, serial))
+        return card
+
+    def test_serial_card_boots_every_time(self):
         with tempfile.TemporaryDirectory() as td:
             work = Path(td)
-            tc = harness.build_trustcache()
-            dt = q.build_device_tree(len(tc), 0)
-            ba = rk.build_boot_args(len(dt), rk.MEM_SIZE, 0)
-            stage1, plan, bss = pack.build_stage1(pack.QEMU_VIRT, work)
-            kernel = pack.console_16550.patch_image_ring(harness.KC_IMG.read_bytes(),
-                                                         pack.kernel_va(pack.RAMLOG_TEXT_PA), uart="pl011")
-            payloads = pack.standard_payloads(pack.build_el2_stub(pack.QEMU_VIRT, work, ramlog=True), tc, kernel,
-                                              dt, ba, None) + [pack.ramlog_payload()]
-            image = pack.pack(stage1, plan, bss, payloads, pack.EL2_PA, pack.protected_region(rk.MEM_SIZE))
-            card = work / "card.img"
-            card.write_bytes(m3_card.build_card(m3_card.PROFILES["qemu"], image, None, work))
+            console = self.run_with_reset(self.build_card(work, serial=True), work / "mon.sock", run_s=15,
+                                          until=b"Darwin Kernel Version", times=2)
+        self.assertEqual(console.count("Malum: loading malum-rk3588.img"), 2)
+        self.assertNotIn("Malum: booti returned", console)
+
+    def test_second_pass_saves_the_console(self):
+        with tempfile.TemporaryDirectory() as td:
+            work = Path(td)
+            card = self.build_card(work)
             console = self.run_with_reset(card, work / "mon.sock", run_s=60)
             part = f"{card}@@{m3_card.sdcard.PART_START}"
             result = subprocess.run(["mcopy", "-n", "-i", part, "::m3-result.txt", "-"], check=True,
@@ -185,7 +217,7 @@ class QemuReset(unittest.TestCase):
         self.assertIn("Darwin Kernel Version", text)
         self.assertEqual(text.rstrip(), run.rstrip())
 
-    def run_with_reset(self, card: Path, monitor: Path, run_s: int) -> str:
+    def run_with_reset(self, card: Path, monitor: Path, run_s: int, until: bytes = b"M3: saved", times: int = 1) -> str:
         cmd = ["qemu-system-aarch64", "-M", "virt,virtualization=on,gic-version=3", "-cpu", "cortex-a76",
                "-smp", "113", "-m", "8G", "-nographic", "-serial", "stdio", "-monitor", f"unix:{monitor},server,nowait",
                "-bios", str(QEMU_UBOOT), "-drive", f"if=none,file={card},format=raw,id=d0",
@@ -195,7 +227,7 @@ class QemuReset(unittest.TestCase):
         out, entered, reset = bytearray(), None, False
         deadline = time.monotonic() + 400
         try:
-            while time.monotonic() < deadline and b"M3: saved" not in out:
+            while time.monotonic() < deadline and out.count(until) < times:
                 chunk = proc.stdout.read(65536)
                 if chunk:
                     out.extend(chunk)

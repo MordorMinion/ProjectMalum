@@ -7,6 +7,7 @@ For a board whose USB serial adapter is on another PC. `com_forward.py` runs on 
 # build machine: KEY is a file with a random key of at least 16 characters, mode 600
 python3 bringup/serial-bridge/serial_host.py listen --key-file KEY --log build/serial/console.log --bind ADDRESS
 printf 'version\r' | python3 bringup/serial-bridge/serial_host.py send
+# in the macOS shell, for more than a short command: --slow (long lines lose characters at full speed)
 # PC with the adapter; asks for the key
 python com_forward.py --port COM5 --host ADDRESS
 ```

@@ -112,8 +112,11 @@ def send(args: argparse.Namespace) -> None:
             sock.connect(str(args.control))
         except OSError as e:
             raise SystemExit(f"{args.control}: {e.strerror} (is `listen` running?)")
-        for i in range(0, len(data), 4096):
-            sock.send(data[i:i + 4096])
+        size = 4 if args.slow else 4096
+        for i in range(0, len(data), size):
+            sock.send(data[i:i + size])
+            if args.slow:
+                time.sleep(0.02)
 
 
 def main() -> None:
@@ -126,6 +129,8 @@ def main() -> None:
     p.add_argument("--tcp-port", type=int, default=5515)
     p.set_defaults(run=listen)
     s = sub.add_parser("send")
+    s.add_argument("--slow", action="store_true",
+                   help="send 4 bytes every 20 ms: the kernel's console drops input that arrives faster than it reads")
     s.set_defaults(run=send)
     for x in (p, s):
         x.add_argument("--control", type=Path, default=DEFAULT_CONTROL)

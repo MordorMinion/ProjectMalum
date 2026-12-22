@@ -78,6 +78,12 @@ class Bridge(unittest.TestCase):
                        input=b"version\r", check=True)
         self.assertTrue(select.select([self.board], [], [], 5)[0])
         self.assertEqual(os.read(self.board, 100), b"version\r")
+        subprocess.run([sys.executable, str(BRIDGE / "serial_host.py"), "send", "--slow", "--control",
+                        str(self.control)], input=b"0123456789", check=True)
+        got = b""
+        while len(got) < 10 and select.select([self.board], [], [], 5)[0]:
+            got += os.read(self.board, 100)
+        self.assertEqual(got, b"0123456789")
         self.assertEqual(self.control.stat().st_mode & 0o777, 0o600)
         host.kill()
         host.wait()

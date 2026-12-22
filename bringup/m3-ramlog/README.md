@@ -41,6 +41,21 @@ on also runs pass 2, but a cold start most likely loses RAM.
 
 `m3_card.decode_ramlog()` turns `m3-ramlog.bin` back into text.
 
+## The card for a serial console
+
+`--serial` builds a card that boots straight to the shell every time, with no watchdog reset and nothing
+written to the card:
+
+```bash
+python3 boards/rk3588-common/pack_rk3588.py --ramlog --with-ramdisk --a76 --wdt-deadline 0 --heartbeat 0 \
+    --out build/rk3588/m5-serial/malum-rk3588-a76.img
+python3 bringup/m3-ramlog/m3_card.py --serial --image build/rk3588/m5-serial/malum-rk3588-a76.img \
+    --u-boot <path>/u-boot-rockchip.bin --out build/rk3588/m5-serial/malum-serial-sdcard-rk3588.img
+```
+
+The image keeps the RAM log and the monitor core, so after a hang and a reset (not a power cycle) both logs
+can still be read from U-Boot's prompt. UART2 runs at 1,500,000 baud, 8N1, without flow control.
+
 ## RAM across the reset
 
 DRAM keeps its contents through the watchdog reset on the Orange Pi 5 Plus (first run: `m3_canary=intact`),
