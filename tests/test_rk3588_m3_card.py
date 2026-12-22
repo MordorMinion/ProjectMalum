@@ -121,7 +121,7 @@ class Script(unittest.TestCase):
     def test_nvme_card_sets_up_the_devices_first(self):
         profile = m3_card.PROFILES["rk3588"]
         s = m3_card.serial_boot_script(profile, nvme=True)
-        order = [s.index(w) for w in ("pci enum\n", "net list\n", "nvme scan\n", "load $", "booti ")]
+        order = [s.index(w) for w in ("pci enum\n", "setenv ethact eth1\n", "dhcp\n", "nvme scan\n", "load $", "booti ")]
         self.assertEqual(order, sorted(order))
         self.assertNotIn("pci enum", m3_card.serial_boot_script(profile))
 

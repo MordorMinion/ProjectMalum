@@ -111,8 +111,10 @@ echo "M3: booti returned"
 """
 
 
-# Left configured for the kernel's drivers: PCIe links and BARs, the Ethernet controllers' MAC addresses, NVMe.
-NVME_SETUP = "pci enum\nnet list\nnvme scan\n"
+# Left configured for the kernel's drivers: PCIe links and BARs, NVMe, and the Ethernet controller's MAC address.
+# U-Boot writes the address only when it uses the port: without dhcp, macOS would have the factory address here
+# and U-Boot's own one after a network start, so two DHCP leases. eth1 is the Orange Pi 5 Plus's cabled port.
+NVME_SETUP = "pci enum\nsetenv autoload no\nsetenv netretry no\nsetenv ethact eth1\ndhcp\nnvme scan\n"
 
 
 def serial_boot_script(p: Profile, nvme: bool = False) -> str:
