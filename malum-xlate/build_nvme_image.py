@@ -139,7 +139,7 @@ def root_file(path: Path, content: bytes, mode: int = 0o644) -> None:
 
 
 def provision_data(data: Path, ssh_key: str | None, ip: ipaddress.IPv4Interface | None,
-                   hostname: str | None = None, timezone: str | None = None) -> None:
+                   hostname: str | None = None, timezone: str | None = None, dhcp: bool = False) -> None:
     disabled_path = data / "private/var/db/com.apple.xpc.launchd/disabled.plist"
     disabled = plistlib.loads(disabled_path.read_bytes()) if disabled_path.exists() else {}
     disabled.update(DISABLED_SERVICES)
@@ -154,6 +154,8 @@ def provision_data(data: Path, ssh_key: str | None, ip: ipaddress.IPv4Interface 
     root_file(disabled_path, plistlib.dumps(disabled))
     # Creates the en0 network service (DHCP) on first boot, as Setup Assistant would; a no-op once it exists
     script = "/usr/sbin/networksetup -detectnewhardware"
+    if dhcp:  # for an en0 without an IOKit interface: networksetup creates no service for it
+        script += "; /usr/sbin/ipconfig set en0 DHCP"
     if hostname:
         script += "".join(f"; /usr/sbin/scutil --set {key} {hostname}"
                           for key in ("ComputerName", "LocalHostName", "HostName"))

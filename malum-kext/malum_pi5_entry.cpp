@@ -7,8 +7,9 @@
  *       2. BCM2712 SDHCI v3.0 microSD block storage (`RavynPi5SDHCI` -> disk0/APFS)
  *       3. Broadcom VideoCore VII V3D 7.1.7 GPU + MMU + TFU/CSD self-tests +
  *          `RavynV3DAccelerator` / `IOAccelV3DUserClient`
- *   - Built with MALUM_NVME_ONLY (build_malum_kext.py --nvme-only), it only starts the NVMe driver, on a
- *     controller that the bootloader configured, at the boot-arg `malum_nvme_bar=ADDRESS`.
+ *   - Built with MALUM_NVME_ONLY (build_malum_kext.py --nvme-only), it only starts the NVMe and RTL8125
+ *     drivers, on controllers that the bootloader configured, at the boot-args `malum_nvme_bar=` and
+ *     `malum_eth_bar=`.
  *   - Proceeds straight into _IOFindBSDRoot() so APFS mounts the root volume cleanly!
  */
 
@@ -17,6 +18,7 @@
 #include "boot_device.hpp"
 #include "display_bcm2712.hpp"
 #include "eth_rp1_macb.hpp"
+#include "eth_rtl8125.hpp"
 #include "hdmi_audio_bcm2712.hpp"
 #include "wifi_bcm43455.hpp"
 #include "wifi_native.hpp"
@@ -115,6 +117,12 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
         if (kpi_PE_parse_boot_argn("malum_nvme_bar", &nvme_bar, sizeof(nvme_bar)) && nvme_bar != 0u) {
             /* Boards whose bootloader leaves the NVMe controller configured (RK3588). */
             if (ravyn::nvme::register_nvme_at(nvme_bar)) ravyn::udelay(300000u);
+        }
+        static constexpr const char *kEthBars[] = {"malum_eth_bar", "malum_eth_bar2"};
+        for (uint32_t unit = 0; unit < 2u; ++unit) {
+            uint64_t eth_bar = 0;
+            if (kpi_PE_parse_boot_argn(kEthBars[unit], &eth_bar, sizeof(eth_bar)) && eth_bar != 0u)
+                (void)ravyn::rtl8125::register_ethernet_at(eth_bar, unit);
         }
 #else
         int is_pi5 = 0;

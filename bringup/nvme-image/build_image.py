@@ -128,7 +128,7 @@ def stage_files(work: Path, out: Path, apfs_bytes: int, cryptexes: tuple[str, st
     files = work / "files"
     data = files / "data"
     data.mkdir(parents=True)
-    mac.provision_data(data, ssh_key, args.ip, args.hostname, args.timezone)
+    mac.provision_data(data, ssh_key, args.ip, args.hostname, args.timezone, args.dhcp)
     if args.serial_shell:
         mac.root_file(data / "Library/LaunchDaemons/local.malum.serialshell.plist", plistlib.dumps(SERIAL_SHELL))
     settings = sorted(p for p in data.rglob("*") if p.is_file())
@@ -233,11 +233,15 @@ def main() -> int:
     ap.add_argument("--hostname")
     ap.add_argument("--timezone")
     ap.add_argument("--ip", type=ipaddress.IPv4Interface, help="static en0 address, e.g. 10.0.2.250/24")
+    ap.add_argument("--dhcp", action="store_true",
+                    help="request an address for en0 at every start: for the RK3588's RTL8125 driver")
     ap.add_argument("--serial-shell", action="store_true",
                     help="root shell on the serial console, WITHOUT a password: for bring-up of boards that have no "
-                         "network driver yet; anyone at the serial port is root")
+                         "working network yet; anyone at the serial port is root")
     ap.add_argument("--timeout", type=int, default=3600, help="seconds for the recovery run")
     args = ap.parse_args()
+    if args.ip and args.dhcp:
+        raise SystemExit("--ip and --dhcp exclude each other")
     if os.geteuid() != 0:
         raise SystemExit("run as root: the settings files get root ownership")
     ssh_key = args.root_ssh_key.read_text().strip() if args.root_ssh_key else None

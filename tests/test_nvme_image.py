@@ -124,5 +124,17 @@ class Layout(unittest.TestCase):
             self.assertEqual(line.split().count("-s"), 1 if extra else 0)
 
 
+class NetworkSetup(unittest.TestCase):
+    def script(self, **options) -> str:
+        with tempfile.TemporaryDirectory() as td, mock.patch("os.chown"):
+            build_image.mac.provision_data(Path(td), None, None, "malum", None, **options)
+            plist = plistlib.loads((Path(td) / "Library/LaunchDaemons/local.malum.netsetup.plist").read_bytes())
+        return plist["ProgramArguments"][2]
+
+    def test_dhcp_only_on_request(self):
+        self.assertNotIn("ipconfig", self.script())
+        self.assertIn("; /usr/sbin/ipconfig set en0 DHCP;", self.script(dhcp=True))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,33 @@
+# Orange Pi 5 Plus, 2026-12-22: RTL8125B driver (malum-kext/eth_rtl8125.cpp), full macOS from NVMe, port 03:00.0.
+# MAC and IP addresses are left out. Peer: a Linux container on the same switch.
+
+## PHY registers in U-Boot after `pci enum` (mw.l BAR2+0xb8, register << 15; md.l BAR2+0xb8)
+0xa400 BMCR               1040   auto-negotiation on
+0xa408 advertisement      11e1   10 and 100 Mbit/s
+0xa40a link partner       c1e1
+0xa412 gigabit control    0000   1000 Mbit/s not offered: the link comes up at 100 Mbit/s
+0xa414 gigabit status     0c00   the partner offers 1000 Mbit/s
+
+## Console, selected lines
+[EL2 SMP] Secondary CPU online -> EL1 cpu=0x0000000000000004
+Darwin Kernel Version 27.2.0: Wed Oct 14 23:44:09 PDT 2026; root:xnu-13432.41.4~25/RELEASE_ARM64_VMAPPLE
+[EL2 SMP] Secondary CPU online -> EL1 cpu=0x0000000000000005
+[EL2 SMP] Secondary CPU online -> EL1 cpu=0x0000000000000006
+[EL2 SMP] Secondary CPU online -> EL1 cpu=0x0000000000000007
+[MALUM-RTC] clock starts at 1797934938, from the boot-arg malum_epoch
+[MALUM-NVME] controller at 0xf0300000 left configured by the bootloader: CAP=0x780100ff VS=0x00010200 CSTS=0x00000001
+[MALUM-ETH] en0: link up, 100 Mbit/s full duplex
+[MALUM-ETH] en0: RTL8125B at 0xf4300000 online
+[MALUM-ETH] en0: link down, 0 Mbit/s half duplex
+[MALUM-ETH] en0: link up, 1000 Mbit/s full duplex
+BSD root: disk2s1, major 1, minor 9
+com.apple.xpc.launchd|2026-12-22 02:22:54.444013 (boot) <Notice>: Early boot complete. Continuing system boot.
+skip attaching fsw to en0 using legacy TX model
+
+## Over SSH
+100,000,000 random bytes, SHA-256 on both sides equal in both directions
+  link at 100 Mbit/s: to the board 10.4 s, from the board 8.8 s; 174 frames dropped (transmit ring full)
+  link at 1000 Mbit/s: to the board 3.8 s (with writing the file and shasum), from the board 2.1 s
+one raw TCP connection at 1000 Mbit/s: 375 Mbit/s from the board (944 MB), 460 Mbit/s to it (460 MB)
+en0 after that: 754817 packets in, 1120544 out, 0 errors either way; 0 data packets retransmitted
+30 pings every 50 ms: 0% loss, 1.248/1.452/4.188/0.511 ms (the driver naps 1 ms when idle)
