@@ -26,6 +26,7 @@
 #include "header_rp1.hpp"
 #include "pwrbtn_bcm2712.hpp"
 #include "rtc_bcm2712.hpp"
+#include "rtc_boot.hpp"
 #include "sdhci_bcm2712.hpp"
 #include "smc_pi5.hpp"
 #include "status_bcm2712.hpp"
@@ -107,6 +108,9 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
     if (!s_initialized) {
         s_initialized = true;
 #ifdef MALUM_NVME_ONLY
+        uint64_t epoch = 0;
+        if (kpi_PE_parse_boot_argn("malum_epoch", &epoch, sizeof(epoch)) && epoch != 0u)
+            (void)ravyn::rtc::register_boot_clock(epoch);
         uint64_t nvme_bar = 0;
         if (kpi_PE_parse_boot_argn("malum_nvme_bar", &nvme_bar, sizeof(nvme_bar)) && nvme_bar != 0u) {
             /* Boards whose bootloader leaves the NVMe controller configured (RK3588). */

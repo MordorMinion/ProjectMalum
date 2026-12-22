@@ -140,15 +140,17 @@ def build_stage1(target: Target, out_dir: Path) -> tuple[bytes, int, int]:
 
 
 def build_el2_stub(target: Target, out_dir: Path, ramlog: bool = False, wdt_deadline_s: int | None = None,
-                   heartbeat_s: int | None = None, monitor: bool = False, force_group1: bool = False) -> bytes:
+                   heartbeat_s: int | None = None, monitor: bool = False, force_group1: bool = False,
+                   pa_shift: int = 0, dram_end: int = rk.HIGH_END) -> bytes:
     """The EL2 stub for target; ramlog adds the RAM log, wdt_deadline_s the watchdog keep-alive (board only),
     heartbeat_s a periodic dump of timer and GIC state (traps WFI), monitor the monitor core (log at MONITOR_PA);
-    force_group1 (QEMU test aid, needs monitor) makes the monitor keep the boot core's PPIs in Group 1."""
+    force_group1 (QEMU test aid, needs monitor) makes the monitor keep the boot core's PPIs in Group 1;
+    pa_shift moves the kernel's physical layout up (shift_payloads)."""
     elf, binary = out_dir / f"el2-{target.name}.elf", out_dir / f"el2-{target.name}.bin"
     defines = ["-DMALUM_UART_16550"] if target.uart == "16550" else []
     if ramlog:
         # With the RAM log the kernel is patched with el1_fatal_report (main).
-        defines += [f"-DMALUM_RAMLOG_PA={RAMLOG_TEXT_PA:#x}ULL",
+        defines += [f"-DMALUM_RAMLOG_PA={RAMLOG_TEXT_PA + pa_shift:#x}ULL",
                     f"-DMALUM_EL1_FATAL_HVC_IMM={el1_fatal_report.FATAL_HVC_IMM:#x}u"]
     if wdt_deadline_s:
         if target.name != RK3588.name:
@@ -157,7 +159,7 @@ def build_el2_stub(target: Target, out_dir: Path, ramlog: bool = False, wdt_dead
     if heartbeat_s:
         defines.append(f"-DMALUM_EL2_HEARTBEAT_S={heartbeat_s}ULL")
     if monitor:
-        defines += [f"-DMALUM_EL2_MONITOR_PA={MONITOR_PA:#x}ULL", f"-DMALUM_MON_LOG_BYTES={MONITOR_BYTES:#x}u",
+        defines += [f"-DMALUM_EL2_MONITOR_PA={MONITOR_PA + pa_shift:#x}ULL", f"-DMALUM_MON_LOG_BYTES={MONITOR_BYTES:#x}u",
                     f"-DMALUM_MON_MPIDR={target.monitor_mpidr:#x}ULL", f"-DMALUM_MON_PERIOD_S={MONITOR_PERIOD_S}u",
                     f"-DMALUM_MON_FAST_S={wdt_deadline_s or DEFAULT_WDT_DEADLINE_S}u"]
         if force_group1:
@@ -176,10 +178,14 @@ def build_el2_stub(target: Target, out_dir: Path, ramlog: bool = False, wdt_dead
                     f"-DMALUM_BOOT_CPU={target.boot_cpu}ULL"]
     if heartbeat_s or monitor:
         defines += [f"-DMALUM_GICR_BASE={target.gicr_base:#x}ULL", f"-DMALUM_GICD_BASE={target.gicd_base:#x}ULL"]
+    link = []
+    if pa_shift:
+        defines += [f"-DMALUM_PA_SHIFT={pa_shift:#x}", f"-DMALUM_DRAM_END={dram_end:#x}ULL"]
+        link = [f"-Wl,--defsym=malum_pa_shift={pa_shift:#x}"]
     # The stub runs with the MMU off (Device memory): no unaligned accesses, no FP/SIMD.
     _run(["aarch64-linux-gnu-gcc", "-ffreestanding", "-nostdlib", "-Os", "-Wall", "-Wextra", "-Werror",
           "-mcpu=cortex-a76", "-mstrict-align", "-mgeneral-regs-only", *defines, f"-DMALUM_UART_BASE={target.uart_base:#x}ULL",
-          "-Wl,-T," + str(XLATE_DIR / "malum_el2.ld"), str(XLATE_DIR / "malum_el2.S"), str(XLATE_DIR / "malum_el2.c"),
+          *link, "-Wl,-T," + str(XLATE_DIR / "malum_el2.ld"), str(XLATE_DIR / "malum_el2.S"), str(XLATE_DIR / "malum_el2.c"),
           "-o", str(elf)])
     _run(["aarch64-linux-gnu-objcopy", "-O", "binary", str(elf), str(binary)])
     return binary.read_bytes()
@@ -260,8 +266,14 @@ def monitor_payload() -> Payload:
     return Payload("monitor log", MONITOR_PA, bytes(MONITOR_BYTES))
 
 
-def protected_region(mem_size: int) -> tuple[int, int]:
-    return rk.MALUM_LOW, PHYS_BASE + mem_size
+def shift_payloads(payloads: list[Payload], pa_shift: int) -> list[Payload]:
+    """The same payloads pa_shift higher: only the EL2 stub, the device tree and boot_args hold physical
+    addresses, and they are built for the shift; the kernel is position-independent in physical memory."""
+    return [replace(p, dst_pa=p.dst_pa + pa_shift) for p in payloads]
+
+
+def protected_region(mem_size: int, pa_shift: int = 0) -> tuple[int, int]:
+    return rk.MALUM_LOW + pa_shift, PHYS_BASE + pa_shift + mem_size
 
 
 def write_atomically(path: Path, data: bytes) -> None:
@@ -288,7 +300,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="with --system-root: also trust this ad hoc signed program (apfs_grow); repeatable")
     ap.add_argument("--kernel", type=Path, default=harness.KC_IMG,
                     help=f"translated kernel, e.g. with build_malum_kext.py --nvme-only (default {harness.KC_IMG})")
-    ap.add_argument("--mem-size", type=lambda s: int(s, 0), default=rk.MEM_SIZE)
+    ap.add_argument("--mem-size", type=lambda s: int(s, 0))
+    ap.add_argument("--high-memory", action="store_true",
+                    help=f"16 GB boards: run the kernel from the DRAM above 4 GiB, with "
+                         f"{rk.HIGH_MEM_SIZE / 2**30:.1f} instead of {rk.MEM_SIZE / 2**30:.1f} GiB of memory")
     ap.add_argument("--reserved", type=rk.parse_region, action="append", default=[],
                     help="firmware region BASE:SIZE from the M1 report; repeatable")
     ap.add_argument("--extra-args", default="", help="extra XNU boot-args")
@@ -307,6 +322,9 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     if args.system_root and args.with_ramdisk:
         ap.error("--system-root and --with-ramdisk exclude each other")
+    shift = rk.HIGH_SHIFT if args.high_memory else 0
+    if args.mem_size is None:
+        args.mem_size = rk.HIGH_MEM_SIZE if args.high_memory else rk.MEM_SIZE
     if args.trust_tool and not args.system_root:
         ap.error("--trust-tool needs --system-root")
 
@@ -319,7 +337,7 @@ def main(argv: list[str] | None = None) -> int:
     ramdisk = harness.RD_IMG.read_bytes() if args.with_ramdisk else None
     rd_len = len(ramdisk) if ramdisk is not None else 0
     try:
-        rk.check_layout(args.mem_size, rd_len, args.reserved)
+        rk.check_layout(args.mem_size, rd_len, args.reserved, shift)
         tc_blob = (system_root.build_trustcache(args.system_root, args.trust_tool) if args.system_root
                    else harness.build_trustcache())
         kernel = gicv3_timer_irq.patch_image(args.kernel.read_bytes())
@@ -329,25 +347,27 @@ def main(argv: list[str] | None = None) -> int:
                   if args.ramlog else console_16550.patch_image(kernel))
         dt_blob = rk.build_device_tree(rk.DT_IN.read_bytes(), rk.ORANGEPI_5_PLUS, args.mem_size, len(tc_blob), rd_len,
                                        cpus=rk.A76_CORES if args.a76 else rk.A55_CORES,
-                                       root_matching=system_root.ROOT_MATCH_SYSTEM if args.system_root else None)
-        boot_args = rk.build_boot_args(len(dt_blob), args.mem_size, rd_len, args.extra_args)
+                                       root_matching=system_root.ROOT_MATCH_SYSTEM if args.system_root else None,
+                                       pa_shift=shift)
+        boot_args = rk.build_boot_args(len(dt_blob), args.mem_size, rd_len, args.extra_args, shift)
         target = a76(RK3588) if args.a76 else RK3588
         stage1, plan_offset, bss_end = build_stage1(target, work)
         stub = build_el2_stub(target, work, ramlog=args.ramlog,
                               wdt_deadline_s=args.wdt_deadline if args.ramlog else None,
                               heartbeat_s=args.heartbeat if args.ramlog else None,
-                              monitor=args.ramlog and not args.no_monitor)
+                              monitor=args.ramlog and not args.no_monitor, pa_shift=shift)
         payloads = standard_payloads(stub, tc_blob, kernel, dt_blob, boot_args, ramdisk)
         if args.ramlog:
             payloads.append(ramlog_payload())
             if not args.no_monitor:
                 payloads.append(monitor_payload())
-        image = pack(stage1, plan_offset, bss_end, payloads, EL2_PA, protected_region(args.mem_size))
+        image = pack(stage1, plan_offset, bss_end, shift_payloads(payloads, shift), EL2_PA + shift,
+                     protected_region(args.mem_size, shift))
     except (rk.LayoutError, console_16550.PatchError, gicv3_timer_irq.PatchError, gicv3_affinity.PatchError,
             el1_fatal_report.PatchError, PackError) as e:
         raise SystemExit(f"pack_rk3588: {e}") from None
     write_atomically(args.out, image)
-    lo, hi = protected_region(args.mem_size)
+    lo, hi = protected_region(args.mem_size, shift)
     print(f"[pack-rk3588] {args.out}: {len(image) / 2**20:.1f} MiB, sha256 {hashlib.sha256(image).hexdigest()}\n"
           f"[pack-rk3588] load it below {lo:#x} or at/after {hi:#x}, then: booti <addr> - ${{fdtcontroladdr}}")
     return 0

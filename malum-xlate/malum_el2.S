@@ -1,4 +1,7 @@
 /* vma2_el2.S — 4-Core SMP ARMv8.2-A (Cortex-A76) EL2 Micro-Hypervisor for macOS 27.2.1 (26B131) vma2 */
+#ifndef MALUM_PA_SHIFT
+#define MALUM_PA_SHIFT 0 /* see malum_el2.c */
+#endif
 .section .text.boot, "ax"
 .global _start
 _start:
@@ -7,7 +10,7 @@ _start:
 
     /* Per-CPU 16 KiB EL2 stack below 0x40080000:
      * cpu0: 0x4007f000, cpu1: 0x4007b000, cpu2: 0x40077000, cpu3: 0x40073000 */
-    ldr x0, =0x4007f000
+    ldr x0, =(0x4007f000 + MALUM_PA_SHIFT)
     lsl x1, x10, #14
     sub sp, x0, x1
 
@@ -149,7 +152,7 @@ el2_unhandled:
 el2_secondary_trampoline:
     /* Entered directly at EL2 from PSCI_CPU_ON (x0 = cpu_id) */
     mov x10, x0
-    ldr x1, =0x4007f000
+    ldr x1, =(0x4007f000 + MALUM_PA_SHIFT)
     lsl x2, x10, #14
     sub sp, x1, x2
     adr x1, el2_vectors
@@ -165,7 +168,7 @@ el2_secondary_trampoline:
  * slot (the kernel runs on one CPU) and its own vectors: any exception is logged, then sampling restarts. */
 .global el2_monitor_trampoline
 el2_monitor_trampoline:
-    ldr x1, =0x4007b000
+    ldr x1, =(0x4007b000 + MALUM_PA_SHIFT)
     mov sp, x1
     adr x1, mon_vectors
     msr vbar_el2, x1
@@ -178,7 +181,7 @@ mon_fault:
     mrs x0, esr_el2
     mrs x1, elr_el2
     mrs x2, far_el2
-    ldr x3, =0x4007b000
+    ldr x3, =(0x4007b000 + MALUM_PA_SHIFT)
     mov sp, x3
     bl el2_monitor_fault
     b el2_monitor_trampoline

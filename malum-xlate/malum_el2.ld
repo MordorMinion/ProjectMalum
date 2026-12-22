@@ -12,7 +12,7 @@ PHDRS
 
 SECTIONS
 {
-  . = 0x40080000;
+  . = 0x40080000 + (DEFINED(malum_pa_shift) ? malum_pa_shift : 0);
 
   .text : {
     *(.text.boot)

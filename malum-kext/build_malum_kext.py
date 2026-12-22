@@ -36,6 +36,7 @@ SOURCES = [
     "status_bcm2712.cpp",
     "led_bcm2712.cpp",
     "rtc_bcm2712.cpp",
+    "rtc_boot.cpp",
     "sdhci_bcm2712.cpp",
     "pcie_bcm2712.cpp",
     "nvme_bcm2712.cpp",

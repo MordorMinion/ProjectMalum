@@ -40,6 +40,10 @@ UART2 = (0xFEB5_0000, 0x1000)
 DRAM_LOW_END = 0xF000_0000
 MALUM_LOW = EL2_PA - 0x10_0000  # EL2 stub stacks sit just below EL2_PA; keep the 1 MiB below it clear
 MEM_SIZE = 0xAC00_0000  # PHYS_BASE .. 0xEEF04000
+# --high-memory: the whole layout moved up by HIGH_SHIFT, into DRAM bank 1 of a 16 GB board, which is one piece
+# up to HIGH_END (docs/rk3588/evidence/m1-2026-12-20-orangepi5plus.log).
+HIGH_SHIFT, HIGH_END = 0xC000_0000, 0x3_FC00_0000
+HIGH_MEM_SIZE = 0x2_F800_0000  # PHYS_BASE + HIGH_SHIFT .. 0x3faf04000
 PAGE_BYTES = 0x4000
 DROP_ARM_IO = ("pcie", "aes", "avp-ctrr", "avp-rtc", "avp-sealed-registers", "gfx", "pl061-buttons", "pvpanic",
                "iosurface-mapper", "pl031-rtc")  # malum_pack.py's list
@@ -62,21 +66,23 @@ class LayoutError(ValueError):
     pass
 
 
-def check_layout(mem_size: int, rd_len: int, reserved: list[tuple[int, int]]) -> None:
+def check_layout(mem_size: int, rd_len: int, reserved: list[tuple[int, int]], pa_shift: int = 0) -> None:
     """Reject a memory size or ramdisk that leaves the low DRAM bank, or a firmware region Malum would overwrite."""
     if mem_size <= 0 or mem_size % PAGE_BYTES:
         raise LayoutError(f"memory size {mem_size:#x} is not a positive multiple of 16 KiB")
-    mem_end = PHYS_BASE + mem_size
-    if mem_end > DRAM_LOW_END:
-        raise LayoutError(f"kernel memory ends at {mem_end:#x}, past the low DRAM bank end {DRAM_LOW_END:#x}")
-    if rd_len and RD_PA + rd_len > mem_end:
-        raise LayoutError(f"ramdisk ends at {RD_PA + rd_len:#x}, past kernel memory end {mem_end:#x}")
+    if pa_shift not in (0, HIGH_SHIFT):
+        raise LayoutError(f"physical shift {pa_shift:#x} is neither 0 nor {HIGH_SHIFT:#x}")
+    mem_end, bank_end = PHYS_BASE + pa_shift + mem_size, HIGH_END if pa_shift else DRAM_LOW_END
+    if mem_end > bank_end:
+        raise LayoutError(f"kernel memory ends at {mem_end:#x}, past the DRAM bank end {bank_end:#x}")
+    if rd_len and RD_PA + pa_shift + rd_len > mem_end:
+        raise LayoutError(f"ramdisk ends at {RD_PA + pa_shift + rd_len:#x}, past kernel memory end {mem_end:#x}")
     for base, size in reserved:
         if size <= 0 or base < 0:
             raise LayoutError(f"invalid reserved region {base:#x}+{size:#x}")
-        if base < mem_end and base + size > MALUM_LOW:
+        if base < mem_end and base + size > MALUM_LOW + pa_shift:
             raise LayoutError(f"firmware region {base:#x}..{base + size:#x} overlaps Malum's "
-                              f"{MALUM_LOW:#x}..{mem_end:#x}")
+                              f"{MALUM_LOW + pa_shift:#x}..{mem_end:#x}")
 
 
 def _drop(dt: DeviceTree, path: str) -> None:
@@ -89,7 +95,7 @@ def _drop(dt: DeviceTree, path: str) -> None:
 
 def build_device_tree(stock: bytes, board: Board, mem_size: int, tc_len: int, rd_len: int = 0,
                       random_seed: bytes | None = None, cpus: tuple[int, ...] = A55_CORES,
-                      root_matching: bytes | None = None) -> bytes:
+                      root_matching: bytes | None = None, pa_shift: int = 0) -> bytes:
     """cpus: hardware core numbers (MPIDR Aff1) the kernel runs on, boot CPU first. Each becomes cpuN with
     cpu-id N and reg = its core number, which the stub also puts in the virtual MPIDR's Aff0."""
     dt = DeviceTree(stock)
@@ -97,7 +103,7 @@ def build_device_tree(stock: bytes, board: Board, mem_size: int, tc_len: int, rd
     dt.set_u32("/device-tree", "clock-frequency", TIMER_HZ)
     dt.set("/device-tree", "platform-name", b"vma2macos\x00")
     chosen = "/device-tree/chosen"
-    dt.put_u64(chosen, "dram-base", PHYS_BASE)
+    dt.put_u64(chosen, "dram-base", PHYS_BASE + pa_shift)
     dt.put_u64(chosen, "dram-size", mem_size)
     dt.put(chosen, "dram-type", board.dram_type.encode() + b"\x00")
     dt.put(chosen, "random-seed", os.urandom(256) if random_seed is None else random_seed)
@@ -112,11 +118,11 @@ def build_device_tree(stock: bytes, board: Board, mem_size: int, tc_len: int, rd
     dt.put(chosen, "nvram-bank-count", struct.pack("<I", 1))
     dt.put(chosen, "nvram-current-bank", struct.pack("<I", 0))
     dt.put(chosen, "nvram-total-size", struct.pack("<I", 0x4000))
-    dt.set("/device-tree/memory", "reg", struct.pack("<QQ", PHYS_BASE, mem_size))
-    dt.put(f"{chosen}/memory-map", "TrustCache", struct.pack("<QQ", TC_PA, tc_len))
+    dt.set("/device-tree/memory", "reg", struct.pack("<QQ", PHYS_BASE + pa_shift, mem_size))
+    dt.put(f"{chosen}/memory-map", "TrustCache", struct.pack("<QQ", TC_PA + pa_shift, tc_len))
     if rd_len:
         dt.put(chosen, "boot-ramdmg-size", struct.pack("<Q", rd_len))
-        dt.put(chosen, "boot-ramdmg-extents", struct.pack("<QQ", RD_PA, rd_len))
+        dt.put(chosen, "boot-ramdmg-extents", struct.pack("<QQ", RD_PA + pa_shift, rd_len))
         dt.put(chosen, "apfs-preboot-uuid", RD_PREBOOT_UUID)
     if root_matching:
         dt.put(chosen, "root-matching", root_matching)
@@ -157,7 +163,7 @@ def build_device_tree(stock: bytes, board: Board, mem_size: int, tc_len: int, rd
     return blob
 
 
-def build_boot_args(dt_len: int, mem_size: int, rd_len: int = 0, extra: str = "") -> bytes:
+def build_boot_args(dt_len: int, mem_size: int, rd_len: int = 0, extra: str = "", pa_shift: int = 0) -> bytes:
     """XNU boot_args v2 at BA_PA: same layout as malum_pack.py, without a boot framebuffer."""
     # Without a ramdisk the loaded region still ends at RD_PA, so that it covers the RAM log between
     # boot_args and RD_PA (pack_rk3588.py --ramlog). top_kd is the same 4 MiB-rounded value as before.
@@ -165,7 +171,7 @@ def build_boot_args(dt_len: int, mem_size: int, rd_len: int = 0, extra: str = ""
     top_kd = (loaded_end + 0x3F_FFFF) & ~0x3F_FFFF
     ba = bytearray(0x1000)
     struct.pack_into("<HH", ba, 0, 2, 2)
-    struct.pack_into("<QQQQ", ba, 8, VIRT_BASE, PHYS_BASE, mem_size, top_kd)
+    struct.pack_into("<QQQQ", ba, 8, VIRT_BASE, PHYS_BASE + pa_shift, mem_size, top_kd + pa_shift)
     struct.pack_into("<Q", ba, 0x60, VIRT_BASE + (DT_PA - PHYS_BASE))
     struct.pack_into("<I", ba, 0x68, dt_len)
     parts = [BASE_BOOT_ARGS, extra.strip(), "rd=disk1s1 -s" if rd_len else ""]

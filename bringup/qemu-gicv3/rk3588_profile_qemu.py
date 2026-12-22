@@ -44,9 +44,9 @@ LOAD_PA = 0x1_0000_0000  # QEMU RAM is 0x40000000 + 8 GiB
 
 
 def build_device_tree(tc_len: int, rd_len: int, cpus: tuple[int, ...] = rk.A55_CORES,
-                      root_matching: bytes | None = None) -> bytes:
-    dt = DeviceTree(rk.build_device_tree(harness.DT_IN.read_bytes(), rk.ORANGEPI_5_PLUS, rk.MEM_SIZE, tc_len, rd_len,
-                                         cpus=cpus, root_matching=root_matching))
+                      root_matching: bytes | None = None, mem_size: int = rk.MEM_SIZE, pa_shift: int = 0) -> bytes:
+    dt = DeviceTree(rk.build_device_tree(harness.DT_IN.read_bytes(), rk.ORANGEPI_5_PLUS, mem_size, tc_len, rd_len,
+                                         cpus=cpus, root_matching=root_matching, pa_shift=pa_shift))
     dt.set_u32("/device-tree", "clock-frequency", harness.QEMU_FREQ)
     for node in dt.children["/device-tree/cpus"]:
         for prop in ("timebase-frequency", "fixed-frequency"):
@@ -65,7 +65,7 @@ def build_device_tree(tc_len: int, rd_len: int, cpus: tuple[int, ...] = rk.A55_C
 RING_MAX_LOST = 16  # --a76: bytes the ring may lack (see check_ring)
 
 
-def check_ring(monitor: Path, dump: Path, console: bytes, concurrent: bool = False) -> bool:
+def check_ring(monitor: Path, dump: Path, console: bytes, concurrent: bool = False, pa_shift: int = 0) -> bool:
     """Save the RAM log through the QEMU monitor and compare its text with the serial console output.
 
     concurrent: the kernel runs on several CPUs. A stub print on one (EL2 trap) can then overlap a kernel
@@ -77,7 +77,7 @@ def check_ring(monitor: Path, dump: Path, console: bytes, concurrent: bool = Fal
     dump.unlink(missing_ok=True)
     with socket.socket(socket.AF_UNIX) as sock:
         sock.connect(str(monitor))
-        sock.sendall(f"pmemsave {pack.RAMLOG_HEADER_PA:#x} {0x1000 + pack.console_16550.RING_BYTES:#x} {dump}\n"
+        sock.sendall(f"pmemsave {pack.RAMLOG_HEADER_PA + pa_shift:#x} {0x1000 + pack.console_16550.RING_BYTES:#x} {dump}\n"
                      .encode())
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline and not (dump.is_file() and dump.stat().st_size == 0x101000):
@@ -155,12 +155,18 @@ def main() -> int:
                     help="with --nvme: boot full macOS from IMAGE, as pack_rk3588.py --system-root")
     ap.add_argument("--trust-tool", type=Path, action="append", default=[])
     ap.add_argument("--until", default=SHELL_PROMPT.decode(), help="console text that means success")
+    ap.add_argument("--high-memory", action="store_true",
+                    help="as pack_rk3588.py --high-memory, with 4 GiB (QEMU has 8 GiB of RAM here)")
+    ap.add_argument("--type", action="append", default=[], metavar="LINE",
+                    help="with --nvme: type LINE at the first root prompt; repeatable")
     ap.add_argument("--gdb", action="store_true", help="QEMU's gdb server on localhost:1234")
     args = ap.parse_args()
 
     if args.system_root and not args.nvme:
         ap.error("--system-root needs --nvme")
     success = args.until.encode()
+    shift, mem_size, load_pa = ((rk.HIGH_SHIFT, 0x1_0000_0000, 0x6000_0000) if args.high_memory
+                                else (0, rk.MEM_SIZE, LOAD_PA))
     for path in (harness.DT_IN, args.kernel, harness.RD_IMG, harness.RD_TC):
         if not path.is_file():
             raise SystemExit(f"missing input {path}: see malum-xlate/README.md, Booting in QEMU")
@@ -169,9 +175,10 @@ def main() -> int:
     ramdisk = None if args.system_root else harness.RD_IMG.read_bytes()
     rd_len = len(ramdisk or b"")
     dt_blob = build_device_tree(len(tc_blob), rd_len, rk.A76_CORES if args.a76 else rk.A55_CORES,
-                                pack.system_root.ROOT_MATCH_SYSTEM if args.system_root else None)
-    boot_args = rk.build_boot_args(len(dt_blob), rk.MEM_SIZE, rd_len,
-                                   f"malum_nvme_bar={QEMU_NVME_BAR:#x}" if args.nvme else "")
+                                pack.system_root.ROOT_MATCH_SYSTEM if args.system_root else None, mem_size, shift)
+    boot_args = rk.build_boot_args(len(dt_blob), mem_size, rd_len,
+                                   f"malum_nvme_bar={QEMU_NVME_BAR:#x} malum_epoch={int(time.time()):#x}"
+                                   if args.nvme else "", shift)
     work = harness.WORK / "rk3588-qemu"
     work.mkdir(parents=True, exist_ok=True)
     stage1, plan_offset, bss_end = pack.build_stage1(pack.QEMU_VIRT, work)
@@ -193,22 +200,23 @@ def main() -> int:
         target = dataclasses.replace(target, debug_pa=args.monitor_coresight[0], cspmu_pa=args.monitor_coresight[1])
     monitor_on = args.ramlog and (args.monitor or args.secure_gic)
     stub = pack.build_el2_stub(target, work, ramlog=args.ramlog, heartbeat_s=args.heartbeat or None,
-                               monitor=monitor_on, force_group1=args.secure_gic)
+                               monitor=monitor_on, force_group1=args.secure_gic, pa_shift=shift)
     payloads = pack.standard_payloads(stub, tc_blob,
                                       kernel, dt_blob, boot_args, ramdisk)
     if args.ramlog:
         payloads.append(pack.ramlog_payload())
     if monitor_on:
         payloads.append(pack.monitor_payload())
-    image = pack.pack(stage1, plan_offset, bss_end, payloads, pack.EL2_PA, pack.protected_region(rk.MEM_SIZE))
+    image = pack.pack(stage1, plan_offset, bss_end, pack.shift_payloads(payloads, shift), pack.EL2_PA + shift,
+                      pack.protected_region(mem_size, shift))
     image_path = work / "malum-rk3588-qemu.img"
     pack.write_atomically(image_path, image)
 
     cmd = ["qemu-system-aarch64", "-M", "virt,virtualization=on,gic-version=3", "-cpu", "cortex-a76",
            "-smp", str(SMP), "-m", "8G", "-nographic",
-           "-device", f"loader,file={image_path},addr={LOAD_PA:#x},cpu-num=0,force-raw=on"]
+           "-device", f"loader,file={image_path},addr={load_pa:#x},cpu-num=0,force-raw=on"]
     if args.nvme:
-        cmd[-1] = f"loader,file={image_path},addr={LOAD_PA:#x},force-raw=on"
+        cmd[-1] = f"loader,file={image_path},addr={load_pa:#x},force-raw=on"
         cmd += ["-bios", str(UBOOT), "-drive", f"if=none,id=nvm,file={args.nvme},format=raw,snapshot=on",
                 "-device", "nvme,drive=nvm,serial=malum-test"]
     if args.gdb:
@@ -219,7 +227,8 @@ def main() -> int:
         cmd += ["-monitor", f"unix:{monitor},server,nowait"]
 
     uboot = [(b"autoboot", b"\r"), (b"=> ", b"pci enum; nvme scan; nvme info; pci bar 0.2.0\r"),
-             (b"MEM", f"booti {LOAD_PA:#x} - ${{fdtcontroladdr}}\r".encode())] if args.nvme else []
+             (b"MEM", f"booti {load_pa:#x} - ${{fdtcontroladdr}}\r".encode()),
+             (b" root#", "".join(line + "\r" for line in args.type).encode())] if args.nvme else []
     ring_ok = False
     args.log.parent.mkdir(parents=True, exist_ok=True)
     start = time.monotonic()
@@ -241,7 +250,7 @@ def main() -> int:
                     proc.stdin.write(uboot.pop(0)[1])
                     proc.stdin.flush()
             if args.ramlog and success in out:
-                ring_ok = check_ring(monitor, work / "ramlog.bin", bytes(out), concurrent=args.a76)
+                ring_ok = check_ring(monitor, work / "ramlog.bin", bytes(out), concurrent=args.a76, pa_shift=shift)
             if monitor_on:
                 text = dump_monitor(monitor, work / "monitor.bin")
                 lines = text.splitlines()

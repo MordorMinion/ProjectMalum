@@ -24,8 +24,22 @@ class Layout(unittest.TestCase):
         self.assertLessEqual(rk.PHYS_BASE + rk.MEM_SIZE, rk.DRAM_LOW_END)
 
     def test_malum_pi_default_runs_into_mmio(self):
-        with self.assertRaisesRegex(rk.LayoutError, "past the low DRAM bank end"):
+        with self.assertRaisesRegex(rk.LayoutError, "past the DRAM bank end"):
             rk.check_layout(0xBC000000, 0, [])
+
+    def test_high_memory(self):
+        rk.check_layout(rk.HIGH_MEM_SIZE, RD_LEN, [], rk.HIGH_SHIFT)
+        self.assertGreaterEqual(rk.MALUM_LOW + rk.HIGH_SHIFT, 0xF000_0000)
+        for size, shift in ((rk.HIGH_MEM_SIZE + 0x200_0000, rk.HIGH_SHIFT), (rk.HIGH_MEM_SIZE, 0), (rk.MEM_SIZE, 0x4000)):
+            with self.subTest(size=size, shift=shift), self.assertRaises(rk.LayoutError):
+                rk.check_layout(size, 0, [], shift)
+
+    def test_high_memory_moves_every_physical_address(self):
+        low, high = (rk.build_boot_args(1000, rk.MEM_SIZE, RD_LEN, "", s) for s in (0, rk.HIGH_SHIFT))
+        diff = [i for i in range(0, 0x1000, 8) if low[i:i + 8] != high[i:i + 8]]
+        self.assertEqual(diff, [16, 32])  # physBase, topOfKernelData
+        for i in diff:
+            self.assertEqual(struct.unpack_from("<Q", high, i)[0] - struct.unpack_from("<Q", low, i)[0], rk.HIGH_SHIFT)
 
     def test_unaligned_or_empty_size_rejected(self):
         for size in (0, -0x4000, rk.MEM_SIZE + 0x1000):

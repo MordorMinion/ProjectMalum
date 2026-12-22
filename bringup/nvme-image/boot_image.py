@@ -38,6 +38,7 @@ def main() -> int:
     ap.add_argument("--timeout", type=int, default=600)
     ap.add_argument("--until", help="stop when this regular expression matches the console")
     ap.add_argument("--ssh-port", type=int, help="forward this port of 127.0.0.1 to the guest's port 22")
+    ap.add_argument("--rtc", help="start date of the machine's clock (QEMU's -rtc base=), e.g. 1970-01-01T00:01:00")
     ap.add_argument("--type", action="append", default=[], help="line to type at the shell prompt; repeatable")
     ap.add_argument("--log", type=Path, default=Path("build/work/malum-nvme-boot.log"))
     args = ap.parse_args()
@@ -47,6 +48,8 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as td:
         blobs = {harness.TC_PA: tc, harness.DT_PA: dt, harness.BA_PA: boot_args(len(dt), args.extra_args)}
         cmd = b.qemu_command(Path(td), blobs, {harness.KC_PA: harness.KC_IMG}, [args.image], args.keep)
+        if args.rtc:
+            cmd += ["-rtc", f"base={args.rtc}"]
         if args.ssh_port:
             cmd += ["-netdev", f"user,id=net0,hostfwd=tcp:127.0.0.1:{args.ssh_port}-:22",
                     "-device", "virtio-net-pci,netdev=net0,disable-legacy=on,disable-modern=off"]

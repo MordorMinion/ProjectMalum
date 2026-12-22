@@ -29,4 +29,7 @@ Needs QEMU, `sfdisk`, clang and lld, the aarch64 cross compiler, and the transla
 
 - The xART volume's role is set during the build, so the single-user first boot is not needed.
 - `cp -a` replaces `ditto`. The cryptexes take 7.2 GB in Preboot (their images are 2.9 GB).
+- `--serial-shell` adds a root shell without a password on the serial console, for boards without a network driver.
+  Like every item in `/Library/LaunchDaemons` (also the one that sets the hostname) it starts only after macOS has
+  built its application database: on the first boot in QEMU that takes more than 7 minutes.
 - There is no `--ip` test yet; the option is passed through unchanged.

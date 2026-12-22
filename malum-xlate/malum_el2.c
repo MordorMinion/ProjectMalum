@@ -25,10 +25,18 @@
 #define UART_BASE MALUM_UART_BASE
 #endif
 
-#define KERNEL_ENTRY_PA (0x43004000ULL + (0x09ed0480ULL - 0x07004000ULL))
-#define BOOT_ARGS_PA    0x48280000ULL
-#define RAMDISK_PA 0x48400000ULL       /* malum_pack.py RD_PA */
-#define RAMDISK_STAGE_PA 0x08000000ULL /* malum_pack.py INITRD_STAGE_PA */
+/* Distance by which the kernel's whole physical layout (malum_pack.py) is moved up; malum_el2.ld and the
+ * loader use the same value (boards/rk3588-common/pack_rk3588.py --high-memory). */
+#ifndef MALUM_PA_SHIFT
+#define MALUM_PA_SHIFT 0ULL
+#endif
+#ifndef MALUM_DRAM_END
+#define MALUM_DRAM_END 0x200000000ULL
+#endif
+#define KERNEL_ENTRY_PA (MALUM_PA_SHIFT + 0x43004000ULL + (0x09ed0480ULL - 0x07004000ULL))
+#define BOOT_ARGS_PA (MALUM_PA_SHIFT + 0x48280000ULL)
+#define RAMDISK_PA (MALUM_PA_SHIFT + 0x48400000ULL) /* malum_pack.py RD_PA */
+#define RAMDISK_STAGE_PA 0x08000000ULL              /* malum_pack.py INITRD_STAGE_PA */
 #ifdef MALUM_MAX_CPUS
 #define MAX_CPUS MALUM_MAX_CPUS /* RK3588 A76s run as CPUs 4..7 (boards/rk3588-common) */
 #else
@@ -704,10 +712,10 @@ static void el2_clean_poc_range(uint64_t pa, uint64_t len) {
 }
 
 static void el2_flush_xnu_smp_handoff(void) {
-    const uint64_t reset_data_pa = 0x43890000ULL;
-    const uint64_t boot_args_pa  = 0x438a4c40ULL;
-    const uint64_t boot_pt_pa    = 0x438a8000ULL;
-    const uint64_t cpu_ttep_pa   = 0x43930000ULL;
+    const uint64_t reset_data_pa = MALUM_PA_SHIFT + 0x43890000ULL;
+    const uint64_t boot_args_pa = MALUM_PA_SHIFT + 0x438a4c40ULL;
+    const uint64_t boot_pt_pa = MALUM_PA_SHIFT + 0x438a8000ULL;
+    const uint64_t cpu_ttep_pa = MALUM_PA_SHIFT + 0x43930000ULL;
 
     el2_clean_poc_range(reset_data_pa, 0x100ULL);
     el2_clean_poc_range(boot_args_pa,  0x1000ULL);
@@ -715,11 +723,11 @@ static void el2_flush_xnu_smp_handoff(void) {
     el2_clean_poc_range(cpu_ttep_pa,   0x100ULL);
 
     uint64_t entries_pa = *(volatile uint64_t *)(reset_data_pa + 8ULL);
-    if (entries_pa >= 0x40000000ULL && entries_pa < 0x200000000ULL) {
+    if (entries_pa >= 0x40000000ULL && entries_pa < MALUM_DRAM_END) {
         el2_clean_poc_range(entries_pa, 0x200ULL);
         for (uint32_t i = 0; i < 32u; ++i) {
             uint64_t cd_pa = *(volatile uint64_t *)(entries_pa + (uint64_t)i * 16ULL);
-            if (cd_pa >= 0x40000000ULL && cd_pa < 0x200000000ULL) {
+            if (cd_pa >= 0x40000000ULL && cd_pa < MALUM_DRAM_END) {
                 el2_clean_poc_range(cd_pa, 0x1000ULL);
             }
         }
@@ -787,7 +795,7 @@ static void el2_hex32(uint32_t v) {
 
 static void el2_kernel_words(uint64_t va) {
     /* Kernel VA to PA: VA - VIRT_BASE + PHYS_BASE (malum_pack); only inside the kernel image. */
-    const uint64_t pa = va - 0xfffffe0006f04000ULL + 0x42f04000ULL;
+    const uint64_t pa = va - 0xfffffe0006f04000ULL + 0x42f04000ULL + MALUM_PA_SHIFT;
     if (va < 0xfffffe0007004000ULL || va >= 0xfffffe000c000000ULL || (va & 3u)) return;
     uart_puts(" insn:");
     for (uint64_t a = pa - 8u; a <= pa + 8u; a += 4u) {
