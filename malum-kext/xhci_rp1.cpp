@@ -208,8 +208,10 @@ struct UsbDriverState {
 
 UsbDriverState *g_usb = nullptr;
 
+uint64_t g_dma_offset = kRp1DmaHiMask; /* 0 for controllers that are not behind the RP1 */
+
 inline uint64_t to_rp1_dma(uint64_t host_pa) noexcept {
-    return host_pa | kRp1DmaHiMask;
+    return host_pa | g_dma_offset;
 }
 
 /* Pages handed back by free_dma_page. They stay allocated and mapped: the uncached alias comes from ml_io_map,
@@ -1621,22 +1623,33 @@ bool init_controller(XhciController &hc, uint8_t idx, uint64_t phys) noexcept {
 
 } // namespace
 
-bool register_usb() noexcept {
+static bool start_usb(uint64_t bar0, uint64_t bar1) noexcept {
     if (g_usb) return true;
     g_usb = static_cast<UsbDriverState *>(kpi_IOMallocData(sizeof(UsbDriverState)));
     if (!g_usb) return false;
     mem_zero(g_usb, sizeof(UsbDriverState));
 
-    const uint64_t rp1_bar1 = ravyn::eth::rp1_bar1_phys();
-    const bool ok0 = init_controller(g_usb->hc[0], 0u, rp1_bar1 + 0x200000ULL);
-    const bool ok1 = init_controller(g_usb->hc[1], 1u, rp1_bar1 + 0x300000ULL);
+    const bool ok0 = bar0 != 0u && init_controller(g_usb->hc[0], 0u, bar0);
+    const bool ok1 = bar1 != 0u && init_controller(g_usb->hc[1], 1u, bar1);
     if (!ok0 && !ok1) {
-        klog("[RAVYN-USB] No RP1 xHCI controllers active -> skipping\n");
+        klog("[RAVYN-USB] No xHCI controllers active -> skipping\n");
         return false;
     }
 
     kpi_IOCreateThread(xhci_worker_thread, nullptr);
     return true;
 }
+
+bool register_usb_at(uint64_t bar0, uint64_t bar1) noexcept {
+    g_dma_offset = 0u;
+    return start_usb(bar0, bar1);
+}
+
+#ifndef MALUM_NVME_ONLY
+bool register_usb() noexcept {
+    const uint64_t rp1_bar1 = ravyn::eth::rp1_bar1_phys();
+    return start_usb(rp1_bar1 + 0x200000ULL, rp1_bar1 + 0x300000ULL);
+}
+#endif
 
 } // namespace ravyn::xhci

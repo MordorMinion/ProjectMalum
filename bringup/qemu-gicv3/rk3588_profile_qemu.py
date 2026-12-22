@@ -39,6 +39,7 @@ from appledt import DeviceTree  # noqa: E402
 SMP = 113  # vCPU 112 is the first with MPIDR 0x700
 UBOOT = Path("/usr/lib/u-boot/qemu_arm64/u-boot.bin")
 QEMU_NVME_BAR = 0x1008_0000  # where that U-Boot puts the first -device nvme
+QEMU_XHCI_BAR = 0x1008_4000  # and the qemu-xhci after it
 GICR_FRAME_BYTES = 0x20000
 SHELL_PROMPT = b"localhost:/ root#"
 LOAD_PA = 0x1_0000_0000  # QEMU RAM is 0x40000000 + 8 GiB
@@ -160,11 +161,14 @@ def main() -> int:
                     help="as pack_rk3588.py --high-memory, with 4 GiB (QEMU has 8 GiB of RAM here)")
     ap.add_argument("--type", action="append", default=[], metavar="LINE",
                     help="with --nvme: type LINE at the first root prompt; repeatable")
+    ap.add_argument("--usb", type=Path, metavar="IMAGE",
+                    help="with --nvme: a USB 3 controller with a keyboard and IMAGE as a USB disk (writes are "
+                         "discarded), left running by U-Boot, which starts the kernel with go instead of booti")
     ap.add_argument("--gdb", action="store_true", help="QEMU's gdb server on localhost:1234")
     args = ap.parse_args()
 
-    if args.system_root and not args.nvme:
-        ap.error("--system-root needs --nvme")
+    if (args.system_root or args.usb) and not args.nvme:
+        ap.error("--system-root and --usb need --nvme")
     success = args.until.encode()
     shift, mem_size, load_pa = ((rk.HIGH_SHIFT, 0x1_0000_0000, 0x6000_0000) if args.high_memory
                                 else (0, rk.MEM_SIZE, LOAD_PA))
@@ -179,7 +183,11 @@ def main() -> int:
                                 pack.system_root.ROOT_MATCH_SYSTEM if args.system_root else None, mem_size, shift)
     boot_args = rk.build_boot_args(len(dt_blob), mem_size, rd_len,
                                    f"malum_nvme_bar={QEMU_NVME_BAR:#x} malum_epoch={int(time.time()):#x}"
+                                   + (f" malum_xhci_bar={QEMU_XHCI_BAR:#x}" if args.usb else "")
                                    if args.nvme else "", shift)
+    if args.usb and ramdisk is not None:  # the USB disk comes before the ramdisk
+        assert boot_args.count(b"rd=disk1s1") == 1
+        boot_args = boot_args.replace(b"rd=disk1s1", b"rd=disk2s1")
     harness.WORK.mkdir(parents=True, exist_ok=True)
     # One directory per run, so that several can run at the same time; removed when `work_dir` goes away.
     work_dir = tempfile.TemporaryDirectory(prefix="rk3588-qemu-", dir=harness.WORK)
@@ -222,6 +230,10 @@ def main() -> int:
         cmd[-1] = f"loader,file={image_path},addr={load_pa:#x},force-raw=on"
         cmd += ["-bios", str(UBOOT), "-drive", f"if=none,id=nvm,file={args.nvme},format=raw,snapshot=on",
                 "-device", "nvme,drive=nvm,serial=malum-test"]
+    if args.usb:
+        cmd += ["-device", "qemu-xhci,id=xhci", "-device", "usb-kbd,bus=xhci.0",
+                "-drive", f"if=none,id=stick,file={args.usb},format=raw,snapshot=on",
+                "-device", "usb-storage,bus=xhci.0,drive=stick"]
     if args.gdb:
         cmd.append("-s")
     monitor = work / "monitor.sock"
@@ -229,8 +241,11 @@ def main() -> int:
         monitor.unlink(missing_ok=True)
         cmd += ["-monitor", f"unix:{monitor},server,nowait"]
 
-    uboot = [(b"autoboot", b"\r"), (b"=> ", b"pci enum; nvme scan; nvme info; pci bar 0.2.0\r"),
-             (b"MEM", f"booti {load_pa:#x} - ${{fdtcontroladdr}}\r".encode()),
+    start_line = f"go {load_pa:#x}\r" if args.usb else f"booti {load_pa:#x} - ${{fdtcontroladdr}}\r"
+    uboot = [(b"autoboot", b"\r"),
+             (b"=> ", (b"usb start; pci bar 0.3.0; " if args.usb else b"") +
+              b"pci enum; nvme scan; nvme info; pci bar 0.2.0; echo READY-$?\r"),
+             (b"READY-0", start_line.encode()),
              (b" root#", "".join(line + "\r" for line in args.type).encode())] if args.nvme else []
     ring_ok = False
     args.log.parent.mkdir(parents=True, exist_ok=True)

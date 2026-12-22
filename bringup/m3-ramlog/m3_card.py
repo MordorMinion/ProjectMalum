@@ -17,6 +17,8 @@ says whether the canary pattern survived. decode_ramlog() turns m3-ramlog.bin ba
 
 With --serial the card is for a board with a serial console: boot.scr loads the image and boots it every
 time, arms no watchdog and writes nothing to the card. Pack that image with --wdt-deadline 0 --heartbeat 0.
+With --nvme it also sets up PCIe, Ethernet and NVMe first, for an image packed with --system-root that starts
+macOS from the NVMe drive.
 """
 from __future__ import annotations
 
@@ -109,12 +111,16 @@ echo "M3: booti returned"
 """
 
 
-def serial_boot_script(p: Profile) -> str:
+# Left configured for the kernel's drivers: PCIe links and BARs, the Ethernet controllers' MAC addresses, NVMe.
+NVME_SETUP = "pci enum\nnet list\nnvme scan\n"
+
+
+def serial_boot_script(p: Profile, nvme: bool = False) -> str:
     part = "${devtype} ${devnum}:${distro_bootpart}"
     return f"""\
 # Malum with a serial console, board profile {p.board}. Built by bringup/m3-ramlog/m3_card.py --serial.
 echo "Malum: loading {IMAGE_NAME}"
-if load {part} {p.image_at:#x} {IMAGE_NAME}; then
+{NVME_SETUP if nvme else ""}if load {part} {p.image_at:#x} {IMAGE_NAME}; then
     booti {p.image_at:#x} - ${{fdtcontroladdr}}
     echo "Malum: booti returned"
 else
@@ -126,7 +132,7 @@ fi
 SERIAL_README = """\
 Malum (RK3588) for a board with a serial console: UART2, 1500000 baud, 8N1, no flow control.
 
-Every boot runs boot.scr, which loads malum-rk3588.img (about 40 s) and boots it to a shell.
+Every boot runs boot.scr, which loads malum-rk3588.img and boots it.
 There is no watchdog reset and nothing is written to the card. To get U-Boot's prompt instead, press a
 key during its countdown.
 """
@@ -183,9 +189,10 @@ def partition_size(image_len: int) -> int:
     return max(PART_SIZE, (image_len + 2 * step - 1) // step * step)
 
 
-def build_card(p: Profile, image: bytes, uboot: bytes | None, work: Path, serial: bool = False) -> bytes:
+def build_card(p: Profile, image: bytes, uboot: bytes | None, work: Path, serial: bool = False,
+               nvme: bool = False) -> bytes:
     check_placement(p, len(image))
-    script, readme = (serial_boot_script(p), SERIAL_README) if serial else (boot_script(p), CARD_README)
+    script, readme = (serial_boot_script(p, nvme), SERIAL_README) if serial or nvme else (boot_script(p), CARD_README)
     files = {"boot.scr": sdcard.script_image(script), IMAGE_NAME: image, "README.txt": readme.encode()}
     return sdcard.assemble_card(sdcard.build_partition(files, work, partition_size(len(image))), uboot)
 
@@ -198,17 +205,19 @@ def main() -> int:
     ap.add_argument("--out", type=Path, help="default build/rk3588/m3-sdcard-<board>.img")
     ap.add_argument("--serial", action="store_true",
                     help="boot every time, without the watchdog and the passes that save the RAM log")
+    ap.add_argument("--nvme", action="store_true",
+                    help="as --serial, for macOS on an NVMe drive (an image packed with --system-root)")
     args = ap.parse_args()
     for tool in ("mkfs.vfat", "mcopy"):
         if not shutil.which(tool):
             raise SystemExit(f"{tool} not found (packages: dosfstools, mtools)")
     image = args.image.read_bytes()
-    if not args.serial and pack.RAMLOG_MAGIC not in image:
+    if not (args.serial or args.nvme) and pack.RAMLOG_MAGIC not in image:
         raise SystemExit(f"{args.image} has no RAM log payload: pack it with --ramlog")
     out = args.out or Path(f"build/rk3588/m3-sdcard-{args.board}.img")
     with tempfile.TemporaryDirectory() as tmp:
         card = build_card(PROFILES[args.board], image, args.u_boot.read_bytes() if args.u_boot else None, Path(tmp),
-                          args.serial)
+                          args.serial, args.nvme)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(card)
     print(f"[m3-card] {out}: {len(card) // 2**20} MiB, sha256 {hashlib.sha256(card).hexdigest()}")

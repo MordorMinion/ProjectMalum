@@ -118,6 +118,13 @@ class Script(unittest.TestCase):
             for word in ("mw", "save", "m3-started", "0xfeaf"):  # no watchdog, nothing written to the card
                 self.assertNotIn(word, s)
 
+    def test_nvme_card_sets_up_the_devices_first(self):
+        profile = m3_card.PROFILES["rk3588"]
+        s = m3_card.serial_boot_script(profile, nvme=True)
+        order = [s.index(w) for w in ("pci enum\n", "net list\n", "nvme scan\n", "load $", "booti ")]
+        self.assertEqual(order, sorted(order))
+        self.assertNotIn("pci enum", m3_card.serial_boot_script(profile))
+
     @unittest.skipUnless(shutil.which("aarch64-linux-gnu-gcc"), "needs aarch64-linux-gnu-gcc")
     def test_serial_card_stub_leaves_the_watchdog_alone(self):
         with tempfile.TemporaryDirectory() as td:

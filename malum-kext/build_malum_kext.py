@@ -114,7 +114,7 @@ def main() -> None:
                     help="Hand the RP1 xHCI controllers to Apple's USB stack (docs/APPLE-USB-STACK.md); "
                          "the boot image also needs apple_usb_dt.py")
     ap.add_argument("--nvme-only", action="store_true",
-                    help="Leave out the Raspberry Pi 5 drivers: only NVMe and RTL8125, for boards whose bootloader configures "
+                    help="Leave out the Raspberry Pi 5 drivers: only NVMe, RTL8125 and USB, for boards whose bootloader configures "
                          "the controller (boot-arg malum_nvme_bar=ADDRESS)")
     args = ap.parse_args()
 

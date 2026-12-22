@@ -58,8 +58,11 @@ These are kext defaults. A packed image can already supply arguments such as `ra
 | `ravyn_gpt_repair` | `0` | **Writes SD sectors 0 and 1** independently of `ravyn_sdhci_rw`. Set to `1` only for recovery of missing protective MBR and primary GPT signatures using a valid backup header. |
 | `pi5_pcie_gen` | `2` | PCIe generation 1–3 for NVMe link training when PCIe1 is down. |
 | `malum_epoch` | none | Only in a `--nvme-only` kernel: seconds since 1970 at boot, for boards without an RTC driver. Without it macOS starts in 1970, before every certificate is valid. |
-| `malum_eth_bar`, `malum_eth_bar2` | none | Only in a `--nvme-only` kernel: address of the registers (BAR2) of an RTL8125B Ethernet controller that the bootloader left configured, for `en0` and `en1`. On the Orange Pi 5 Plus U-Boot's `pci enum` puts them at `0xf4300000` and `0xf3300000`. |
+| `malum_eth_bar` | none | Only in a `--nvme-only` kernel: address of the registers (BAR2) of an RTL8125B Ethernet controller that the bootloader left configured, for `en0`. On the Orange Pi 5 Plus U-Boot's `pci enum` puts the two at `0xf4300000` and `0xf3300000`. |
+| `malum_eth_bar2` | none | The same for a second controller (`en1`). |
 | `malum_nvme_bar` | none | Only in a `build_malum_kext.py --nvme-only` kernel (boards other than the Pi 5): address of the registers (BAR0) of an NVMe controller that the bootloader left configured, e.g. by U-Boot's `pci enum; nvme scan`. |
+| `malum_xhci_bar` | none | Only in a `--nvme-only` kernel: addresses of DWC3 (or other xHCI) USB controllers that the bootloader left running, for `xhci_rp1.cpp`. U-Boot's `booti` turns them off; start the kernel with `go` and pack it with `--high-memory`, because U-Boot's controllers may still write to U-Boot's memory. |
+| `malum_xhci_bar2` | none | The same for a second controller. |
 | `malum_bt` | `0` | Set to `1` to bring up onboard CYW43455 Bluetooth H4 UART (`/dev/cu.BLTH`) and hide `kern.hv_vmm_present` from `bluetoothd`. Requires external `BCM4345C0.hcd` staged via `malum_pack.py --bt-hcd`. |
 | `malum_wifi` | Legacy (`malum-wifi`) | Set to `native` to use native macOS Wi-Fi menu (`IO80211`/Skywalk/WCL) instead of the default `wifi_bcm43455.cpp` + `malum-wifi` CLI path. Requires external CYW43455 firmware staged via `malum_pack.py --wifi-firmware-dir`. |
 | `malum_usb` | Malum xHCI | `apple` leaves the controllers to AppleUSBXHCIPCI. Requires the [Apple USB build and device tree](../docs/APPLE-USB-STACK.md). |
