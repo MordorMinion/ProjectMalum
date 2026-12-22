@@ -1,0 +1,260 @@
+# Orange Pi 5 Plus, 2026-12-22: full macOS 27.2.1 from the NVMe drive, four boots over TFTP + booti.
+# Selected console lines; U-Boot's and the drive's identification lines (serial number) are left out.
+
+## Boot 1: 2.7 GiB layout, driver of commit 335ec57
+[RK3588-S1] Malum stage 1 at 0x0000000002000000
+[RK3588-S1] copy 0x0000000000004140 bytes -> 0x0000000040080000
+[RK3588-S1] copy 0x0000000000072d00 bytes -> 0x0000000042f04000
+[RK3588-S1] copy 0x0000000004de4000 bytes -> 0x0000000043004000
+[RK3588-S1] copy 0x000000000000d3c0 bytes -> 0x0000000048200000
+[RK3588-S1] copy 0x0000000000001000 bytes -> 0x0000000048280000
+[RK3588-S1] copy 0x0000000000101000 bytes -> 0x00000000482ff000
+[RK3588-S1] copy 0x000000000001f000 bytes -> 0x00000000482e0000
+[RK3588-S1] entering the EL2 stub at 0x0000000040080000
+[EL2 SMP] Secondary CPU online -> EL1 cpu=0x0000000000000004
+Darwin Kernel Version 27.2.0: Wed Oct 14 23:44:09 PDT 2026; root:xnu-13432.41.4~25/RELEASE_ARM64_VMAPPLE
+[EL2 SMP] Secondary CPU online -> EL1 cpu=0x0000000000000005
+[EL2 SMP] Secondary CPU online -> EL1 cpu=0x0000000000000006
+] Secondary CPU online -> EL1 cpu=0x0000000000000007
+[MALUM-RTC] clock starts at 1797931290, from the boot-arg malum_epoch
+[MALUM-NVME] controller at 0xf0300000 left configured by the bootloader: CAP=0x780100ff VS=0x00010200 CSTS=0x00000001
+[PI5-NVME] Online! PCIe1 Gen0 x0 0000:0000 'INTEL SSDPEKKF256G7L' fw=121P 500118192 blks x 512B (244198 MiB) TRIM=1 HMB=0 SMART=1 temp=52C
+[PI5-NVME] Published NVMeSMARTLib IOUserClient (client_type=12)
+BSD root: disk2s1, major 1, minor 9
+Darwin Ignition Sequence Version 1.0.0: Sat Oct 10 00:30:20 PDT 2026; root:libignition-64~29901/libignition_core/RELEASE_ARM64E
+ersion 7.0.0: Sat Oct  3 17:00:42 PDT 2026; root:libxpc_executables-3298.40.28~144/launchd/RELEASE_ARM64E
+com.apple.xpc.launchd|2026-12-22 01:22:06.639574 (boot) <Notice>: Early boot complete. Continuing system boot.
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+Tue Dec 22 01:23:34 PST 2026
+ 1:23  up 2 mins, 0 users, load averages: 18.34 8.73 3.59
+Orange-Pi-5-Plus:/ root# sysctl hw.ncpu hw.activecpu hw.memsize hw.model
+hw.ncpu: 4
+hw.activecpu: 4
+hw.memsize: 2885681152
+hw.model: VirtualMac2,1
+Orange-Pi-5-Plus:/ root# mount | cut -c1-70
+/dev/disk2s1 on / (apfs, local, read-only, journaled)
+/dev/disk2s3 on /System/Volumes/Preboot (apfs, local, journaled, nobro
+/dev/disk2s4 on /System/Volumes/VM (apfs, local, noexec, journaled, no
+/dev/disk1s2 on /System/Volumes/xarts (apfs, local, noexec, journaled,
+/dev/disk1s1 on /System/Volumes/iSCPreboot (apfs, local, journaled, no
+/dev/disk1s3 on /System/Volumes/Hardware (apfs, local, journaled, nobr
+/dev/disk2s2 on /System/Volumes/Data (apfs, local, journaled, nobrowse
+/dev/disk2s5 on /Volumes/tmp-mount-4KpTpd (apfs, local, journaled, nob
+Pages free:                                     3041.
+Pages active:                                  74713.
+Pages inactive:                                72986.
+Pages speculative:                              1281.
+Orange-Pi-5-Plus:/ root# diskutil list internal | cut -c1-76
+/dev/disk0 (internal, physical):
+   0:      GUID_partition_scheme                        *256.1 GB   disk0
+Orange-Pi-5-Plus:t root# time dd if=/dev/urandom of=r bs=1m count=1024
+1073741824 bytes transferred in 58.875619 secs (18237461 bytes/sec)
+real	0m58.925s
+sys	0m43.283s
+Orange-Pi-5-Plus:t root# shasum -a 256 r > r.sum; sync; cat r.sum
+f53cfbe43cb7d0facd18465cbfc4e0bab084ce7c63cc93cba90b5a5583aa983f  r
+Orange-Pi-5-Plus:t root# time dd if=/dev/zero of=z bs=1m count=2048;rm z
+2147483648 bytes transferred in 77.173631 secs (27826650 bytes/sec)
+real	1m17.231s
+sys	0m35.442s
+Orange-Pi-5-Plus:t root# ls /Library/Logs/DiagnosticReports | cut -c1-60
+Orange-Pi-5-Plus:t root# cd /var/root/t; ls -la; cat r.sum
+f53cfbe43cb7d0facd18465cbfc4e0bab084ce7c63cc93cba90b5a5583aa983f  r
+Orange-Pi-5-Plus:t root# ls -la /var/root/t
+age; uptimeOrange-Pi-5-Plus:t root# sysctl vm.swapusage; uptime
+vm.swapusage: total = 1024.00M  used = 10.81M  free = 1013.19M  (encrypted)
+ 1:26  up 5 mins, 0 users, load averages: 6.39 8.10 4.46
+Orange-Pi-5-Plus:t root# ls /Library/Logs/DiagnosticReports | tail -12
+vfs_unmountall(nonsystem) start
+vfs_unmountall(nonsystem) end
+vfs_unmountall(system) start
+apfs_log_op_with_proc:3290: disk2s1 unmounting volume Macintosh HD, requested by: launchd (pid 1); parent: kernel_task (pid 0)
+vfs_unmountall(system) end
+[EL2] PSCI SYSTEM_RESET
+
+## Boot 2: --high-memory, same driver
+[RK3588-S1] Malum stage 1 at 0x0000000002000000
+[RK3588-S1] copy 0x0000000000004140 bytes -> 0x0000000100080000
+[RK3588-S1] copy 0x0000000000072d00 bytes -> 0x0000000102f04000
+[RK3588-S1] copy 0x0000000004de4000 bytes -> 0x0000000103004000
+[RK3588-S1] copy 0x000000000000d3c0 bytes -> 0x0000000108200000
+[RK3588-S1] copy 0x0000000000001000 bytes -> 0x0000000108280000
+[RK3588-S1] copy 0x0000000000101000 bytes -> 0x00000001082ff000
+[RK3588-S1] copy 0x000000000001f000 bytes -> 0x00000001082e0000
+[RK3588-S1] entering the EL2 stub at 0x0000000100080000
+[EL2 SMP] Secondary CPU online -> EL1 cpu=0x0000000000000004
+Darwin Kernel Version 27.2.0: Wed Oct 14 23:44:09 PDT 2026; root:xnu-13432.41.4~25/RELEASE_ARM64_VMAPPLE
+[EL2 SMP] Secondary CPU online -> EL1 cpu=0x0000000000000005
+[EL2 SMP] Secondary CPU online -> EL1 cpu=0x0000000000000006
+[EL2 SMP] Secondary CPU online -> EL1 cpu=0x0000000000000007
+[MALUM-RTC] clock starts at 1797931742, from the boot-arg malum_epoch
+[MALUM-NVME] controller at 0xf0300000 left configured by the bootloader: CAP=0x780100ff VS=0x00010200 CSTS=0x00000001
+[PI5-NVME] Online! PCIe1 Gen0 x0 0000:0000 'INTEL SSDPEKKF256G7L' fw=121P 500118192 blks x 512B (244198 MiB) TRIM=1 HMB=0 SMART=1 temp=56C
+[PI5-NVME] Published NVMeSMARTLib IOUserClient (client_type=12)
+BSD root: disk2s1, major 1, minor 9
+Darwin Ignition Sequence Version 1.0.0: Sat Oct 10 00:30:20 PDT 2026; root:libignition-64~29901/libignition_core/RELEASE_ARM64E
+ersion 7.0.0: Sat Oct  3 17:00:42 PDT 2026; root:libxpc_executables-3298.40.28~144/launchd/RELEASE_ARM64E
+com.apple.xpc.launchd|2026-12-22 01:29:38.831197 (boot) <Notice>: Early boot complete. Continuing system boot.
+hw.memsize: 12750684160
+hw.activecpu: 4
+Tue Dec 22 01:30:05 PST 2026
+ 1:30  up 1 min, 0 users, load averages: 37.48 9.34 3.45
+r: OK
+real	0m25.690s
+sys	0m6.472s
+malum:t root# vm_stat | head -4; sysctl vm.swapusage
+Pages free:                                   553417.
+Pages active:                                  71305.
+Pages inactive:                               105393.
+vm.swapusage: total = 0.00M  used = 0.00M  free = 0.00M  (encrypted)
+536870912 bytes transferred in 40.595583 secs (13224860 bytes/sec)
+real	0m40.617s
+sys	0m40.260s
+ 1:31  up 2 mins, 0 users, load averages: 15.94 9.58 4.13
+malum:t root# df -h / /System/Volumes/Data | cut -c1-80
+/dev/disk2s1    45Gi    13Gi    23Gi    37%    487k  238M    0%   /
+/dev/disk2s2    45Gi   2.7Gi    23Gi    11%     22k  238M    0%   /System/Volume
+536870912 bytes transferred in 0.064701 secs (8297722014 bytes/sec)
+real	0m0.079s
+sys	0m0.072s
+536870912 bytes transferred in 0.159315 secs (3369870458 bytes/sec)
+real	0m0.174s
+sys	0m0.164s
+malum:t root# time dd if=r of=/dev/null bs=1m count=512
+536870912 bytes transferred in 0.171973 secs (3121832567 bytes/sec)
+real	0m0.185s
+sys	0m0.173s
+malum:t root# time dd if=r of=z bs=1m count=128
+134217728 bytes transferred in 10.305523 secs (13023864 bytes/sec)
+real	0m10.322s
+sys	0m10.194s
+134217728 bytes transferred in 20.432933 secs (6568696 bytes/sec)
+real	0m20.449s
+sys	0m20.376s
+malum:t root# time dd if=/dev/rdisk0 of=/dev/null bs=1m count=512
+536870912 bytes transferred in 1.826427 secs (293946001 bytes/sec)
+real	0m1.841s
+sys	0m1.117s
+iostat -Id disk0
+              disk0
+    KB/t xfrs   MB
+   63.03 57773 3555.94
+malum:t root# time dd if=r of=z bs=1m count=128
+134217728 bytes transferred in 20.389886 secs (6582564 bytes/sec)
+real	0m20.407s
+sys	0m20.338s
+iostat -Id disk0
+              disk0
+    KB/t xfrs   MB
+   65.14 57981 3688.37
+malum:t root# which spindump fs_usage lockstat dtrace sample
+malum:t root# uptime
+ 1:33  up 4 mins, 0 users, load averages: 5.64 8.17 4.26
+malum:t root# (dd if=r of=z bs=1m count=128 conv=notrunc 2>&1 &)
+malum:t root# spindump -notarget 4 10 -o /tmp/s.txt >/dev/null 2>&1
+134217728 bytes transferred in 20.587156 secs (6519489 bytes/sec)
+malum:t root# ls -la /tmp/s.txt; grep -n "^Process: *dd" /tmp/s.txt
+malum:t root# grep -A45 "^Process: *dd" /tmp/s.txt|cut -c1-110
+                                                   *391  IOMemoryDescriptor::createMappingInTask(task*, unsign
+malum:t root# sed 's/^ *//' /tmp/u | cut -c1-120
+malum:t root# uptime
+ 1:34  up 6 mins, 0 users, load averages: 3.00 6.65 4.07
+malum:t root# uptime
+ 1:35  up 7 mins, 0 users, load averages: 2.45 5.82 3.93
+malum:t root# sync; reboot
+vfs_unmountall(nonsystem) start
+vfs_unmountall(nonsystem) end
+vfs_unmountall(system) start
+apfs_log_op_with_proc:3290: disk2s1 unmounting volume Macintosh HD, requested by: launchd (pid 1); parent: kernel_task (pid 0)
+vfs_unmountall(system) end
+[EL2] PSCI SYSTEM_RESET
+
+## Boot 3: --high-memory, cache_sync_md_slice without mappings
+[RK3588-S1] Malum stage 1 at 0x0000000002000000
+[RK3588-S1] copy 0x0000000000004140 bytes -> 0x0000000100080000
+[RK3588-S1] copy 0x0000000000072d00 bytes -> 0x0000000102f04000
+[RK3588-S1] copy 0x0000000004de4000 bytes -> 0x0000000103004000
+[RK3588-S1] copy 0x000000000000d3c0 bytes -> 0x0000000108200000
+[RK3588-S1] copy 0x0000000000001000 bytes -> 0x0000000108280000
+[RK3588-S1] copy 0x0000000000101000 bytes -> 0x00000001082ff000
+[RK3588-S1] copy 0x000000000001f000 bytes -> 0x00000001082e0000
+[RK3588-S1] entering the EL2 stub at 0x0000000100080000
+[EL2 SMP] Secondary CPU online -> EL1 cpu=0x0000000000000004
+Darwin Kernel Version 27.2.0: Wed Oct 14 23:44:09 PDT 2026; root:xnu-13432.41.4~25/RELEASE_ARM64_VMAPPLE
+[EL2 SMP] Secondary CPU online -> EL1 cpu=0x0000000000000005
+[EL2 SMP] Secondary CPU online -> EL1 cpu=0x0000000000000006
+[EL2 SMP] Secondary CPU online -> EL1 cpu=0x0000000000000007
+[MALUM-RTC] clock starts at 1797933168, from the boot-arg malum_epoch
+[MALUM-NVME] controller at 0xf0300000 left configured by the bootloader: CAP=0x780100ff VS=0x00010200 CSTS=0x00000001
+[PI5-NVME] Online! PCIe1 Gen0 x0 0000:0000 'INTEL SSDPEKKF256G7L' fw=121P 500118192 blks x 512B (244198 MiB) TRIM=1 HMB=0 SMART=1 temp=35C
+[PI5-NVME] Published NVMeSMARTLib IOUserClient (client_type=12)
+BSD root: disk2s1, major 1, minor 9
+Darwin Ignition Sequence Version 1.0.0: Sat Oct 10 00:30:20 PDT 2026; root:libignition-64~29901/libignition_core/RELEASE_ARM64E
+ersion 7.0.0: Sat Oct  3 17:00:42 PDT 2026; root:libxpc_executables-3298.40.28~144/launchd/RELEASE_ARM64E
+com.apple.xpc.launchd|2026-12-22 01:53:24.296539 (boot) <Notice>: Early boot complete. Continuing system boot.
+malum:/ root# cd /var/root/t; uptime; sysctl hw.memsize
+ 1:53  up 1 min, 0 users, load averages: 31.13 8.55 3.21
+hw.memsize: 12750684160
+malum:t root# time dd if=r of=z bs=1m count=512
+536870912 bytes transferred in 3.176053 secs (169037139 bytes/sec)
+real	0m3.194s
+sys	0m1.776s
+malum:t root# time dd if=r of=z bs=1m count=512 conv=notrunc
+536870912 bytes transferred in 1.209667 secs (443817110 bytes/sec)
+real	0m1.223s
+sys	0m0.742s
+1073741824 bytes transferred in 3.829845 secs (280361692 bytes/sec)
+real	0m3.844s
+sys	0m2.223s
+malum:t root# sed 's/ r$/ z/' r.sum > z.sum; cat z.sum; sync
+f53cfbe43cb7d0facd18465cbfc4e0bab084ce7c63cc93cba90b5a5583aa983f  z
+vfs_unmountall(nonsystem) start
+vfs_unmountall(nonsystem) end
+vfs_unmountall(system) start
+apfs_log_op_with_proc:3290: disk2s1 unmounting volume Macintosh HD, requested by: launchd (pid 1); parent: kernel_task (pid 0)
+vfs_unmountall(system) end
+[EL2] PSCI SYSTEM_RESET
+
+## Boot 4: the same, after a clean reboot
+[RK3588-S1] Malum stage 1 at 0x0000000002000000
+[RK3588-S1] copy 0x0000000000004140 bytes -> 0x0000000100080000
+[RK3588-S1] copy 0x0000000000072d00 bytes -> 0x0000000102f04000
+[RK3588-S1] copy 0x0000000004de4000 bytes -> 0x0000000103004000
+[RK3588-S1] copy 0x000000000000d3c0 bytes -> 0x0000000108200000
+[RK3588-S1] copy 0x0000000000001000 bytes -> 0x0000000108280000
+[RK3588-S1] copy 0x0000000000101000 bytes -> 0x00000001082ff000
+[RK3588-S1] copy 0x000000000001f000 bytes -> 0x00000001082e0000
+[RK3588-S1] entering the EL2 stub at 0x0000000100080000
+[EL2 SMP] Secondary CPU online -> EL1 cpu=0x0000000000000004
+Darwin Kernel Version 27.2.0: Wed Oct 14 23:44:09 PDT 2026; root:xnu-13432.41.4~25/RELEASE_ARM64_VMAPPLE
+[EL2 SMP] Secondary CPU online -> EL1 cpu=0x0000000000000005
+[EL2 SMP] Secondary CPU online -> EL1 cpu=0x0000000000000006
+[EL2 SMP] Secondary CPU online -> EL1 cpu=0x0000000000000007
+[MALUM-RTC] clock starts at 1797933384, from the boot-arg malum_epoch
+[MALUM-NVME] controller at 0xf0300000 left configured by the bootloader: CAP=0x780100ff VS=0x00010200 CSTS=0x00000001
+[PI5-NVME] Online! PCIe1 Gen0 x0 0000:0000 'INTEL SSDPEKKF256G7L' fw=121P 500118192 blks x 512B (244198 MiB) TRIM=1 HMB=0 SMART=1 temp=43C
+[PI5-NVME] Published NVMeSMARTLib IOUserClient (client_type=12)
+BSD root: disk2s1, major 1, minor 9
+Darwin Ignition Sequence Version 1.0.0: Sat Oct 10 00:30:20 PDT 2026; root:libignition-64~29901/libignition_core/RELEASE_ARM64E
+ersion 7.0.0: Sat Oct  3 17:00:42 PDT 2026; root:libxpc_executables-3298.40.28~144/launchd/RELEASE_ARM64E
+com.apple.xpc.launchd|2026-12-22 01:57:00.328433 (boot) <Notice>: Early boot complete. Continuing system boot.
+ 1:57  up 1 min, 0 users, load averages: 38.44 9.60 3.54
+malum:t root# time shasum -a 256 -c r.sum z.sum
+r: OK
+z: OK
+real	0m40.114s
+sys	0m5.365s
+malum:t root# D=/Library/Logs/DiagnosticReports; ls -t $D | head -4
+rm z z.sum; sw_vers; sysctl hw.memsize hw.activecpu
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+hw.memsize: 12750684160
+hw.activecpu: 4
+malum:t root# mount | grep -c apfs; ps ax | wc -l
+malum:DiagnosticReports root# ls | grep -c mobileact; ls | wc -l
+malum:DiagnosticReports root# grep -m12 . shutdown_stall_2026-12-22-015439*
+malum:DiagnosticReports root# grep -o '"asi":.*' $(ls mobileact*|tail -1)|head - c 400:DiagnosticReports root#

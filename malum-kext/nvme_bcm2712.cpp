@@ -458,19 +458,23 @@ void publish_smart_props(IOService *prov, const SmartHealth &s) noexcept {
     kpi_IORegistryEntry_setPropU64(prov, "SMARTMediaErrors", s.media_errors, 64u);
 }
 
-/* Explicit ARM64 cache maintenance on host block buffer before WRITE and after READ. */
+/* Explicit ARM64 cache maintenance on host block buffer before WRITE and after READ. It goes through the
+ * kernel's permanent mapping of RAM: mapping the descriptor for every command costs up to 20 ms for
+ * file-backed pages. The caches are physically tagged, so any mapping of the page reaches its lines. */
 void cache_sync_md_slice(IOMemoryDescriptor *md, uint64_t offset, uint64_t bytes) noexcept {
-    if (!md || bytes == 0ULL) return;
-    IOMemoryMap *mp = kpi_IOMemoryDescriptor_map(md, 0u);
-    if (!mp) return;
-    const uintptr_t va = kpi_IOMemoryMap_getVirtualAddress(mp);
-    const uint64_t md_len = kpi_IOMemoryDescriptor_getLength(md);
-    if (va != 0u && offset < md_len) {
-        const uint64_t avail = md_len - offset;
-        const size_t sync_len = static_cast<size_t>(bytes < avail ? bytes : avail);
-        cpu_cache_clean_inv(reinterpret_cast<void *>(va + static_cast<uintptr_t>(offset)), sync_len);
+    if (!md) return;
+    while (bytes > 0ULL) {
+        uint64_t seg_len = 0ULL;
+        const uint64_t pa = kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(md, offset, &seg_len, 0u);
+        if (pa == 0ULL || seg_len == 0ULL) return; /* the PRP loop fails the command for the same reason */
+        /* Page by page: neighbouring physical pages need not be neighbours in the mapping. */
+        uint64_t len = kHostPageSize - (pa & (kHostPageSize - 1u));
+        if (len > seg_len) len = seg_len;
+        if (len > bytes) len = bytes;
+        cpu_cache_clean_inv(reinterpret_cast<void *>(kpi_ml_static_ptovirt(pa)), static_cast<size_t>(len));
+        offset += len;
+        bytes -= len;
     }
-    kpi_OSObject_release(reinterpret_cast<const OSObject *>(mp));
 }
 
 bool nvme_rw_chunk_locked(NvmeDriver &d, IOMemoryDescriptor *md, uint64_t md_offset, uint64_t lba,

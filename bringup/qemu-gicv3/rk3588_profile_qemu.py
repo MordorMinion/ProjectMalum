@@ -23,6 +23,7 @@ import dataclasses
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 from collections import Counter
 from pathlib import Path
@@ -77,7 +78,7 @@ def check_ring(monitor: Path, dump: Path, console: bytes, concurrent: bool = Fal
     dump.unlink(missing_ok=True)
     with socket.socket(socket.AF_UNIX) as sock:
         sock.connect(str(monitor))
-        sock.sendall(f"pmemsave {pack.RAMLOG_HEADER_PA + pa_shift:#x} {0x1000 + pack.console_16550.RING_BYTES:#x} {dump}\n"
+        sock.sendall(f"pmemsave {pack.RAMLOG_HEADER_PA + pa_shift:#x} {0x1000 + pack.console_16550.RING_BYTES:#x} \"{dump}\"\n"
                      .encode())
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline and not (dump.is_file() and dump.stat().st_size == 0x101000):
@@ -113,7 +114,7 @@ def dump_monitor(monitor: Path, dump: Path) -> str:
     dump.unlink(missing_ok=True)
     with socket.socket(socket.AF_UNIX) as sock:
         sock.connect(str(monitor))
-        sock.sendall(f"pmemsave {pack.MONITOR_PA:#x} {pack.MONITOR_BYTES:#x} {dump}\n".encode())
+        sock.sendall(f"pmemsave {pack.MONITOR_PA:#x} {pack.MONITOR_BYTES:#x} \"{dump}\"\n".encode())
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline and not (dump.is_file() and dump.stat().st_size == pack.MONITOR_BYTES):
             time.sleep(0.5)
@@ -179,8 +180,10 @@ def main() -> int:
     boot_args = rk.build_boot_args(len(dt_blob), mem_size, rd_len,
                                    f"malum_nvme_bar={QEMU_NVME_BAR:#x} malum_epoch={int(time.time()):#x}"
                                    if args.nvme else "", shift)
-    work = harness.WORK / "rk3588-qemu"
-    work.mkdir(parents=True, exist_ok=True)
+    harness.WORK.mkdir(parents=True, exist_ok=True)
+    # One directory per run, so that several can run at the same time; removed when `work_dir` goes away.
+    work_dir = tempfile.TemporaryDirectory(prefix="rk3588-qemu-", dir=harness.WORK)
+    work = Path(work_dir.name)
     stage1, plan_offset, bss_end = pack.build_stage1(pack.QEMU_VIRT, work)
     kernel = args.kernel.read_bytes()
     if not args.no_timer_irq_patch:
