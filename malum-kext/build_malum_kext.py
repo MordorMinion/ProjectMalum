@@ -111,6 +111,9 @@ def main() -> None:
     ap.add_argument("--apple-usb", action="store_true",
                     help="Hand the RP1 xHCI controllers to Apple's USB stack (docs/APPLE-USB-STACK.md); "
                          "the boot image also needs apple_usb_dt.py")
+    ap.add_argument("--nvme-only", action="store_true",
+                    help="Leave out the Raspberry Pi 5 drivers: only NVMe, for boards whose bootloader configures "
+                         "the controller (boot-arg malum_nvme_bar=ADDRESS)")
     args = ap.parse_args()
 
     if args.synthetic_kpi and not args.compile_only:
@@ -163,6 +166,8 @@ def main() -> None:
         f"-I{here}",
         f"-I{build}",
     ]
+    if args.nvme_only:
+        cflags.append("-DMALUM_NVME_ONLY")
     size_opt_sources = {
         "wifi_sdio_bcm2712.cpp",
         "wifi_sdio_dat1.cpp",

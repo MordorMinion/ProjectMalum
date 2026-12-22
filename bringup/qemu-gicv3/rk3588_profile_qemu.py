@@ -36,14 +36,17 @@ import rk3588_boot_data as rk  # noqa: E402
 from appledt import DeviceTree  # noqa: E402
 
 SMP = 113  # vCPU 112 is the first with MPIDR 0x700
+UBOOT = Path("/usr/lib/u-boot/qemu_arm64/u-boot.bin")
+QEMU_NVME_BAR = 0x1008_0000  # where that U-Boot puts the first -device nvme
 GICR_FRAME_BYTES = 0x20000
 SHELL_PROMPT = b"localhost:/ root#"
 LOAD_PA = 0x1_0000_0000  # QEMU RAM is 0x40000000 + 8 GiB
 
 
-def build_device_tree(tc_len: int, rd_len: int, cpus: tuple[int, ...] = rk.A55_CORES) -> bytes:
+def build_device_tree(tc_len: int, rd_len: int, cpus: tuple[int, ...] = rk.A55_CORES,
+                      root_matching: bytes | None = None) -> bytes:
     dt = DeviceTree(rk.build_device_tree(harness.DT_IN.read_bytes(), rk.ORANGEPI_5_PLUS, rk.MEM_SIZE, tc_len, rd_len,
-                                         cpus=cpus))
+                                         cpus=cpus, root_matching=root_matching))
     dt.set_u32("/device-tree", "clock-frequency", harness.QEMU_FREQ)
     for node in dt.children["/device-tree/cpus"]:
         for prop in ("timebase-frequency", "fixed-frequency"):
@@ -143,19 +146,36 @@ def main() -> int:
     ap.add_argument("--ramlog", action="store_true",
                     help="pack with the RAM log (PL011 variant) and check, once the shell is reached, that the ring "
                          "in guest memory holds the same text as the serial console")
+    ap.add_argument("--kernel", type=Path, default=harness.KC_IMG, help="translated kernel to pack")
+    ap.add_argument("--nvme", type=Path, metavar="IMAGE",
+                    help="attach IMAGE as an NVMe drive (writes are discarded) and boot through QEMU's U-Boot, which "
+                         "leaves the controller configured as on the board; needs a build_malum_kext.py --nvme-only "
+                         "kernel")
+    ap.add_argument("--system-root", type=Path, metavar="DIR",
+                    help="with --nvme: boot full macOS from IMAGE, as pack_rk3588.py --system-root")
+    ap.add_argument("--trust-tool", type=Path, action="append", default=[])
+    ap.add_argument("--until", default=SHELL_PROMPT.decode(), help="console text that means success")
+    ap.add_argument("--gdb", action="store_true", help="QEMU's gdb server on localhost:1234")
     args = ap.parse_args()
 
-    for path in (harness.DT_IN, harness.KC_IMG, harness.RD_IMG, harness.RD_TC):
+    if args.system_root and not args.nvme:
+        ap.error("--system-root needs --nvme")
+    success = args.until.encode()
+    for path in (harness.DT_IN, args.kernel, harness.RD_IMG, harness.RD_TC):
         if not path.is_file():
             raise SystemExit(f"missing input {path}: see malum-xlate/README.md, Booting in QEMU")
-    tc_blob = harness.build_trustcache()
-    ramdisk = harness.RD_IMG.read_bytes()
-    dt_blob = build_device_tree(len(tc_blob), len(ramdisk), rk.A76_CORES if args.a76 else rk.A55_CORES)
-    boot_args = rk.build_boot_args(len(dt_blob), rk.MEM_SIZE, len(ramdisk))
+    tc_blob = (pack.system_root.build_trustcache(args.system_root, args.trust_tool) if args.system_root
+               else harness.build_trustcache())
+    ramdisk = None if args.system_root else harness.RD_IMG.read_bytes()
+    rd_len = len(ramdisk or b"")
+    dt_blob = build_device_tree(len(tc_blob), rd_len, rk.A76_CORES if args.a76 else rk.A55_CORES,
+                                pack.system_root.ROOT_MATCH_SYSTEM if args.system_root else None)
+    boot_args = rk.build_boot_args(len(dt_blob), rk.MEM_SIZE, rd_len,
+                                   f"malum_nvme_bar={QEMU_NVME_BAR:#x}" if args.nvme else "")
     work = harness.WORK / "rk3588-qemu"
     work.mkdir(parents=True, exist_ok=True)
     stage1, plan_offset, bss_end = pack.build_stage1(pack.QEMU_VIRT, work)
-    kernel = harness.KC_IMG.read_bytes()
+    kernel = args.kernel.read_bytes()
     if not args.no_timer_irq_patch:
         kernel = pack.gicv3_timer_irq.patch_image(kernel)
     if args.a76:
@@ -187,19 +207,27 @@ def main() -> int:
     cmd = ["qemu-system-aarch64", "-M", "virt,virtualization=on,gic-version=3", "-cpu", "cortex-a76",
            "-smp", str(SMP), "-m", "8G", "-nographic",
            "-device", f"loader,file={image_path},addr={LOAD_PA:#x},cpu-num=0,force-raw=on"]
+    if args.nvme:
+        cmd[-1] = f"loader,file={image_path},addr={LOAD_PA:#x},force-raw=on"
+        cmd += ["-bios", str(UBOOT), "-drive", f"if=none,id=nvm,file={args.nvme},format=raw,snapshot=on",
+                "-device", "nvme,drive=nvm,serial=malum-test"]
+    if args.gdb:
+        cmd.append("-s")
     monitor = work / "monitor.sock"
     if args.ramlog:
         monitor.unlink(missing_ok=True)
         cmd += ["-monitor", f"unix:{monitor},server,nowait"]
 
+    uboot = [(b"autoboot", b"\r"), (b"=> ", b"pci enum; nvme scan; nvme info; pci bar 0.2.0\r"),
+             (b"MEM", f"booti {LOAD_PA:#x} - ${{fdtcontroladdr}}\r".encode())] if args.nvme else []
     ring_ok = False
     args.log.parent.mkdir(parents=True, exist_ok=True)
     start = time.monotonic()
     out = bytearray()
     with args.log.open("wb") as log:
-        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         try:
-            while SHELL_PROMPT not in out and time.monotonic() - start < args.timeout:
+            while success not in out and time.monotonic() - start < args.timeout:
                 # Wait at most 1 s for output, so a silent (stuck) kernel still ends at --timeout.
                 if not select.select([proc.stdout], [], [], 1.0)[0]:
                     continue
@@ -208,7 +236,11 @@ def main() -> int:
                     break
                 out.extend(chunk)
                 log.write(chunk)
-            if args.ramlog and SHELL_PROMPT in out:
+                log.flush()
+                if uboot and uboot[0][0] in out:
+                    proc.stdin.write(uboot.pop(0)[1])
+                    proc.stdin.flush()
+            if args.ramlog and success in out:
                 ring_ok = check_ring(monitor, work / "ramlog.bin", bytes(out), concurrent=args.a76)
             if monitor_on:
                 text = dump_monitor(monitor, work / "monitor.bin")
@@ -220,7 +252,7 @@ def main() -> int:
             proc.terminate()
             proc.wait(timeout=10)
             proc.stdout.close()
-    reached = SHELL_PROMPT in out and (not args.ramlog or ring_ok)
+    reached = success in out and (not args.ramlog or ring_ok)
     if args.a76:
         online = out.count(b"[EL2 SMP] Secondary CPU online")
         print(f"[rk3588-profile] kernel CPUs entered: {online} of {len(rk.A76_CORES)}")

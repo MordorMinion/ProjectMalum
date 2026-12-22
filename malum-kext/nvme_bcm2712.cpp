@@ -57,9 +57,21 @@ inline constexpr uint32_t kMaxPrpListEntries = 512u;
 inline constexpr uint32_t kBlkInstanceSize = 0x400u;
 inline constexpr uint32_t kProvInstanceSize = 0x200u;
 
+#ifndef MALUM_NVME_ONLY
 inline constexpr uint32_t kPcieStatusPhylinkup = (1u << 4);
 inline constexpr uint32_t kPcieStatusDlActive = (1u << 5);
 inline constexpr uint32_t kPcieCapLinkStatusOff = 0xBCu;
+#endif
+
+/* PCIe address of a host physical address. With MALUM_NVME_ONLY the root complex passes device addresses
+ * through unchanged (register_nvme_at); the Raspberry Pi 5 uses the BCM2712 inbound window. */
+inline constexpr uint64_t nvme_dma(uint64_t phys) noexcept {
+#ifdef MALUM_NVME_ONLY
+    return phys;
+#else
+    return platform::phys_to_bcm2712_dma(phys);
+#endif
+}
 
 struct alignas(64) NvmeSqe {
     uint8_t opc;
@@ -111,7 +123,6 @@ struct NvmeDriver {
     bool online;
     bool needs_reset; /* a command timed out or completed out of order: queues are out of sync */
     IOLock *lock;
-    MmioRegion rc;
     MmioRegion bar0;
     uint32_t db_stride_bytes;
     uint32_t timeout_ms;
@@ -282,8 +293,8 @@ bool enable_controller_and_create_ioq(NvmeDriver &d) noexcept {
     if (!wait_csts_ready(d, false)) return false;
 
     reset_queue_indices(d.admin_q);
-    const uint64_t asq_dma = platform::phys_to_bcm2712_dma(d.admin_q.sq_dma.phys);
-    const uint64_t acq_dma = platform::phys_to_bcm2712_dma(d.admin_q.cq_dma.phys);
+    const uint64_t asq_dma = nvme_dma(d.admin_q.sq_dma.phys);
+    const uint64_t acq_dma = nvme_dma(d.admin_q.cq_dma.phys);
     d.bar0.wr32(kRegAqa, (kAdminQDepth - 1u) | ((kAdminQDepth - 1u) << 16));
     d.bar0.wr32(kRegAsqLo, static_cast<uint32_t>(asq_dma));
     d.bar0.wr32(kRegAsqHi, static_cast<uint32_t>(asq_dma >> 32));
@@ -302,14 +313,14 @@ bool enable_controller_and_create_ioq(NvmeDriver &d) noexcept {
     reset_queue_indices(d.io_q);
     NvmeSqe mk_cq{};
     mk_cq.opc = kAdminCreateIoCq;
-    mk_cq.prp1 = platform::phys_to_bcm2712_dma(d.io_q.cq_dma.phys);
+    mk_cq.prp1 = nvme_dma(d.io_q.cq_dma.phys);
     mk_cq.cdw10 = 1u | ((kIoQDepth - 1u) << 16);
     mk_cq.cdw11 = 1u;
     if (!submit_sync_cmd(d, d.admin_q, mk_cq, 1000000ULL)) return false;
 
     NvmeSqe mk_sq{};
     mk_sq.opc = kAdminCreateIoSq;
-    mk_sq.prp1 = platform::phys_to_bcm2712_dma(d.io_q.sq_dma.phys);
+    mk_sq.prp1 = nvme_dma(d.io_q.sq_dma.phys);
     mk_sq.cdw10 = 1u | ((kIoQDepth - 1u) << 16);
     mk_sq.cdw11 = 1u | (1u << 16);
     if (!submit_sync_cmd(d, d.admin_q, mk_sq, 1000000ULL)) return false;
@@ -355,7 +366,7 @@ bool submit_admin_cmd_locked(NvmeDriver &d, const NvmeSqe &cmd, uint64_t timeout
 bool nvme_identify_and_smart(NvmeDriver &d) noexcept {
     NvmeSqe id_ctrl{};
     id_ctrl.opc = kAdminIdentify;
-    id_ctrl.prp1 = platform::phys_to_bcm2712_dma(d.scratch_dma.phys);
+    id_ctrl.prp1 = nvme_dma(d.scratch_dma.phys);
     id_ctrl.cdw10 = 1u;
     if (!submit_sync_cmd(d, d.admin_q, id_ctrl, 2000000ULL)) return false;
 
@@ -378,7 +389,7 @@ bool nvme_identify_and_smart(NvmeDriver &d) noexcept {
     NvmeSqe id_ns{};
     id_ns.opc = kAdminIdentify;
     id_ns.nsid = 1u;
-    id_ns.prp1 = platform::phys_to_bcm2712_dma(d.scratch_dma.phys);
+    id_ns.prp1 = nvme_dma(d.scratch_dma.phys);
     id_ns.cdw10 = 0u;
     if (!submit_sync_cmd(d, d.admin_q, id_ns, 2000000ULL)) return false;
 
@@ -394,7 +405,7 @@ bool nvme_identify_and_smart(NvmeDriver &d) noexcept {
     NvmeSqe smart_cmd{};
     smart_cmd.opc = kAdminGetLogPage;
     smart_cmd.nsid = 0xFFFFFFFFu;
-    smart_cmd.prp1 = platform::phys_to_bcm2712_dma(d.scratch_dma.phys);
+    smart_cmd.prp1 = nvme_dma(d.scratch_dma.phys);
     smart_cmd.cdw10 = 0x02u | (127u << 16);
     if (submit_sync_cmd(d, d.admin_q, smart_cmd, 1000000ULL)) {
         platform::dsb_ld();
@@ -422,7 +433,7 @@ bool sample_health_locked(NvmeDriver &d, uint64_t timeout_us, bool &refreshed_ou
             NvmeSqe smart_cmd{};
             smart_cmd.opc = kAdminGetLogPage;
             smart_cmd.nsid = 0xFFFFFFFFu;
-            smart_cmd.prp1 = platform::phys_to_bcm2712_dma(d.scratch_dma.phys);
+            smart_cmd.prp1 = nvme_dma(d.scratch_dma.phys);
             smart_cmd.cdw10 = 0x02u | (127u << 16);
             if (!submit_admin_cmd_locked(d, smart_cmd, timeout_us)) return nullptr;
             platform::dsb_ld();
@@ -494,7 +505,7 @@ bool nvme_rw_chunk_locked(NvmeDriver &d, IOMemoryDescriptor *md, uint64_t md_off
              * boundary, or the controller would read/write past it into the wrong memory. */
             if (done + chunk < total_bytes && ((cur_pa + chunk) & (kPrpPageSize - 1u)) != 0ULL) return false;
 
-            const uint64_t dma_addr = platform::phys_to_bcm2712_dma(cur_pa);
+            const uint64_t dma_addr = nvme_dma(cur_pa);
             if (done == 0ULL) {
                 prp1 = dma_addr;
             } else {
@@ -512,7 +523,7 @@ bool nvme_rw_chunk_locked(NvmeDriver &d, IOMemoryDescriptor *md, uint64_t md_off
         prp2 = prp_list[0];
     } else if (list_count > 1u) {
         platform::dsb_st();
-        prp2 = platform::phys_to_bcm2712_dma(d.prp_list_dma.phys);
+        prp2 = nvme_dma(d.prp_list_dma.phys);
     }
 
     NvmeSqe io{};
@@ -713,7 +724,7 @@ storage::gpt::Partitions probe_nvme_partitions(NvmeDriver &d) noexcept {
             NvmeSqe cmd{};
             cmd.opc = kIoRead;
             cmd.nsid = 1u;
-            cmd.prp1 = platform::phys_to_bcm2712_dma(d.scratch_dma.phys);
+            cmd.prp1 = nvme_dma(d.scratch_dma.phys);
             cmd.cdw10 = static_cast<uint32_t>(lba & 0xFFFFFFFFULL);
             cmd.cdw11 = static_cast<uint32_t>(lba >> 32);
             cmd.cdw12 = blocks - 1u;
@@ -766,7 +777,7 @@ bool trim_range(uint64_t start_lba, uint32_t block_count) noexcept {
     NvmeSqe dsm{};
     dsm.opc = kIoDsm;
     dsm.nsid = 1u;
-    dsm.prp1 = platform::phys_to_bcm2712_dma(g_nvme->scratch_dma.phys);
+    dsm.prp1 = nvme_dma(g_nvme->scratch_dma.phys);
     dsm.cdw10 = 0u;
     dsm.cdw11 = (1u << 2);
     const bool ok = submit_io_cmd_locked(*g_nvme, dsm, 5000000ULL);
@@ -774,53 +785,14 @@ bool trim_range(uint64_t start_lba, uint32_t block_count) noexcept {
     return ok;
 }
 
-bool register_nvme() noexcept {
-    if (g_nvme && g_nvme->online) return true;
+namespace {
 
-    MmioRegion rc{};
-    if (!rc.map(platform::kPcie1RcBase, 0x10000u)) return false;
-
-    const uint32_t pcie_st = rc.rd32(platform::kPcieMiscPcieStatus);
-    if ((pcie_st & (kPcieStatusPhylinkup | kPcieStatusDlActive)) !=
-        (kPcieStatusPhylinkup | kPcieStatusDlActive)) {
-        uint32_t gen = 2u; /* bcm2712.dtsi max-link-speed */
-        kpi_PE_parse_boot_argn("pi5_pcie_gen", &gen, sizeof(gen));
-        if (gen < 1u || gen > 3u) gen = 2u;
-        klog("[PI5-NVME] PCIe1 link down (status=0x%08x); bringing up RC at Gen%u\n", pcie_st, gen);
-        if (!pcie::bring_up_pcie1(rc, static_cast<uint8_t>(gen))) {
-            klog("[PI5-NVME] PCIe1 bring-up failed (no NVMe SSD attached?)\n");
-            return false;
-        }
-    }
-
-    const uint32_t lnksta = rc.rd32(kPcieCapLinkStatusOff) >> 16;
-    const uint8_t link_gen = static_cast<uint8_t>(lnksta & 0xFu);
-    const uint8_t link_width = static_cast<uint8_t>((lnksta >> 4) & 0x3Fu);
-
-    /* Program proven BCM2712 64 GiB hole-free inbound DMA (RC_BAR4=0x15 + UBUS_BAR4_REMAP) */
-    platform::configure_bcm2712_inbound_dma(rc);
-
-    const uint32_t id = pcie::ep_rd32(rc, 0x00u);
-    const uint32_t cls = pcie::ep_rd32(rc, 0x08u);
-    if (id == 0xFFFFFFFFu || id == 0u || ((cls >> 8) & 0xFFFFFFu) != 0x010802u) {
-        klog("[PI5-NVME] PCIe1 Gen%u x%u endpoint id=0x%08x class=0x%06x is not NVMe\n", link_gen, link_width,
-             id, (cls >> 8) & 0xFFFFFFu);
-        return false;
-    }
-
-    const uint32_t cmd_reg = pcie::ep_rd32(rc, 0x04u);
-    pcie::ep_wr32(rc, 0x04u, (cmd_reg & 0xFFFFu) | 0x0006u);
-
-    const uint32_t bar0_lo = pcie::ep_rd32(rc, 0x10u) & ~0xFu;
-    const uint32_t bar0_hi = pcie::ep_rd32(rc, 0x14u);
-    uint64_t bar0_pa = (static_cast<uint64_t>(bar0_hi) << 32) | bar0_lo;
-    if (bar0_pa < platform::kPcie1MemBase) bar0_pa = platform::kPcie1MemBase | (bar0_pa & 0xFFFFFFFu);
-
+/* Starts the controller whose registers are at bar0_pa and publishes its disk. */
+bool start_controller(uint64_t bar0_pa, uint32_t id, uint8_t link_gen, uint8_t link_width) noexcept {
     auto *drv = static_cast<NvmeDriver *>(kpi_IOMallocData(sizeof(NvmeDriver)));
     if (!drv) return false;
     mem_zero(drv, sizeof(NvmeDriver));
     drv->lock = kpi_IOLockAlloc();
-    drv->rc = rc;
     drv->info.pcie_gen = link_gen;
     drv->info.pcie_width = link_width;
     drv->info.vendor_id = static_cast<uint16_t>(id & 0xFFFFu);
@@ -859,18 +831,17 @@ bool register_nvme() noexcept {
          drv->info.hmpre_pages, drv->info.smart.valid ? 1u : 0u,
          drv->info.smart.temperature_k > 273u ? (drv->info.smart.temperature_k - 273u) : 0u);
 
-    void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
+    ClassRegistration registration("com.apple.driver.FairPlayIOKit");
     if (!g_prov_meta.init("RavynPi5NVMeController", &kpi_gMetaClass_IOService, kProvInstanceSize,
                           meta_alloc_null) ||
         !g_blk_meta.init("RavynPi5NVMe", &kpi_gMetaClass_IOBlockStorageDevice, kBlkInstanceSize,
                          meta_alloc_null)) {
-        if (mod) kpi_OSMetaClass_postModLoad(mod);
         return false;
     }
     if (drv->info.smart.valid) {
         (void)smart::init_metaclass();
     }
-    if (mod) kpi_OSMetaClass_postModLoad(mod);
+    registration.end();
 
     g_prov_vptr = clone_vtable(kpi_vtable_IOService, kpi::kVtableSlotsIOService);
     g_blk_vptr = clone_vtable(kpi_vtable_IOBlockStorageDevice, kpi::kVtableSlotsIOBlockStorageDevice);
@@ -983,6 +954,75 @@ bool register_nvme() noexcept {
     return true;
 }
 
+} // namespace
+
+#ifdef MALUM_NVME_ONLY
+bool register_nvme_at(uint64_t bar0_pa) noexcept {
+    if (g_nvme && g_nvme->online) return true;
+    if (bar0_pa == 0u || (bar0_pa & 0x3FFFu) != 0u) {
+        klog("[MALUM-NVME] bad controller address 0x%llx\n", bar0_pa);
+        return false;
+    }
+    MmioRegion regs{};
+    if (!regs.map(bar0_pa, 0x1000u)) return false;
+    const uint32_t cap = regs.rd32(kRegCapLo);
+    const uint32_t vs = regs.rd32(kRegVs);
+    klog("[MALUM-NVME] controller at 0x%llx left configured by the bootloader: CAP=0x%08x VS=0x%08x "
+         "CSTS=0x%08x\n",
+         bar0_pa, cap, vs, regs.rd32(kRegCsts));
+    if (cap == 0u || cap == 0xFFFFFFFFu || vs == 0u || vs == 0xFFFFFFFFu) {
+        klog("[MALUM-NVME] no NVMe controller there\n");
+        return false;
+    }
+    return start_controller(bar0_pa, 0u, 0u, 0u);
+}
+#else
+bool register_nvme() noexcept {
+    if (g_nvme && g_nvme->online) return true;
+
+    MmioRegion rc{};
+    if (!rc.map(platform::kPcie1RcBase, 0x10000u)) return false;
+
+    const uint32_t pcie_st = rc.rd32(platform::kPcieMiscPcieStatus);
+    if ((pcie_st & (kPcieStatusPhylinkup | kPcieStatusDlActive)) !=
+        (kPcieStatusPhylinkup | kPcieStatusDlActive)) {
+        uint32_t gen = 2u; /* bcm2712.dtsi max-link-speed */
+        kpi_PE_parse_boot_argn("pi5_pcie_gen", &gen, sizeof(gen));
+        if (gen < 1u || gen > 3u) gen = 2u;
+        klog("[PI5-NVME] PCIe1 link down (status=0x%08x); bringing up RC at Gen%u\n", pcie_st, gen);
+        if (!pcie::bring_up_pcie1(rc, static_cast<uint8_t>(gen))) {
+            klog("[PI5-NVME] PCIe1 bring-up failed (no NVMe SSD attached?)\n");
+            return false;
+        }
+    }
+
+    const uint32_t lnksta = rc.rd32(kPcieCapLinkStatusOff) >> 16;
+    const uint8_t link_gen = static_cast<uint8_t>(lnksta & 0xFu);
+    const uint8_t link_width = static_cast<uint8_t>((lnksta >> 4) & 0x3Fu);
+
+    /* Program proven BCM2712 64 GiB hole-free inbound DMA (RC_BAR4=0x15 + UBUS_BAR4_REMAP) */
+    platform::configure_bcm2712_inbound_dma(rc);
+
+    const uint32_t id = pcie::ep_rd32(rc, 0x00u);
+    const uint32_t cls = pcie::ep_rd32(rc, 0x08u);
+    if (id == 0xFFFFFFFFu || id == 0u || ((cls >> 8) & 0xFFFFFFu) != 0x010802u) {
+        klog("[PI5-NVME] PCIe1 Gen%u x%u endpoint id=0x%08x class=0x%06x is not NVMe\n", link_gen, link_width,
+             id, (cls >> 8) & 0xFFFFFFu);
+        return false;
+    }
+
+    const uint32_t cmd_reg = pcie::ep_rd32(rc, 0x04u);
+    pcie::ep_wr32(rc, 0x04u, (cmd_reg & 0xFFFFu) | 0x0006u);
+
+    const uint32_t bar0_lo = pcie::ep_rd32(rc, 0x10u) & ~0xFu;
+    const uint32_t bar0_hi = pcie::ep_rd32(rc, 0x14u);
+    uint64_t bar0_pa = (static_cast<uint64_t>(bar0_hi) << 32) | bar0_lo;
+    if (bar0_pa < platform::kPcie1MemBase) bar0_pa = platform::kPcie1MemBase | (bar0_pa & 0xFFFFFFFu);
+
+    return start_controller(bar0_pa, id, link_gen, link_width);
+}
+#endif
+
 void root_device_resolved() noexcept {
     if (g_nvme && g_nvme->online && g_publish_deferred && g_blk_inst) {
         g_publish_deferred = false;
@@ -999,7 +1039,7 @@ void poll_smart(uint32_t now_ms) noexcept {
     NvmeSqe smart_cmd{};
     smart_cmd.opc = kAdminGetLogPage;
     smart_cmd.nsid = 0xFFFFFFFFu;
-    smart_cmd.prp1 = platform::phys_to_bcm2712_dma(g_nvme->scratch_dma.phys);
+    smart_cmd.prp1 = nvme_dma(g_nvme->scratch_dma.phys);
     smart_cmd.cdw10 = 0x02u | (127u << 16);
 
     SmartHealth next{};

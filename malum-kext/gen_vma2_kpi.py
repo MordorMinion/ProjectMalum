@@ -678,6 +678,38 @@ def find_iodmacommand_set_specification(raw: bytes, syms: dict[str, int]) -> int
     return target
 
 
+def find_kext_lock(raw: bytes, syms: dict[str, int]) -> int:
+    """Address of the pointer to OSKext's lock (sKextLock), which has no symbol.
+
+    OSMetaClass::postModLoad looks up the kext by identifier, and that lookup starts with
+    IORecursiveLockLock(sKextLock): adrp xN; ldr x0, [xN, #off]; bl _IORecursiveLockLock.
+    """
+    def insn(va: int) -> int:
+        return struct.unpack_from("<I", raw, va - VIRT_BASE)[0]
+
+    def bl_target(va: int) -> int | None:
+        w = insn(va)
+        return va + ((((w & 0x3FFFFFF) ^ 0x2000000) - 0x2000000) << 2) if w >> 26 == 0x25 else None
+
+    lock_fn, start = syms["_IORecursiveLockLock"], syms["__ZN11OSMetaClass11postModLoadEPv"]
+    found = set()
+    for callee in {bl_target(va) for va in range(start, start + 0x700, 4)} - {None}:
+        assert callee is not None
+        for va in range(callee, callee + 0x60, 4):
+            ldr = insn(va)
+            if ldr & 0xFFC0001F != 0xF9400000 or bl_target(va + 4) != lock_fn:  # ldr x0, [xN, #off]
+                continue
+            for page in range(va - 4, callee - 4, -4):
+                w = insn(page)
+                if w & 0x9F00001F == 0x90000000 | (ldr >> 5 & 31):  # the last adrp xN
+                    imm = ((((w >> 5 & 0x7FFFF) << 2 | (w >> 29 & 3)) ^ 0x100000) - 0x100000) << 12
+                    found.add((page & ~0xFFF) + imm + ((ldr >> 10 & 0xFFF) << 3))
+                    break
+    if len(found) != 1:
+        raise RuntimeError(f"OSKext's lock not resolved: {sorted(hex(f) for f in found)}")
+    return found.pop()
+
+
 def find_sysctl_hv_vmm_present(raw: bytes, syms: dict[str, int]) -> int:
     """Resolve XNU's sysctl_hv_vmm_present handler dynamically from the kernelcache.
 
@@ -762,6 +794,7 @@ def main() -> None:
             ld_lines.append(f"PROVIDE({ld_name} = {base_addr + idx * 0x100:#018x});")
         ld_lines.append("PROVIDE(kpi_clock_initialize_calendar = 0xfffffe00071f0000);")
         ld_lines.append("PROVIDE(kpi_IODMACommand_setSpecification = 0xfffffe00071f0100);")
+        ld_lines.append("PROVIDE(kpi_sKextLock = 0xfffffe00071f0200);")
         (args.out_dir / "vma2_kpi_addrs.ld").write_text("\n".join(ld_lines) + "\n")
 
         synth_slots = [
@@ -912,6 +945,7 @@ def main() -> None:
     ld_lines.append(f"PROVIDE(kpi_clock_initialize_calendar = {clk_init_cal:#018x});")
     set_spec = find_iodmacommand_set_specification(raw, syms)
     ld_lines.append(f"PROVIDE(kpi_IODMACommand_setSpecification = {set_spec:#018x});")
+    ld_lines.append(f"PROVIDE(kpi_sKextLock = {find_kext_lock(raw, syms):#018x});")
     (args.out_dir / "vma2_kpi_addrs.ld").write_text("\n".join(ld_lines) + "\n")
 
     # 2. Compute and verify exact vtable sizes & slot indices

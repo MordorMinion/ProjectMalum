@@ -232,6 +232,39 @@ class TestSlotResolutionHelpers(unittest.TestCase):
             gen_vma2_kpi.find_slot_cross_checked(base_vt, dup_sub_vt, syms, "base_fn", "sub_fn")
 
 
+class TestKextLock(unittest.TestCase):
+    BASE = gen_vma2_kpi.VIRT_BASE
+    POST, LOOKUP, OTHER, LOCK_FN = BASE + 0x100, BASE + 0x1000, BASE + 0x1800, BASE + 0x1C00
+
+    def image(self, x: int = 8) -> bytearray:
+        def put(va: int, insn: int) -> None:
+            struct.pack_into("<I", img, va - self.BASE, insn)
+
+        def bl(va: int, target: int) -> None:
+            put(va, 0x94000000 | ((target - va) >> 2 & 0x3FFFFFF))
+
+        img = bytearray(0x3000)
+        bl(self.POST + 0x20, self.OTHER)
+        bl(self.POST + 0x40, self.LOOKUP)
+        put(self.LOOKUP + 0x10, 0x90000000 | 1 << 29 | x)  # adrp xN, next page
+        put(self.LOOKUP + 0x20, 0xF9400000 | (0xB08 >> 3) << 10 | x << 5)  # ldr x0, [xN, #0xb08]
+        bl(self.LOOKUP + 0x24, self.LOCK_FN)
+        return img
+
+    def find(self, img: bytearray) -> int:
+        return gen_vma2_kpi.find_kext_lock(bytes(img), {"_IORecursiveLockLock": self.LOCK_FN,
+                                                       "__ZN11OSMetaClass11postModLoadEPv": self.POST})
+
+    def test_resolves(self) -> None:
+        self.assertEqual(self.find(self.image()), self.BASE + 0x2B08)
+
+    def test_no_lock_call_fails(self) -> None:
+        img = self.image()
+        struct.pack_into("<I", img, self.LOOKUP + 0x24 - self.BASE, 0xD503201F)
+        with self.assertRaises(RuntimeError):
+            self.find(img)
+
+
 class TestSysctlHvVmmPresent(unittest.TestCase):
     def test_resolves_from_symbol_table_first(self) -> None:
         va = 0xFFFFFE000A58961C

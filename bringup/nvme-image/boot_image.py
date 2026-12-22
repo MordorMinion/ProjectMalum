@@ -9,7 +9,6 @@ from __future__ import annotations
 import argparse
 import re
 import select
-import struct
 import subprocess
 import sys
 import tempfile
@@ -18,32 +17,10 @@ from pathlib import Path
 
 import build_image as b
 
+sys.path.insert(0, str(b.REPO_ROOT / "boards" / "rk3588-common"))
+import system_root  # noqa: E402
+
 harness = b.harness
-ROOT_MATCH_SYSTEM = (b"<dict><key>IOProviderClass</key><string>AppleAPFSVolume</string><key>IOPropertyMatch</key>"
-                     b"<dict><key>Role</key><array><string>System</string></array></dict></dict>\0")  # as malum_pack.py
-
-
-def merged_trustcache(paths: list[Path], extra: list[bytes]) -> bytes:
-    """All entries in one version 2 module, launch constraints cleared, as malum_pack.py --trustcaches."""
-    entries, uuid = {}, b""
-    for path in paths:
-        module = harness.unwrap_trustcache(path.read_bytes())
-        version, count = struct.unpack_from("<I", module, 0)[0], struct.unpack_from("<I", module, 20)[0]
-        size = {1: 22, 2: 24}[version]
-        if len(module) != 24 + count * size:
-            raise SystemExit(f"{path}: unexpected trust cache size")
-        uuid = uuid or module[4:20]
-        for i in range(count):
-            entry = module[24 + i * size:24 + (i + 1) * size]
-            entries.setdefault(entry[:20], entry[:22] + b"\0\0")
-    entries.update({h: h + bytes([2, 0, 0, 0]) for h in extra})
-    blob = struct.pack("<II", 1, 8) + struct.pack("<I", 2) + uuid + struct.pack("<I", len(entries))
-    blob += b"".join(entries[k] for k in sorted(entries))
-    if len(blob) > harness.KC_PA - harness.TC_PA:
-        raise SystemExit("the merged trust cache does not fit below the kernel")
-    return blob
-
-
 def boot_args(dt_len: int, extra: str) -> bytes:
     blob = bytearray(harness.build_boot_args(dt_len, 0, extra))
     end = blob.index(0, 0x6C)
@@ -64,9 +41,9 @@ def main() -> int:
     ap.add_argument("--type", action="append", default=[], help="line to type at the shell prompt; repeatable")
     ap.add_argument("--log", type=Path, default=Path("build/work/malum-nvme-boot.log"))
     args = ap.parse_args()
-    tools = [args.image.with_name(n).read_bytes() for n in ("apfs_grow", "apfs_grow_xart")]
-    tc = merged_trustcache(sorted(args.rootfs_dir.glob("*.trustcache")), [b.macho_adhoc.cdhash(t) for t in tools])
-    dt = b.device_tree(len(tc), 0, ROOT_MATCH_SYSTEM)
+    tc = system_root.build_trustcache(args.rootfs_dir,
+                                      [args.image.with_name(n) for n in ("apfs_grow", "apfs_grow_xart")])
+    dt = b.device_tree(len(tc), 0, system_root.ROOT_MATCH_SYSTEM)
     with tempfile.TemporaryDirectory() as td:
         blobs = {harness.TC_PA: tc, harness.DT_PA: dt, harness.BA_PA: boot_args(len(dt), args.extra_args)}
         cmd = b.qemu_command(Path(td), blobs, {harness.KC_PA: harness.KC_IMG}, [args.image], args.keep)

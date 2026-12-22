@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import ipaddress
 import os
+import plistlib
 import re
 import select
 import shutil
@@ -92,6 +93,11 @@ def match_uuid(root_uuid: str) -> bytes:
             b"<key>UUID</key><string>" + root_uuid.encode() + b"</string></dict></dict>\0")
 
 
+SERIAL_SHELL = {"Label": "local.malum.serialshell", "RunAtLoad": True, "KeepAlive": True,
+                "ProgramArguments": ["/bin/sh", "-c", "exec /bin/bash -il </dev/console >/dev/console 2>&1"],
+                "EnvironmentVariables": {"HOME": "/var/root", "TERM": "vt100"}}
+
+
 def device_tree(tc_len: int, rd_len: int, root_matching: bytes) -> bytes:
     """The QEMU harness's device tree with a GICv2m and PCIe. The root volume is matched by property: disk
     numbers change with the attached disks. rd_len 0 means no ramdisk."""
@@ -123,6 +129,8 @@ def stage_files(work: Path, out: Path, apfs_bytes: int, cryptexes: tuple[str, st
     data = files / "data"
     data.mkdir(parents=True)
     mac.provision_data(data, ssh_key, args.ip, args.hostname, args.timezone)
+    if args.serial_shell:
+        mac.root_file(data / "Library/LaunchDaemons/local.malum.serialshell.plist", plistlib.dumps(SERIAL_SHELL))
     settings = sorted(p for p in data.rglob("*") if p.is_file())
     (files / "data.list").write_text("".join(f"{p.stat().st_mode & 0o777:o} {p.relative_to(data)}\n" for p in settings))
     macho_adhoc.build(mac.APFS_GROW_SRC, work / "apfs_grow")
@@ -225,6 +233,9 @@ def main() -> int:
     ap.add_argument("--hostname")
     ap.add_argument("--timezone")
     ap.add_argument("--ip", type=ipaddress.IPv4Interface, help="static en0 address, e.g. 10.0.2.250/24")
+    ap.add_argument("--serial-shell", action="store_true",
+                    help="root shell on the serial console, WITHOUT a password: for bring-up of boards that have no "
+                         "network driver yet; anyone at the serial port is root")
     ap.add_argument("--timeout", type=int, default=3600, help="seconds for the recovery run")
     args = ap.parse_args()
     if os.geteuid() != 0:

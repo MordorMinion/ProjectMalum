@@ -7,6 +7,8 @@
  *       2. BCM2712 SDHCI v3.0 microSD block storage (`RavynPi5SDHCI` -> disk0/APFS)
  *       3. Broadcom VideoCore VII V3D 7.1.7 GPU + MMU + TFU/CSD self-tests +
  *          `RavynV3DAccelerator` / `IOAccelV3DUserClient`
+ *   - Built with MALUM_NVME_ONLY (build_malum_kext.py --nvme-only), it only starts the NVMe driver, on a
+ *     controller that the bootloader configured, at the boot-arg `malum_nvme_bar=ADDRESS`.
  *   - Proceeds straight into _IOFindBSDRoot() so APFS mounts the root volume cleanly!
  */
 
@@ -78,6 +80,7 @@ __asm__(".text\n"
         "  ldp x29, x30, [sp], #16\n"
         "  ret\n");
 
+#ifndef MALUM_NVME_ONLY
 /* The platform device already exists at bsd_init. Replace only the public
  * OSString. The device tree and the platform UUID keep their original values. */
 static void publish_board_serial() noexcept {
@@ -93,13 +96,23 @@ static void publish_board_serial() noexcept {
     if (dev) kpi_OSObject_release(reinterpret_cast<ravyn::OSObject *>(dev));
     ravyn::klog("[RAVYN-ID] Pi serial=%s IOPlatformSerialNumber=%s\n", serial, ok ? "published" : "failed");
 }
+#endif
 
 extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootNameSize, uint32_t *rootDev,
                                               uint32_t *flags) {
     static bool s_initialized = false;
+#ifndef MALUM_NVME_ONLY
     static bool s_pi5_active = false;
+#endif
     if (!s_initialized) {
         s_initialized = true;
+#ifdef MALUM_NVME_ONLY
+        uint64_t nvme_bar = 0;
+        if (kpi_PE_parse_boot_argn("malum_nvme_bar", &nvme_bar, sizeof(nvme_bar)) && nvme_bar != 0u) {
+            /* Boards whose bootloader leaves the NVMe controller configured (RK3588). */
+            if (ravyn::nvme::register_nvme_at(nvme_bar)) ravyn::udelay(300000u);
+        }
+#else
         int is_pi5 = 0;
         if (kpi_PE_parse_boot_argn("ravyn_pi5", &is_pi5, sizeof(is_pi5)) && is_pi5 == 1) {
             s_pi5_active = true;
@@ -166,8 +179,10 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
             }
             ravyn::klog("[RAVYN-PI5] BCM2712 hardware bring-up complete -> entering IOFindBSDRoot\n");
         }
+#endif
     }
     const int status = kpi_IOFindBSDRoot(rootName, rootNameSize, rootDev, flags);
+#ifndef MALUM_NVME_ONLY
     if (s_pi5_active) {
         if (rootName && rootNameSize) {
             const uint64_t root_id = ravyn::bootdev::root_resolved(rootName);
@@ -177,5 +192,6 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
         ravyn::sdhci::root_device_resolved();
         ravyn::nvme::root_device_resolved();
     }
+#endif
     return status;
 }

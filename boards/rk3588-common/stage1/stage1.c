@@ -88,7 +88,18 @@ static void put_hex(uint64_t v) {
 static void __attribute__((noreturn)) fail(const char *why) {
     puts_("[RK3588-S1] FAIL ");
     puts_(why);
-    puts_("\n");
+    puts_("\n[RK3588-S1] reset in 10 s\n");
+    uart_flush();
+    uint64_t freq, start, now;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
+    __asm__ volatile("isb; mrs %0, cntpct_el0" : "=r"(start));
+    do {
+        __asm__ volatile("isb; mrs %0, cntpct_el0" : "=r"(now));
+    } while (now - start < freq * 10u);
+    /* PSCI SYSTEM_RESET, so that a bad image on a board without anyone near it does not need a power cycle. */
+    register uint64_t x0 __asm__("x0") = 0x84000009u;
+    __asm__ volatile("smc #0" : "+r"(x0)::"x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11",
+                     "x12", "x13", "x14", "x15", "x16", "x17", "memory");
     for (;;)
         __asm__ volatile("wfe");
 }

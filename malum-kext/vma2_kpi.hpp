@@ -255,6 +255,7 @@ int kpi_IOFindBSDRoot(char *rootName, unsigned int rootNameSize, uint32_t *rootD
 int kpi_OSKextLoadKextWithIdentifier(const char *kext_id);
 
 /* OSMetaClass / OSObject */
+extern ravyn::IORecursiveLock *kpi_sKextLock;
 void *kpi_OSMetaClass_preModLoad(const char *kmodName);
 int kpi_OSMetaClass_postModLoad(void *loadHandle);
 void kpi_OSMetaClass_ctor(ravyn::OSMetaClass *self, const char *className,
@@ -901,6 +902,31 @@ template <typename Fn> inline void set_vslot(uint64_t *vptr, uint32_t slot, Fn f
 inline void install_vptr(void *obj, const uint64_t *vptr) noexcept {
     *reinterpret_cast<const uint64_t **>(obj) = vptr;
 }
+
+/* Registers metaclasses for a kext, between begin() and end(). preModLoad returns with the class lock held and
+ * postModLoad then takes OSKext's lock, while the kernel starts its own kexts with OSKext's lock held and
+ * calls preModLoad under it. Taking OSKext's lock (recursive) first keeps that order: otherwise a kext
+ * starting on another CPU at that moment deadlocks with us. */
+class ClassRegistration {
+  public:
+    explicit ClassRegistration(const char *kext_id) noexcept {
+        kpi_IORecursiveLockLock(kpi_sKextLock);
+        handle_ = kpi_OSMetaClass_preModLoad(kext_id);
+    }
+    ~ClassRegistration() { end(); }
+    ClassRegistration(const ClassRegistration &) = delete;
+    ClassRegistration &operator=(const ClassRegistration &) = delete;
+    void end() noexcept {
+        if (ended_) return;
+        ended_ = true;
+        if (handle_) kpi_OSMetaClass_postModLoad(handle_);
+        kpi_IORecursiveLockUnlock(kpi_sKextLock);
+    }
+
+  private:
+    void *handle_ = nullptr;
+    bool ended_ = false;
+};
 
 /* Custom runtime OSMetaClass storage (sizeof(OSMetaClass) == 40B; we reserve 64B). */
 struct alignas(8) CustomMetaClass {

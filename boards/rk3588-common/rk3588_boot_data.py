@@ -88,7 +88,8 @@ def _drop(dt: DeviceTree, path: str) -> None:
 
 
 def build_device_tree(stock: bytes, board: Board, mem_size: int, tc_len: int, rd_len: int = 0,
-                      random_seed: bytes | None = None, cpus: tuple[int, ...] = A55_CORES) -> bytes:
+                      random_seed: bytes | None = None, cpus: tuple[int, ...] = A55_CORES,
+                      root_matching: bytes | None = None) -> bytes:
     """cpus: hardware core numbers (MPIDR Aff1) the kernel runs on, boot CPU first. Each becomes cpuN with
     cpu-id N and reg = its core number, which the stub also puts in the virtual MPIDR's Aff0."""
     dt = DeviceTree(stock)
@@ -117,6 +118,8 @@ def build_device_tree(stock: bytes, board: Board, mem_size: int, tc_len: int, rd
         dt.put(chosen, "boot-ramdmg-size", struct.pack("<Q", rd_len))
         dt.put(chosen, "boot-ramdmg-extents", struct.pack("<QQ", RD_PA, rd_len))
         dt.put(chosen, "apfs-preboot-uuid", RD_PREBOOT_UUID)
+    if root_matching:
+        dt.put(chosen, "root-matching", root_matching)
 
     dt.set("/device-tree/product", "product-name", board.product_name.encode() + b"\x00")
     dt.set("/device-tree/product", "product-description", f"{board.product_name} running Project Malum".encode()

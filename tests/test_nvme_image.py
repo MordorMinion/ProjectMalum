@@ -84,7 +84,7 @@ class TrustCache(unittest.TestCase):
             paths[0].write_bytes(module(2, [self.C], constraint=7))
             paths[1].write_bytes(module(1, [self.A, self.C]))
             with mock.patch.object(boot_image.harness, "unwrap_trustcache", lambda raw: raw):
-                out = boot_image.merged_trustcache(paths, [self.B])
+                out = boot_image.system_root.merged_trustcache(paths, [self.B])
         self.assertEqual(struct.unpack_from("<I", out, 28)[0], 3)
         self.assertEqual(out[32:], b"".join(h + bytes([2, 0, 0, 0]) for h in (self.A, self.B, self.C)))
 

@@ -35,6 +35,7 @@ import console_16550  # noqa: E402
 import el1_fatal_report  # noqa: E402
 import gicv3_affinity  # noqa: E402
 import gicv3_timer_irq  # noqa: E402
+import system_root  # noqa: E402
 import rk3588_boot_data as rk  # noqa: E402  (also puts malum-xlate on sys.path)
 import boot_vma2_qemu as harness  # noqa: E402
 from malum_pack import BA_PA, DT_PA, EL2_PA, KC_PA, PHYS_BASE, RD_PA, TC_PA, VIRT_BASE  # noqa: E402
@@ -280,6 +281,13 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", type=Path, default=Path("build/rk3588/malum-rk3588.img"))
     ap.add_argument("--with-ramdisk", action="store_true", help=f"include {harness.RD_IMG} (M4)")
+    ap.add_argument("--system-root", type=Path, metavar="DIR",
+                    help="boot full macOS from the disk's System volume instead of a ramdisk; DIR holds the "
+                         "*.trustcache files of the installed system")
+    ap.add_argument("--trust-tool", type=Path, action="append", default=[],
+                    help="with --system-root: also trust this ad hoc signed program (apfs_grow); repeatable")
+    ap.add_argument("--kernel", type=Path, default=harness.KC_IMG,
+                    help=f"translated kernel, e.g. with build_malum_kext.py --nvme-only (default {harness.KC_IMG})")
     ap.add_argument("--mem-size", type=lambda s: int(s, 0), default=rk.MEM_SIZE)
     ap.add_argument("--reserved", type=rk.parse_region, action="append", default=[],
                     help="firmware region BASE:SIZE from the M1 report; repeatable")
@@ -297,8 +305,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--a76", action="store_true",
                     help="M5: run the kernel on the four A76 cores (the A55 hands off and runs the monitor)")
     args = ap.parse_args(argv)
+    if args.system_root and args.with_ramdisk:
+        ap.error("--system-root and --with-ramdisk exclude each other")
+    if args.trust_tool and not args.system_root:
+        ap.error("--trust-tool needs --system-root")
 
-    inputs = [rk.DT_IN, harness.KC_IMG, harness.RD_TC] + ([harness.RD_IMG] if args.with_ramdisk else [])
+    inputs = [rk.DT_IN, args.kernel, *args.trust_tool] + ([] if args.system_root else [harness.RD_TC]) + ([harness.RD_IMG] if args.with_ramdisk else [])
     for path in inputs:
         if not path.is_file():
             raise SystemExit(f"missing input {path}: see malum-xlate/README.md, Booting in QEMU")
@@ -308,14 +320,16 @@ def main(argv: list[str] | None = None) -> int:
     rd_len = len(ramdisk) if ramdisk is not None else 0
     try:
         rk.check_layout(args.mem_size, rd_len, args.reserved)
-        tc_blob = harness.build_trustcache()
-        kernel = gicv3_timer_irq.patch_image(harness.KC_IMG.read_bytes())
+        tc_blob = (system_root.build_trustcache(args.system_root, args.trust_tool) if args.system_root
+                   else harness.build_trustcache())
+        kernel = gicv3_timer_irq.patch_image(args.kernel.read_bytes())
         if args.a76:
             kernel = gicv3_affinity.patch_image(kernel)
         kernel = (console_16550.patch_image_ring(el1_fatal_report.patch_image(kernel), kernel_va(RAMLOG_TEXT_PA))
                   if args.ramlog else console_16550.patch_image(kernel))
         dt_blob = rk.build_device_tree(rk.DT_IN.read_bytes(), rk.ORANGEPI_5_PLUS, args.mem_size, len(tc_blob), rd_len,
-                                       cpus=rk.A76_CORES if args.a76 else rk.A55_CORES)
+                                       cpus=rk.A76_CORES if args.a76 else rk.A55_CORES,
+                                       root_matching=system_root.ROOT_MATCH_SYSTEM if args.system_root else None)
         boot_args = rk.build_boot_args(len(dt_blob), args.mem_size, rd_len, args.extra_args)
         target = a76(RK3588) if args.a76 else RK3588
         stage1, plan_offset, bss_end = build_stage1(target, work)
