@@ -1,0 +1,59 @@
+Patch to HakiOS/DarwinTV src/compiler/air/air_metal.c (MIT, commit 14c2b4894156ecd74c9a6cb4854db53e2a293688) for
+build_rwa_software.sh. Apply with `patch -p1` in the Mesa source, after 0003.
+
+Why: malum_gpud asks for a pipeline and then for the textures of its fragment shader. The second call translated the
+shader again, which was half of the time the daemon needs before the first picture. It now uses the translation cache
+that rwa_render_create fills. The cache holds 256 translations instead of 32, so that a pipeline used with another
+target format later finds its shaders there too.
+
+--- a/src/compiler/air/air_metal.c
++++ b/src/compiler/air/air_metal.c
+@@ -6114,6 +6114,11 @@
+  * declares would have holes exactly where a reader would most want a row. The cost of
+  * the extra translation is one shader per query, which is nothing beside a draw.
+  */
++static nir_shader *
++air_to_nir_kept(void *mem_ctx, const void *bitcode, size_t size, const char *entry,
++                const struct air_to_nir_options *opts, const nir_shader_compiler_options *nir_options,
++                struct air_shader_info *info, const char **error);
++
+ int
+ rwa_module_textures(struct rwa_device *device, const void *bitcode, size_t size,
+                     const char *entry, struct rwa_texture_decl *out, unsigned max,
+@@ -6146,14 +6151,21 @@
+    struct air_constant_value *constants;
+    unsigned num_constants =
+       module_constants(mem_ctx, bitcode, size, &constants);
++   struct air_linked_function *linked;
++   unsigned num_linked = module_linked(mem_ctx, bitcode, &linked);
++   /* the options rwa_render_create takes a fragment stage with, so that asking for the textures of
++    * a pipeline just made does not translate its shader a second time */
+    const struct air_to_nir_options options = {
+       .constants = constants,
+       .num_constants = num_constants,
++      .linked = linked,
++      .num_linked = num_linked,
++      .sample_count = device->software ? 1 : 0,
+    };
+    struct air_shader_info info = { 0 };
+-   const char *error;
+-   nir_shader *nir = air_to_nir(mem_ctx, bitcode, size, entry, &options,
+-                                device->nir_options, &info, &error);
++   const char *error = NULL;
++   nir_shader *nir = air_to_nir_kept(mem_ctx, bitcode, size, entry, &options,
++                                     device->nir_options, &info, &error);
+    if (!nir) {
+       say(why, why_size, "%s", error ? error : "the module could not be translated");
+       ralloc_free(mem_ctx);
+@@ -7116,9 +7128,9 @@
+  * function of the module's bytes, the function's name, the constants and linked functions
+  * registered for those bytes, and the screen's NIR options, so that is the key; the NIR and the
+  * interface it came with are kept under a context of the cache's own and handed back as copies.
+- * Thirty-two of them, the oldest given up first.
++ * The oldest is given up first; a desktop with its applications uses about 150.
+  */
+-#define TRANSLATION_CACHE 32
++#define TRANSLATION_CACHE 256
+ struct translation_entry {
+    blake3_hash key;
+    void *mem;                     /* the entry's own: its NIR and its info's arrays */

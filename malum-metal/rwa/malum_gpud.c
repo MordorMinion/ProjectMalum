@@ -65,7 +65,7 @@ struct rcache {
     char why[600];
 };
 static struct rcache rcaches[512];
-static unsigned nrcache, nwarm;
+static unsigned nrcache, nwarm, warmed, warm_refused; /* the last two: under pipeline_lock */
 static pthread_mutex_t pipeline_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t pipeline_work = PTHREAD_COND_INITIALIZER;
 
@@ -531,7 +531,7 @@ static const struct pipe_ent *find_pipeline(const char *label) {
     return NULL;
 }
 
-/* The entries never move, and the worker alone writes build results before publishing PIPE_READY. */
+/* The entries never move, and the worker that builds one writes its results before publishing PIPE_READY. */
 static struct rcache *pipeline_slot(const struct pipe_ent *pipeline, unsigned fmt) {
     for (unsigned i = 0; i < nrcache; i++)
         if (rcaches[i].pipeline == pipeline && rcaches[i].fmt == fmt) return &rcaches[i];
@@ -594,7 +594,6 @@ static struct rcache *queued_pipeline(void) {
 
 static void *pipeline_worker(void *unused) {
     (void)unused;
-    unsigned warmed = 0, refused = 0;
     double start = now_ms();
     pthread_mutex_lock(&pipeline_lock);
     for (;;) {
@@ -606,35 +605,40 @@ static void *pipeline_worker(void *unused) {
         rc->state = PIPE_BUILDING;
         pthread_mutex_unlock(&pipeline_lock);
         build_pipeline(rc);
+        pthread_mutex_lock(&pipeline_lock);
+        rc->state = PIPE_READY;
         if (rc->warm) {
             if (rc->r)
                 warmed++;
             else {
-                refused++;
+                warm_refused++;
                 printf("warm %s fmt %u: %s\n", rc->pipeline->label, rc->fmt, rc->why);
             }
-            if (warmed + refused == nwarm)
-                printf("warmed %u pipelines (%u refused) in %.1f s\n", warmed, refused,
+            if (warmed + warm_refused == nwarm)
+                printf("warmed %u pipelines (%u refused) in %.1f s\n", warmed, warm_refused,
                        (now_ms() - start) / 1e3);
         }
-        pthread_mutex_lock(&pipeline_lock);
-        rc->state = PIPE_READY;
     }
     return NULL;
 }
 
-static int start_pipeline_worker(void) {
+/* One worker for each core: AIR translation, nearly all of the work, takes no lock. */
+static int start_pipeline_workers(void) {
     for (unsigned i = 0; i < npipes; i++) {
         const struct pipe_ent *pe = find_pipeline(pipes[i].label);
         unsigned fmt = pipes[i].shape.color_format[0] ? pipes[i].shape.color_format[0] : 80;
         pipeline_slot(pe, fmt)->warm = 1; /* at most npipes entries, fewer than the cache capacity */
     }
     nwarm = nrcache;
-    pthread_t worker;
-    int error = pthread_create(&worker, NULL, pipeline_worker, NULL);
-    if (error) {
-        fprintf(stderr, "pipeline worker: %s\n", strerror(error));
-        return -1;
+    long cores = sysconf(_SC_NPROCESSORS_ONLN);
+    for (long i = 0; i < (cores < 1 ? 1 : cores > 8 ? 8 : cores); i++) {
+        pthread_t worker;
+        int error = pthread_create(&worker, NULL, pipeline_worker, NULL);
+        if (error) {
+            fprintf(stderr, "pipeline worker: %s\n", strerror(error));
+            if (i == 0) return -1;
+            break;
+        }
     }
     return 0;
 }
@@ -1159,7 +1163,7 @@ int main(int argc, char **argv) {
 
     close(ffd);
     rwa_set_pipe_lock(pipe_enter, pipe_leave);
-    if (start_pipeline_worker()) return 1;
+    if (start_pipeline_workers()) return 1;
     printf("listening on %s / %s\n", MG_REQ, MG_REP);
     for (;;) {
         int rq = open(MG_REQ, O_RDONLY);

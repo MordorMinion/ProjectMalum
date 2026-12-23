@@ -10,7 +10,7 @@
 # Tools: ninja, and in PATH or a venv: meson, mako, pyyaml, packaging, ziglang 0.17.1 (pip).
 # MESA_SRC is Mesa dba445e0f6bb2e3c8b271dbe20f0bb782d1b920c with DarwinTV's tools/gpu/mesa-patches 0004 and 0006
 # applied and its tools/gpu/air copied to src/compiler/air (elkir0/darwintv, commit in ../air/build_air_host.sh; MIT)
-# with patches/0002-llvmpipe-framebuffer-fetch.patch and patches/0003-software-fence-timeout.patch applied to that.
+# with patches/0002-*.patch to patches/0005-*.patch applied to that, in this order.
 # Result: $WORK/malum_gpud. Run it with RWA_SOFTWARE=1.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -25,7 +25,7 @@ fi
 MESA_SRC=$(cd "$MESA_SRC" && pwd)
 AIR=$MESA_SRC/src/compiler/air
 [ -f "$AIR/air_metal.c" ] || { echo "MESA_SRC has no src/compiler/air (see the top of this script)" >&2; exit 1; }
-mkdir -p "$WORK/bin" "$WORK/pc" "$WORK/obj"
+mkdir -p "$WORK/bin" "$WORK/pc" "$WORK/obj" "$WORK/lib"
 WORK=$(cd "$WORK" && pwd)
 PY=$(command -v python3)
 for tool in cc c++ ar ranlib; do
@@ -34,6 +34,17 @@ for tool in cc c++ ar ranlib; do
     printf '#!/bin/sh\nexec %q -m ziglang %s %s "$@"\n' "$PY" "$tool" "$target" > "$WORK/bin/z$tool"
     chmod +x "$WORK/bin/z$tool"
 done
+# Zig has zlib's header but no stub for the system library. Mesa compresses its shader cache with it.
+cat > "$WORK/lib/libz.tbd" <<'TBD'
+--- !tapi-tbd
+tbd-version: 4
+targets: [ arm64-macos ]
+install-name: '/usr/lib/libz.1.dylib'
+exports:
+  - targets: [ arm64-macos ]
+    symbols: [ _crc32, _deflate, _deflateEnd, _deflateInit_, _deflateBound, _compressBound, _inflate, _inflateEnd, _inflateInit_ ]
+...
+TBD
 printf 'Name: zlib\nDescription: the system libz\nVersion: 1.2.12\nLibs:\nCflags:\n' > "$WORK/pc/zlib.pc"
 cat > "$WORK/cross.ini" <<INI
 [binaries]
@@ -59,7 +70,7 @@ B=$WORK/mesa
 [ -f "$B/build.ninja" ] || PKG_CONFIG_LIBDIR="$WORK/pc" meson setup "$B" "$MESA_SRC" --cross-file "$WORK/cross.ini" \
     -Dgallium-drivers=$DRIVERS -Dvulkan-drivers= -Dplatforms= -Dglx=disabled -Degl=disabled -Dgbm=disabled \
     -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Dllvm=$LLVM_OPT -Dshared-llvm=disabled -Dvideo-codecs= -Dzstd=disabled \
-    -Dexpat=disabled -Dshader-cache=disabled -Dvalgrind=disabled -Dlibunwind=disabled -Dbuildtype=release
+    -Dexpat=disabled -Dshader-cache=enabled -Dvalgrind=disabled -Dlibunwind=disabled -Dbuildtype=release
 LIBS=("${RASTER_LIB[@]}" src/compiler/air/libair.a src/gallium/drivers/softpipe/libsoftpipe.a src/gallium/winsys/sw/null/libws_null.a
       src/gallium/auxiliary/libgallium.a src/compiler/nir/libnir.a src/compiler/libcompiler.a src/util/libmesa_util.a
       src/util/libxmlconfig.a src/util/blake3/libblake3.a src/c11/impl/libmesa_util_c11.a)
@@ -76,5 +87,6 @@ CF=(-O2 -std=gnu11 -Wall -Wno-unused-function -Wno-unused-variable -Wno-unused-b
     -fno-trapping-math "${RASTER_DEF[@]}" "${DEFS[@]}" "${INC[@]}")
 "$WORK/bin/zcc" "${CF[@]}" -c "$AIR/air_metal.c" -o "$WORK/obj/air_metal.o"
 "$WORK/bin/zcc" "${CF[@]}" -c "$HERE/malum_gpud.c" -o "$WORK/obj/malum_gpud.o"
-"$WORK/bin/zc++" "$WORK/obj/malum_gpud.o" "$WORK/obj/air_metal.o" "${LIBS[@]/#/$B/}" "${LLVM_LIBS[@]}" -o "$WORK/malum_gpud"
+"$WORK/bin/zc++" "$WORK/obj/malum_gpud.o" "$WORK/obj/air_metal.o" "${LIBS[@]/#/$B/}" "${LLVM_LIBS[@]}" -L"$WORK/lib" -lz \
+    -o "$WORK/malum_gpud"
 echo "built $WORK/malum_gpud"

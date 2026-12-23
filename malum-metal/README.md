@@ -57,6 +57,11 @@ To start the desktop at boot, install `rwa/desktop/`: `start-desktop.sh` (mode 7
 compiled the manifest, and then starts it. If the daemon is not ready after five minutes there is no desktop; the reason
 is in `/var/log/malum-desktop.log` and `/tmp/gpud.log`.
 
+`gpud.plist` keeps llvmpipe's compiled shaders in `/usr/local/malum/cache` (`MESA_SHADER_CACHE_DIR`; make the directory
+first, owned by root). They belong to one build of the daemon: after an update the first login compiles them again. On
+the board above, with 130 pipelines, the daemon is ready 6.7 s after its start instead of 30.7 s, and draws that took
+more than 200 ms during a login went from 76 (47 s in all) to 12 (16 s).
+
 Tested on an Orange Pi 5 Plus with macOS 27.2.1: login window, menu bar, Dock, widgets and one application window, with
 no refusals. Known faults: the glass of the login clock is grey, and the default (video) wallpaper stays black (a still
 picture works). Not

@@ -1,0 +1,84 @@
+Patch to Mesa dba445e0f6bb2e3c8b271dbe20f0bb782d1b920c (MIT) for build_rwa_software.sh with llvmpipe. Apply with
+`patch -p1` in the Mesa source.
+
+Why: the disk cache missed for shaders that were in it. llvmpipe keys a fragment shader variant by its state and the
+shader's NIR, but compiling a variant changes that NIR (nir_convert_from_ssa and others in lp_bld_nir_soa.c), and a
+variant found in the cache is not compiled. The key of the second variant of a shader therefore depended on whether the
+first had been in the cache. The NIR's hash is now taken once, when the shader is created.
+
+--- a/src/gallium/drivers/llvmpipe/lp_state_fs.c
++++ b/src/gallium/drivers/llvmpipe/lp_state_fs.c
+@@ -3868,26 +3868,32 @@
+ }
+ 
+ 
++/* To be called before the first variant is compiled: that changes the NIR. */
++static void
++lp_fs_hash_nir(struct lp_fragment_shader *shader)
++{
++   struct blob blob;
++   blake3_hasher ctx;
++
++   blob_init(&blob);
++   nir_serialize(&blob, shader->base.ir.nir, true);
++   _mesa_blake3_init(&ctx);
++   _mesa_blake3_update(&ctx, blob.data, blob.size);
++   _mesa_blake3_final(&ctx, shader->nir_blake3);
++   blob_finish(&blob);
++}
++
++
+ static void
+ lp_fs_get_ir_cache_key(struct lp_fragment_shader_variant *variant,
+                        unsigned char ir_blake3_cache_key[BLAKE3_KEY_LEN])
+ {
+-   struct blob blob = { 0 };
+-   unsigned ir_size;
+-   void *ir_binary;
+-
+-   blob_init(&blob);
+-   nir_serialize(&blob, variant->shader->base.ir.nir, true);
+-   ir_binary = blob.data;
+-   ir_size = blob.size;
+-
+    blake3_hasher ctx;
++
+    _mesa_blake3_init(&ctx);
+    _mesa_blake3_update(&ctx, &variant->key, variant->shader->variant_key_size);
+-   _mesa_blake3_update(&ctx, ir_binary, ir_size);
++   _mesa_blake3_update(&ctx, variant->shader->nir_blake3, BLAKE3_KEY_LEN);
+    _mesa_blake3_final(&ctx, ir_blake3_cache_key);
+-
+-   blob_finish(&blob);
+ }
+ 
+ 
+@@ -4177,6 +4183,8 @@
+    nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
+    nir_tgsi_scan_shader(nir, &shader->info.base, true);
+    shader->info.num_texs = shader->info.base.opcode_count[TGSI_OPCODE_TEX];
++
++   lp_fs_hash_nir(shader);
+ 
+    llvmpipe_register_shader(pipe, &shader->base);
+ 
+--- a/src/gallium/drivers/llvmpipe/lp_state_fs.h
++++ b/src/gallium/drivers/llvmpipe/lp_state_fs.h
+@@ -32,6 +32,7 @@
+ 
+ #include "util/list.h"
+ #include "util/compiler.h"
++#include "util/mesa-blake3.h"
+ #include "util/u_shader_variant_cache.h"
+ #include "pipe/p_state.h"
+ #include "gallivm/lp_bld_sample.h" /* for struct lp_sampler_static_state */
+@@ -195,6 +196,9 @@
+    unsigned no;
+    unsigned variants_created;
+ 
++   /** Hash of the NIR as it was before any variant was compiled, for the disk cache */
++   unsigned char nir_blake3[BLAKE3_KEY_LEN];
++
+    /** Fragment shader input interpolation info */
+    struct lp_shader_input inputs[PIPE_MAX_SHADER_INPUTS];
+ };
