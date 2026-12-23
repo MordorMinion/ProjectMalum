@@ -50,8 +50,16 @@ Set these for WindowServer (`launchctl setenv NAME 1` before it starts):
 The manifest must hold every pipeline a screen uses. The daemon logs `refusal: … no pipeline in the manifest` for the
 others; the plug-in has recorded them by then, so make the manifest again with `rwa/mk_manifest.py`.
 
+To start the desktop at boot, install `rwa/desktop/`: `start-desktop.sh` (mode 755) and `gpud.plist` in
+`/usr/local/malum/` next to `malum_gpud` and the manifest (`pipelines.txt`), and `org.malum.desktop.plist` in
+`/Library/LaunchDaemons/`, all owned by root:wheel. Disable WindowServer once with
+`launchctl disable system/com.apple.WindowServer`; the script sets the variables above, waits until the daemon has
+compiled the manifest, and then starts it. If the daemon is not ready after five minutes there is no desktop; the reason
+is in `/var/log/malum-desktop.log` and `/tmp/gpud.log`.
+
 Tested on an Orange Pi 5 Plus with macOS 27.2.1: login window, menu bar, Dock, widgets and one application window, with
-no refusals. Known faults: the glass of the login clock is grey, and the default (video) wallpaper stays black. Not
+no refusals. Known faults: the glass of the login clock is grey, and the default (video) wallpaper stays black (a still
+picture works). Not
 tested: longer use, video, applications that use Metal themselves.
 
 ## Hardware Pipeline Features

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>Label</key><string>org.malum.gpud</string>
+<key>ProgramArguments</key><array><string>/usr/local/malum/malum_gpud</string>
+<string>/System/Library/Frameworks/QuartzCore.framework/Resources/default.metallib</string>
+<string>/usr/local/malum/pipelines.txt</string></array>
+<key>EnvironmentVariables</key><dict><key>RWA_SOFTWARE</key><string>1</string></dict>
+<key>RunAtLoad</key><true/><key>ProcessType</key><string>Interactive</string>
+<key>StandardOutPath</key><string>/tmp/gpud.log</string><key>StandardErrorPath</key><string>/tmp/gpud.log</string>
+</dict></plist>
