@@ -38,12 +38,21 @@ For boards whose GPU has no driver yet (RK3588), `rwa/build_rwa_software.sh` bui
 after `rwa/build_llvm_macos.sh` has cross-built LLVM. Start it with `RWA_SOFTWARE=1`, and WindowServer once its log
 says `warmed`: draws that arrive before that are refused, and CoreAnimation does not repeat them.
 
-Set `CA_DISABLE_GENERIC_SHADERS=1` for WindowServer (`launchctl setenv` before it starts). Otherwise CoreAnimation
-draws with its general shader (`…_Xghfc`) until a specialised one is ready, and llvmpipe needs longer to compile that
-one than the plug-in waits for a reply. Leave the `_Xghfc` pipelines out of the manifest.
+Set these for WindowServer (`launchctl setenv NAME 1` before it starts):
 
-Tested on an Orange Pi 5 Plus: the login window is drawn, with small faults in the clock's digits. Not tested: the
-desktop beyond the menu bar, video, applications that use Metal themselves.
+- `CA_DISABLE_GENERIC_SHADERS`: otherwise CoreAnimation draws with its general shader (`…_Xghfc`) until a specialised
+  one is ready, and llvmpipe needs longer to compile that one than the plug-in waits for a reply. Leave the `_Xghfc`
+  pipelines out of the manifest.
+- `CA_DISABLE_BACKDROP_COMPUTE`, `CA_DISABLE_COMPUTE_BLUR`, `CA_DISABLE_COMPUTE_CLASSIC_VAR_BLUR`,
+  `CA_DISABLE_COMPUTE_COPY_BASE_MIP`, `CA_DISABLE_COMPUTE_DOWNSAMPLE_BLUR`, `CA_DISABLE_LUMA_COMPUTE`: the daemon runs no
+  compute kernels. With these CoreAnimation blurs with render passes; without them blurred areas hold garbage.
+
+The manifest must hold every pipeline a screen uses. The daemon logs `refusal: … no pipeline in the manifest` for the
+others; the plug-in has recorded them by then, so make the manifest again with `rwa/mk_manifest.py`.
+
+Tested on an Orange Pi 5 Plus with macOS 27.2.1: login window, menu bar, Dock, widgets and one application window, with
+no refusals. Known faults: the glass of the login clock is grey, and the default (video) wallpaper stays black. Not
+tested: longer use, video, applications that use Metal themselves.
 
 ## Hardware Pipeline Features
 
