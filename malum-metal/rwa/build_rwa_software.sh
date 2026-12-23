@@ -1,0 +1,80 @@
+#!/bin/bash
+# Project Malum: build malum_gpud for arm64 macOS with one of Mesa's CPU rasterizers and no GPU driver, for boards whose GPU
+# has no driver yet. No macOS SDK is needed: Zig brings the macOS headers and libraries.
+#
+#   MESA_SRC=<Mesa checkout, prepared as below>  WORK=<build dir>  ./build_rwa_software.sh
+#
+# With LLVM_CONFIG=<build_llvm_macos.sh's llvm-config> it uses llvmpipe, else softpipe, which is far slower and draws
+# parts of the login window wrongly.
+#
+# Tools: ninja, and in PATH or a venv: meson, mako, pyyaml, packaging, ziglang 0.17.1 (pip).
+# MESA_SRC is Mesa dba445e0f6bb2e3c8b271dbe20f0bb782d1b920c with DarwinTV's tools/gpu/mesa-patches 0004 and 0006
+# applied and its tools/gpu/air copied to src/compiler/air (elkir0/darwintv, commit in ../air/build_air_host.sh; MIT)
+# with patches/0002-llvmpipe-framebuffer-fetch.patch and patches/0003-software-fence-timeout.patch applied to that.
+# Result: $WORK/malum_gpud. Run it with RWA_SOFTWARE=1.
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+: "${MESA_SRC:?set MESA_SRC}" "${WORK:?set WORK}"
+DRIVERS=softpipe LLVM_OPT=disabled LLVM_LIBS=() RASTER_DEF=(-DGALLIUM_SOFTPIPE) RASTER_LIB=()
+if [ -n "${LLVM_CONFIG:-}" ]; then
+    DRIVERS=softpipe,llvmpipe LLVM_OPT=enabled RASTER_DEF+=(-DGALLIUM_LLVMPIPE)
+    RASTER_LIB=(src/gallium/drivers/llvmpipe/libllvmpipe.a)
+    read -ra LLVM_LIBS <<< "$("$LLVM_CONFIG" --ldflags) $("$LLVM_CONFIG" --libs engine bitwriter mcdisassembler core \
+        executionengine scalaropts transformutils instcombine coroutines mcjit orcjit native | tr '\n' ' ')"
+fi
+MESA_SRC=$(cd "$MESA_SRC" && pwd)
+AIR=$MESA_SRC/src/compiler/air
+[ -f "$AIR/air_metal.c" ] || { echo "MESA_SRC has no src/compiler/air (see the top of this script)" >&2; exit 1; }
+mkdir -p "$WORK/bin" "$WORK/pc" "$WORK/obj"
+WORK=$(cd "$WORK" && pwd)
+PY=$(command -v python3)
+for tool in cc c++ ar ranlib; do
+    target=
+    case $tool in cc | c++) target='-target aarch64-macos.15.0' ;; esac
+    printf '#!/bin/sh\nexec %q -m ziglang %s %s "$@"\n' "$PY" "$tool" "$target" > "$WORK/bin/z$tool"
+    chmod +x "$WORK/bin/z$tool"
+done
+printf 'Name: zlib\nDescription: the system libz\nVersion: 1.2.12\nLibs:\nCflags:\n' > "$WORK/pc/zlib.pc"
+cat > "$WORK/cross.ini" <<INI
+[binaries]
+c = '$WORK/bin/zcc'
+cpp = '$WORK/bin/zc++'
+objc = '$WORK/bin/zcc'
+ar = '$WORK/bin/zar'
+ranlib = '$WORK/bin/zranlib'
+pkg-config = 'pkg-config'
+${LLVM_CONFIG:+llvm-config = '$LLVM_CONFIG'}
+[properties]
+pkg_config_libdir = '$WORK/pc'
+needs_exe_wrapper = true
+[host_machine]
+system = 'darwin'
+subsystem = 'macos'
+kernel = 'xnu'
+cpu_family = 'aarch64'
+cpu = 'arm64'
+endian = 'little'
+INI
+B=$WORK/mesa
+[ -f "$B/build.ninja" ] || PKG_CONFIG_LIBDIR="$WORK/pc" meson setup "$B" "$MESA_SRC" --cross-file "$WORK/cross.ini" \
+    -Dgallium-drivers=$DRIVERS -Dvulkan-drivers= -Dplatforms= -Dglx=disabled -Degl=disabled -Dgbm=disabled \
+    -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Dllvm=$LLVM_OPT -Dshared-llvm=disabled -Dvideo-codecs= -Dzstd=disabled \
+    -Dexpat=disabled -Dshader-cache=disabled -Dvalgrind=disabled -Dlibunwind=disabled -Dbuildtype=release
+LIBS=("${RASTER_LIB[@]}" src/compiler/air/libair.a src/gallium/drivers/softpipe/libsoftpipe.a src/gallium/winsys/sw/null/libws_null.a
+      src/gallium/auxiliary/libgallium.a src/compiler/nir/libnir.a src/compiler/libcompiler.a src/util/libmesa_util.a
+      src/util/libxmlconfig.a src/util/blake3/libblake3.a src/c11/impl/libmesa_util_c11.a)
+ninja -C "$B" "${LIBS[@]}"
+
+INC=(-I"$HERE/.." -I"$AIR" -I"$MESA_SRC/include" -I"$MESA_SRC/src" -I"$MESA_SRC/src/gallium/include"
+     -I"$MESA_SRC/src/gallium/auxiliary" -I"$MESA_SRC/src/gallium/winsys/sw" -I"$MESA_SRC/src/gallium/winsys"
+     -I"$MESA_SRC/src/gallium/drivers" -I"$MESA_SRC/src/compiler" -I"$MESA_SRC/src/compiler/nir" -I"$B/src"
+     -I"$B/src/util" -I"$B/src/compiler" -I"$B/src/compiler/nir" -I"$B/src/gallium/auxiliary")
+# Mesa's own -D set: struct layouts in nir.h depend on it.
+mapfile -t DEFS < <(ninja -C "$B" -t commands src/gallium/drivers/softpipe/libsoftpipe.a |
+    grep -m1 'sp_context.c.o' | tr ' ' '\n' | grep -E '^-D' | grep -v PACKAGE_VERSION | sort -u)
+CF=(-O2 -std=gnu11 -Wall -Wno-unused-function -Wno-unused-variable -Wno-unused-but-set-variable -fno-math-errno
+    -fno-trapping-math "${RASTER_DEF[@]}" "${DEFS[@]}" "${INC[@]}")
+"$WORK/bin/zcc" "${CF[@]}" -c "$AIR/air_metal.c" -o "$WORK/obj/air_metal.o"
+"$WORK/bin/zcc" "${CF[@]}" -c "$HERE/malum_gpud.c" -o "$WORK/obj/malum_gpud.o"
+"$WORK/bin/zc++" "$WORK/obj/malum_gpud.o" "$WORK/obj/air_metal.o" "${LIBS[@]/#/$B/}" "${LLVM_LIBS[@]}" -o "$WORK/malum_gpud"
+echo "built $WORK/malum_gpud"

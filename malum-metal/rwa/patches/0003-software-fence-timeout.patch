@@ -1,0 +1,30 @@
+Patch to HakiOS/DarwinTV src/compiler/air/air_metal.c (MIT), after 0002, for build_rwa_software.sh. Apply with
+`patch -p1` in the Mesa source.
+
+Why: a draw that takes over two seconds is refused as if the GPU had hung. On a busy board (load 80 at login)
+llvmpipe exceeded that and finished draws were thrown away. 15 s stays below the plug-in's 20 s reply timeout.
+
+--- a/src/compiler/air/air_metal.c
++++ b/src/compiler/air/air_metal.c
+@@ -83,6 +83,8 @@
+  * of the boot, so every later dispatch would be vacuous too (docs/air.md section 5).
+  */
+ #define RWA_FENCE_TIMEOUT_NS 2000000000ull
++/* A CPU rasterizer competes with everything else on the machine; its fence always signals in the end. */
++#define RWA_SOFTWARE_FENCE_TIMEOUT_NS 15000000000ull
+ 
+ /* How many texture slots a dispatch fills, and the bound is not Gallium's 32: sixteen
+  * is where air_run stops, by name, and that refusal is what keeps freedreno's own
+@@ -4458,10 +4460,10 @@
+    }
+ 
+    bool done = device->screen->fence_finish(device->screen, NULL, fence,
+-                                            RWA_FENCE_TIMEOUT_NS);
++                                            device->software ? RWA_SOFTWARE_FENCE_TIMEOUT_NS : RWA_FENCE_TIMEOUT_NS);
+    device->screen->fence_reference(device->screen, &fence, NULL);
+    if (!done) {
+-      say(why, why_size, "the GPU did not finish the %s within two seconds. Anything in "
++      say(why, why_size, "the GPU did not finish the %s in time. Anything in "
+                          "the buffers is what was put there, not what the shader "
+                          "computed. The likeliest reason is the shader's input: a "
+                          "kernel whose buffers carry counts, indices or sentinels, "

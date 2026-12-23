@@ -1,0 +1,55 @@
+Patch to HakiOS/DarwinTV src/compiler/air/air_metal.c (MIT, commit 14c2b4894156ecd74c9a6cb4854db53e2a293688) for
+build_rwa_software.sh with llvmpipe. Apply with `patch -p1` in the Mesa source.
+
+Why: CoreAnimation's general shader reads the framebuffer. The translation leaves that read as load_output, which
+llvmpipe's NIR compiler does not handle (NULL dereference). It does handle a load of the output variable, and it reads
+the target itself, so the copy of the attachment that softpipe needs is not made.
+
+--- a/src/compiler/air/air_metal.c
++++ b/src/compiler/air/air_metal.c
+@@ -1146,6 +1146,27 @@
+    return true;
+ }
+ 
++/* LLVMPIPE ONLY: the same fetch as a load of the output variable, the form gallivm's fb_fetch takes; it has no case
++ * for load_output and dereferences NULL. Coherent per fragment, so no copy of the attachment is needed. */
++static bool
++lp_fbfetch_instr(nir_builder *b, nir_intrinsic_instr *intr, void *data)
++{
++   if (intr->intrinsic != nir_intrinsic_load_output || !nir_intrinsic_io_semantics(intr).fb_fetch_output)
++      return false;
++   nir_variable *var =
++      nir_find_variable_with_location(b->shader, nir_var_shader_out, nir_intrinsic_io_semantics(intr).location);
++   if (!var || glsl_get_vector_elements(var->type) < nir_intrinsic_component(intr) + intr->def.num_components)
++      return false;
++   var->data.fb_fetch_output = true;
++   b->cursor = nir_before_instr(&intr->instr);
++   nir_def *v = nir_channels(b, nir_load_var(b, var),
++                             BITFIELD_MASK(intr->def.num_components) << nir_intrinsic_component(intr));
++   if (v->bit_size != intr->def.bit_size)
++      v = nir_f2fN(b, v, intr->def.bit_size);
++   nir_def_replace(&intr->def, v);
++   return true;
++}
++
+ /* which attachments a fragment stage reads with a framebuffer fetch, one bit each */
+ static unsigned
+ fbfetch_mask(nir_shader *nir)
+@@ -1318,6 +1339,8 @@
+       NIR_PASS(_, nir, nir_lower_io, nir_var_shader_in | nir_var_shader_out,
+                type_size_vec4, nir_lower_io_use_interpolated_input_intrinsics);
+    if (screen->finalize_nir && strncmp(screen->get_name(screen), "llvmpipe", 8) == 0) {
++      if (nir->info.stage == MESA_SHADER_FRAGMENT)
++         NIR_PASS(_, nir, nir_shader_intrinsics_pass, lp_fbfetch_instr, nir_metadata_control_flow, NULL);
+       NIR_PASS(_, nir, nir_shader_alu_pass, lp_split_ffma, nir_metadata_control_flow, NULL);
+       /* llvmpipe compiles the bound samplers' states into the shader variant, for the
+        * samplers info.samplers_used names; one it does not name samples with defaults
+@@ -8851,7 +8874,7 @@
+    lib_pipe_enter();
+    locked = true;
+    double t_cso = cost_now_ms();
+-   if (device->software)
++   if (device->software && !strcmp(device->screen->get_name(device->screen), "softpipe"))
+       render->sw_fbfetch = fbfetch_mask(fs);
+    render->fs_cso = make_stage_cso(device, fs, render->frag_sw_pair, why, why_size);
+    render->times_ms[3] = cost_now_ms() - t_cso;

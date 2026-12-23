@@ -32,6 +32,19 @@ See [AIR tools and licensing](air/README.md) for the source. When both ends nego
 texture releases, the daemon keeps offscreen render targets across presents until their Metal
 textures are released. Older peers use the original wire behavior.
 
+### Without a GPU driver (CPU rasterizer)
+
+For boards whose GPU has no driver yet (RK3588), `rwa/build_rwa_software.sh` builds the daemon with Mesa's llvmpipe,
+after `rwa/build_llvm_macos.sh` has cross-built LLVM. Start it with `RWA_SOFTWARE=1`, and WindowServer once its log
+says `warmed`: draws that arrive before that are refused, and CoreAnimation does not repeat them.
+
+Set `CA_DISABLE_GENERIC_SHADERS=1` for WindowServer (`launchctl setenv` before it starts). Otherwise CoreAnimation
+draws with its general shader (`…_Xghfc`) until a specialised one is ready, and llvmpipe needs longer to compile that
+one than the plug-in waits for a reply. Leave the `_Xghfc` pipelines out of the manifest.
+
+Tested on an Orange Pi 5 Plus: the login window is drawn, with small faults in the clock's digits. Not tested: the
+desktop beyond the menu bar, video, applications that use Metal themselves.
+
 ## Hardware Pipeline Features
 
 - **Real Hardware 3D:** Perspective-correct bilinear texturing, per-pixel Blinn-Phong specular lighting, hardware 32-bit float Z-buffer (`EARLY_Z_DIRECTION_LT_LE`), hardware backface culling, and hardware alpha blending.

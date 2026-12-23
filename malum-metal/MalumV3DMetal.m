@@ -2488,12 +2488,14 @@ static void malum_log_spec(uint32_t lib, id base, id spec, id vals) {
     snprintf(line, sizeof(line), "spec L%u base=%s name=%s vals=%s n=%u", lib, b ? b : "-", sp ? sp : "-",
              vals ? object_getClassName(vals) : "nil", e ? e->n : 0u);
     malum_shader_index(line);
-    if (vals && (!e || e->n == 0u) && [vals respondsToSelector:@selector(description)]) {
+    /* The object's own description, also when the setters recorded something: that record goes by address, and a
+     * reused address still holds what an earlier object was given. */
+    if (vals && [vals respondsToSelector:@selector(description)]) {
         id d = [vals performSelector:@selector(description)];
         const char *ds =
             (d && [d respondsToSelector:@selector(UTF8String)]) ? [(NSString *)d UTF8String] : NULL;
-        if (ds) {
-            malum_dump_text("spec", sp ? sp : (b ? b : "x"), ds);
+        if (ds) malum_dump_text("spec", sp ? sp : (b ? b : "x"), ds);
+        if (ds && (!e || e->n == 0u)) {
             /* one line per 280 bytes, newlines flattened */
             size_t dl = strlen(ds);
             for (size_t off = 0; off < dl && off < 4200u; off += 280u) {
