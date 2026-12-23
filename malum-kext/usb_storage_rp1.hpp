@@ -48,6 +48,9 @@ struct BulkDeviceConfig {
 bool attach_bot_device(const BulkDeviceConfig &cfg) noexcept;
 void detach_slot(uint8_t hc_idx, uint8_t slot_id) noexcept;
 
+/* Write-protect all USB disks. Call before the first attach_bot_device. */
+void set_read_only(bool read_only) noexcept;
+
 /* Called once IOFindBSDRoot has resolved the root device. Disks that attached before that
  * point as the startup disk are published as "Internal" (non-removable, non-ejectable);
  * deferred and hot-plugged disks are published as "External" (removable, ejectable). */

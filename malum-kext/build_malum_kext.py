@@ -154,6 +154,8 @@ def main() -> None:
         # DMA rings and buffers are ml_io_map()ped as Device memory, where misaligned accesses fault;
         # without this, clang merges byte loads (e.g. read_le16 at an odd offset) into ldurh.
         "-mstrict-align",
+        # XNU keeps x18 for itself and clears it on every exception return, so an interrupt would lose its value.
+        "-ffixed-x18",
         "-fno-pic",
         "-fno-pie",
         "-fno-exceptions",
@@ -180,6 +182,8 @@ def main() -> None:
         "wifi_native_join_worker.cpp",
         "wifi_native_wpa2.cpp",
         "wifi_native.cpp",
+        "vc_mailbox.cpp",
+        "header_rp1.cpp",
     }
     for src_name in SOURCES:
         obj = build / (Path(src_name).stem + ".o")

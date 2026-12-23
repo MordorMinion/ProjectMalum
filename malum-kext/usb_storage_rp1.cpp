@@ -237,6 +237,14 @@ storage::Media describe_usb(void *self) noexcept {
     };
 }
 
+bool g_read_only = false;
+
+IOReturn usb_blk_reportWriteProtection(void *, bool *out) noexcept {
+    if (!out) return kIOReturnBadArgument;
+    *out = g_read_only;
+    return kIOReturnSuccess;
+}
+
 IOReturn usb_blk_doSynchronizeCache(void *self) noexcept {
     UsbDiskCtx *d = disk_from_self(self);
     if (!d) return kIOReturnNotReady;
@@ -254,6 +262,7 @@ IOReturn usb_blk_doAsyncReadWrite(void *self, IOMemoryDescriptor *buffer, uint64
     if (block >= media.total_blocks || nblks > (media.total_blocks - block)) return kIOReturnBadArgument;
 
     const bool is_write = (kpi_IOMemoryDescriptor_getDirection(buffer) == kIODirectionOut);
+    if (is_write && g_read_only) return kIOReturnNotWritable;
     if (!d->bounce) return kIOReturnNoMemory;
     const uint32_t chunk_cap = media.max_chunk_bytes;
     const uint32_t max_chunk_blks = chunk_cap / media.block_size;
@@ -295,6 +304,7 @@ bool ensure_meta() noexcept {
     set_vslot(g_blk_vptr, kpi::kSlotDtorD0, usb_blk_dtor_noop);
     set_vslot(g_blk_vptr, kpi::kSlotGetMetaClass, usb_blk_getMetaClass);
     storage::BlockService<describe_usb, usb_blk_doSynchronizeCache, kIOReturnSuccess>::install(g_blk_vptr);
+    set_vslot(g_blk_vptr, kpi::kSlotBlkReportWriteProtection, usb_blk_reportWriteProtection);
     set_vslot(g_blk_vptr, kpi::kSlotBlkDoAsyncReadWrite, usb_blk_doAsyncReadWrite);
     g_meta_ready = true;
     return true;
@@ -437,6 +447,10 @@ void detach_slot(uint8_t host, uint8_t port) noexcept {
             klog("[RAVYN-USB] Detached Mass Storage xHCI%u slot=%u\n", host, port);
         }
     }
+}
+
+void set_read_only(bool read_only) noexcept {
+    g_read_only = read_only;
 }
 
 void root_device_resolved() noexcept {

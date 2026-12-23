@@ -31,6 +31,12 @@ class TestBootArgDocs(unittest.TestCase):
         self.assertEqual(missing, [], f"Boot-args missing from malum-kext/README.md table: {missing}")
 
 
+class TestKextBuild(unittest.TestCase):
+    def test_reserves_x18(self):
+        """XNU clears x18 on exception return: compiled code that used it lost data at interrupts."""
+        self.assertIn('"-ffixed-x18"', (KEXT_DIR / "build_malum_kext.py").read_text(encoding="utf-8"))
+
+
 class TestMalumPackCli(unittest.TestCase):
     def test_defaults(self):
         mod = _load_malum_pack()

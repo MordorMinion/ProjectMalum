@@ -214,6 +214,46 @@ inline uint64_t to_rp1_dma(uint64_t host_pa) noexcept {
     return host_pa | g_dma_offset;
 }
 
+/* A controller that only takes 32-bit DMA addresses (HCCPARAMS1.AC64 = 0) gets its memory from this area below
+ * 4 GiB, which the kernel does not manage. The first half is for pages, the second for bulk buffers. */
+inline constexpr uint32_t kLowDmaBytes = 0x400000u;
+inline constexpr uint32_t kLowBufBytes = 262144u;
+uint64_t g_low_dma_base = 0ULL; /* 0: none */
+uint32_t g_low_page_off = 0u;
+uint32_t g_low_buf_used = 0u; /* bit per bulk buffer */
+bool g_dma32 = false;
+
+bool alloc_low_page(DmaPage &pg) noexcept {
+    if (g_low_dma_base == 0ULL || g_low_page_off >= kLowDmaBytes / 2u) return false;
+    const uint64_t pa = g_low_dma_base + g_low_page_off;
+    const uintptr_t nc = kpi_ml_io_map(pa, kHostPageSize);
+    if (!nc) return false;
+    g_low_page_off += kHostPageSize;
+    mem_zero(reinterpret_cast<uint8_t *>(nc), kHostPageSize);
+    __asm__ volatile("dsb st" ::: "memory");
+    pg.md = nullptr;
+    pg.pa = pa;
+    pg.nc_va = reinterpret_cast<uint8_t *>(nc);
+    return true;
+}
+
+bool alloc_low_buffer(DmaBuffer &buf) noexcept {
+    static uintptr_t mapped[kLowDmaBytes / 2u / kLowBufBytes];
+    for (uint32_t i = 0; i < kLowDmaBytes / 2u / kLowBufBytes; ++i) {
+        if (g_low_dma_base == 0ULL || (g_low_buf_used & (1u << i)) != 0u) continue;
+        const uint64_t pa = g_low_dma_base + kLowDmaBytes / 2u + i * static_cast<uint64_t>(kLowBufBytes);
+        if (mapped[i] == 0u) mapped[i] = kpi_ml_io_map(pa, kLowBufBytes);
+        if (mapped[i] == 0u) return false;
+        g_low_buf_used |= 1u << i;
+        buf.md = nullptr;
+        buf.va = reinterpret_cast<uint8_t *>(mapped[i]);
+        buf.pa = pa;
+        buf.size = kLowBufBytes;
+        return true;
+    }
+    return false;
+}
+
 /* Pages handed back by free_dma_page. They stay allocated and mapped: the uncached alias comes from ml_io_map,
  * which has no exported unmap, and releasing a page while that mapping exists panics in pmap_recycle_page. */
 DmaPage g_page_pool[32];
@@ -226,6 +266,7 @@ bool alloc_dma_page(DmaPage &pg) noexcept {
         __asm__ volatile("dsb st" ::: "memory");
         return true;
     }
+    if (g_dma32) return alloc_low_page(pg);
     pg.md = kpi_IOBufferMemoryDescriptor_withOptions(kIODirectionInOut, kHostPageSize, kHostPageSize);
     if (!pg.md) return false;
     auto *md = reinterpret_cast<IOMemoryDescriptor *>(pg.md);
@@ -245,7 +286,7 @@ bool alloc_dma_page(DmaPage &pg) noexcept {
 }
 
 void free_dma_page(DmaPage &pg) noexcept {
-    if (pg.md && pg.nc_va && g_page_pool_n < sizeof(g_page_pool) / sizeof(g_page_pool[0])) {
+    if (pg.nc_va && g_page_pool_n < sizeof(g_page_pool) / sizeof(g_page_pool[0])) {
         g_page_pool[g_page_pool_n++] = pg;
     } else if (pg.md && !pg.nc_va) {
         /* never aliased: safe to release */
@@ -264,6 +305,8 @@ void free_dma_buffer(DmaBuffer &buf) noexcept {
         kpi_IOGeneralMemoryDescriptor_complete(md, kIODirectionInOut);
         kpi_OSObject_release(reinterpret_cast<const OSObject *>(buf.md));
         buf.md = nullptr;
+    } else if (buf.va) { /* from alloc_low_buffer */
+        g_low_buf_used &= ~(1u << ((buf.pa - g_low_dma_base - kLowDmaBytes / 2u) / kLowBufBytes));
     }
     buf.va = nullptr;
     buf.pa = 0ULL;
@@ -272,6 +315,7 @@ void free_dma_buffer(DmaBuffer &buf) noexcept {
 
 bool alloc_dma_buffer(DmaBuffer &buf, uint32_t want_bytes) noexcept {
     free_dma_buffer(buf);
+    if (g_dma32) return want_bytes >= kLowBufBytes && alloc_low_buffer(buf);
     static constexpr uint32_t kTrySizes[] = {262144u, 131072u, 65536u, 16384u};
     for (uint32_t sz : kTrySizes) {
         if (sz > want_bytes) continue;
@@ -690,6 +734,7 @@ void reset_halted_ep_locked(XhciController &hc, uint8_t slot_id, uint8_t dci, ui
                      (usb::kTrbSetTrDeq << 10) | ep_slot, comp);
 }
 
+bool g_enum_ok = false; /* enumerate_device_locked read the device descriptor */
 uint32_t g_last_ctrl_cc = 0u;
 
 bool usb_control_xfer(XhciController &hc, uint8_t slot_id, uint8_t bmReq, uint8_t bReq, uint16_t wVal,
@@ -1084,6 +1129,7 @@ void enumerate_port_locked(XhciController &hc, uint32_t port_idx) noexcept {
      * enabled port whose device was addressed before (firmware, a disabled slot, a replug we tore down) fails
      * Address Device with a transaction error on every retry otherwise (found by DarwinTV on the same RP1). */
     {
+        op_wr32(hc, p_off, (psc & 0x0E01C3E0u) | (1u << 21) | (1u << 9)); /* an old Port Reset Change */
         op_wr32(hc, p_off, (psc & 0x0E01C3E0u) | (1u << 4) | (1u << 9));
         for (uint32_t i = 0; i < 200u; ++i) {
             udelay(1000u);
@@ -1158,6 +1204,8 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
         return;
     }
 
+    udelay(10000u); /* SET_ADDRESS recovery: at least 2 ms (USB 2.0, 9.2.6.3) */
+
     /* 3. GET_DESCRIPTOR (Device): first 8 bytes for bMaxPacketSize0, fix EP0 if needed, then all 18 */
     uint8_t dev_desc[18];
     mem_zero(dev_desc, sizeof(dev_desc));
@@ -1192,6 +1240,7 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
     const uint16_t pid = static_cast<uint16_t>(dev_desc[10] | (dev_desc[11] << 8));
     klog("[RAVYN-USB] xHCI%u port %u speed=%u slot=%u VID:PID=%04x:%04x class=%u\n", hc.idx, port_idx + 1u,
          speed, slot_id, vid, pid, dev_desc[4]);
+    g_enum_ok = true;
 
     /* 4. GET_DESCRIPTOR (Configuration) */
     uint8_t cfg[1024];
@@ -1480,6 +1529,12 @@ void xhci_worker_thread(void *) {
                     any_event = true;
                 }
             }
+            if ((op_rd32(hc, kOpUsbSts) & ((1u << 2) | (1u << 12))) != 0u) { /* HSE, HCE: it has stopped */
+                klog("[RAVYN-USB] xHCI%u stopped by an error: USBSTS=0x%08x\n", hc.idx,
+                     op_rd32(hc, kOpUsbSts));
+                hc.online = false;
+                continue;
+            }
             recover_hid_eps_locked(hc);
             send_hid_output_reports_locked(hc);
 
@@ -1490,7 +1545,13 @@ void xhci_worker_thread(void *) {
                     const bool conn = (psc & 1u) != 0u;
                     if (conn && !hc.port_enumerated[p]) {
                         hc.port_enumerated[p] = 1u;
-                        enumerate_port_locked(hc, p);
+                        for (uint32_t attempt = 0; attempt < 3u; ++attempt) {
+                            udelay(100000u); /* debounce, and the time a hub needs after its reset */
+                            g_enum_ok = false;
+                            enumerate_port_locked(hc, p);
+                            if (g_enum_ok || (op_rd32(hc, kOpPortScBase + p * 0x10u) & 1u) == 0u) break;
+                            teardown_port_slot_locked(hc, p);
+                        }
                     } else if (!conn && hc.port_enumerated[p]) {
                         hc.port_enumerated[p] = 0u;
                         teardown_port_slot_locked(hc, p);
@@ -1531,6 +1592,13 @@ bool init_controller(XhciController &hc, uint8_t idx, uint64_t phys) noexcept {
     const uint32_t hcs1 = hc.mmio.rd32(kCapHcsParams1);
     const uint32_t hcs2 = hc.mmio.rd32(kCapHcsParams2);
     const uint32_t hcc1 = hc.mmio.rd32(kCapHccParams1);
+    if ((hcc1 & 1u) == 0u && g_dma_offset == 0u) { /* AC64 */
+        g_dma32 = true;
+        if (g_low_dma_base == 0ULL) {
+            klog("[RAVYN-USB] xHCI%u takes only 32-bit DMA addresses: needs malum_usb_dma=\n", idx);
+            return false;
+        }
+    }
     hc.op_off = caplen;
     hc.db_off = hc.mmio.rd32(kCapDboff) & ~3u;
     hc.rt_off = hc.mmio.rd32(kCapRtsoff) & ~0x1Fu;
@@ -1640,8 +1708,16 @@ static bool start_usb(uint64_t bar0, uint64_t bar1) noexcept {
     return true;
 }
 
-bool register_usb_at(uint64_t bar0, uint64_t bar1) noexcept {
+bool register_usb_at(uint64_t bar0, uint64_t bar1, uint64_t low_dma) noexcept {
     g_dma_offset = 0u;
+    if (low_dma != 0u && ((low_dma & (kLowBufBytes - 1u)) != 0u || low_dma + kLowDmaBytes > 0x100000000ULL)) {
+        klog("[RAVYN-USB] malum_usb_dma=0x%llx is not usable\n", static_cast<unsigned long long>(low_dma));
+        return false;
+    }
+    g_low_dma_base = low_dma;
+    uint32_t rw = 0u;
+    (void)kpi_PE_parse_boot_argn("malum_usb_rw", &rw, sizeof(rw));
+    usb_stor::set_read_only(rw == 0u);
     return start_usb(bar0, bar1);
 }
 

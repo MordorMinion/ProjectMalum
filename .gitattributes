@@ -1,4 +1,5 @@
-# Mesa patches: blank context lines are a single space by format
+# Patches: blank context lines are a single space by format
 malum-metal/drm-xnu/mesa-patches/*.patch -whitespace
+boards/rk3588-common/u-boot/*.patch -whitespace
 # Raw board console captures (CRLF, trailing blanks): kept byte for byte.
 docs/rk3588/evidence/*.log -text -whitespace
