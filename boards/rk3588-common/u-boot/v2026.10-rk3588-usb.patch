@@ -1,0 +1,90 @@
+U-Boot v2026.10: USB on the Orange Pi 5 Plus
+
+phy-rockchip-inno-usb2 leaves the RK3588 USB 2 PHYs powered down (SIDDQ): `usb start` then freezes in the OHCI
+driver, and the USB 2 half of the xHCI ports stays in reset. The steps are those of Linux's
+rk3588_usb2phy_tuning(). vcc5v0_usb20 also feeds the hub behind the USB 3 type-A ports.
+Apply with patch -p1. The start with `go` that keeps USB running for macOS is in malum-kext/README.md
+(malum_xhci_bar).
+
+diff -ur a/arch/arm/dts/rk3588-orangepi-5-plus-u-boot.dtsi b/arch/arm/dts/rk3588-orangepi-5-plus-u-boot.dtsi
+--- a/arch/arm/dts/rk3588-orangepi-5-plus-u-boot.dtsi
++++ b/arch/arm/dts/rk3588-orangepi-5-plus-u-boot.dtsi
+@@ -18,3 +18,8 @@
+ 		bootph-some-ram;
+ 	};
+ };
++
++/* This regulator feeds the USB 3 type-A ports too. */
++&u2phy1_otg {
++	phy-supply = <&vcc5v0_usb20>;
++};
+diff -ur a/drivers/phy/rockchip/phy-rockchip-inno-usb2.c b/drivers/phy/rockchip/phy-rockchip-inno-usb2.c
+--- a/drivers/phy/rockchip/phy-rockchip-inno-usb2.c
++++ b/drivers/phy/rockchip/phy-rockchip-inno-usb2.c
+@@ -13,6 +13,7 @@
+ #include <dm/lists.h>
+ #include <generic-phy.h>
+ #include <regmap.h>
++#include <reset.h>
+ #include <syscon.h>
+ #include <asm/arch-rockchip/clock.h>
+ 
+@@ -253,6 +254,43 @@
+ 	.round_rate = rockchip_usb2phy_clk_round_rate
+ };
+ 
++/* As Linux's rk3588_usb2phy_tuning(): the analog block is powered down (SIDDQ) after reset. */
++static int rk3588_usb2phy_tuning(struct udevice *dev, unsigned int reg)
++{
++	struct rockchip_usb2phy *priv = dev_get_priv(dev);
++	bool usb3otg = reg == 0x0000 || reg == 0x4000;
++	struct reset_ctl phy_reset;
++	int ret;
++
++	ret = reset_get_by_name(dev, "phy", &phy_reset);
++	if (ret)
++		return ret;
++
++	ret = regmap_write(priv->reg_base, 0x0008, GENMASK(29, 29));
++	if (ret)
++		return ret;
++
++	/* Reset after leaving IDDQ mode */
++	ret = reset_assert(&phy_reset);
++	udelay(10);
++	if (!ret)
++		ret = reset_deassert(&phy_reset);
++	udelay(200);
++	if (ret)
++		return ret;
++
++	/* FS terminations and transceiver while suspended; no driving on the USB 3 ports */
++	ret = regmap_write(priv->reg_base, 0x000c, GENMASK(20, 16) | (usb3otg ? 0x15 : 0x14));
++	/* HS DC voltage +5.89 % */
++	ret |= regmap_write(priv->reg_base, 0x0004, GENMASK(27, 24) | 0x0900);
++	/* HS pre-emphasis 2x */
++	ret |= regmap_write(priv->reg_base, 0x0008, GENMASK(20, 19) | 0x0010);
++	if (usb3otg)
++		ret |= regmap_write(priv->reg_base, 0x0010, GENMASK(17, 16) | 0x0003);
++
++	return ret;
++}
++
+ static int rockchip_usb2phy_probe(struct udevice *dev)
+ {
+ 	struct rockchip_usb2phy *priv = dev_get_priv(dev);
+@@ -310,6 +348,14 @@
+ 		return ret;
+ 	}
+ 
++	if (device_is_compatible(dev, "rockchip,rk3588-usb2phy")) {
++		ret = rk3588_usb2phy_tuning(dev, reg);
++		if (ret) {
++			dev_err(dev, "PHY tuning failed (ret=%d)\n", ret);
++			return ret;
++		}
++	}
++
+ 	if (priv->phy_cfg->clkout_ctl_phy.enable)
+ 		ret = regmap_init_mem_index(dev_ofnode(dev), &priv->phy_base, 0);
+ 
