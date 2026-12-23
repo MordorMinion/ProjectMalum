@@ -348,7 +348,8 @@ def main(argv: list[str] | None = None) -> int:
         dt_blob = rk.build_device_tree(rk.DT_IN.read_bytes(), rk.ORANGEPI_5_PLUS, args.mem_size, len(tc_blob), rd_len,
                                        cpus=rk.A76_CORES if args.a76 else rk.A55_CORES,
                                        root_matching=system_root.ROOT_MATCH_SYSTEM if args.system_root else None,
-                                       pa_shift=shift)
+                                       pa_shift=shift,
+                                       display=any(a.startswith("malum_vop=") for a in args.extra_args.split()))
         boot_args = rk.build_boot_args(len(dt_blob), args.mem_size, rd_len, args.extra_args, shift)
         target = a76(RK3588) if args.a76 else RK3588
         stage1, plan_offset, bss_end = build_stage1(target, work)

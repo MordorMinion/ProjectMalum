@@ -65,6 +65,9 @@ These are kext defaults. A packed image can already supply arguments such as `ra
 | `malum_xhci_bar2` | none | The same for a second controller. |
 | `malum_usb_dma` | none | Address of 4 MiB of RAM below 4 GiB that nothing else uses, for the controllers of `malum_xhci_bar` that only take 32-bit DMA addresses, such as the RK3588's. With `--high-memory` the kernel leaves all RAM below 4 GiB alone: `0x50000000`. |
 | `malum_usb_rw` | `0` | Only with `malum_xhci_bar`: set to `1` to let macOS write to USB disks. Otherwise they are write-protected, because macOS mounts every disk it finds. |
+| `malum_vop` | none | Only in a `--nvme-only` kernel: address of the RK3588 display controller (`0xfdd90000`) that the bootloader left showing a 32-bit picture on HDMI, for `display_rk3588.cpp`. |
+| `malum_vop_fb` | none | Address of 16 MiB of RAM below 4 GiB that nothing else uses, for two frames of `malum_vop`'s picture. Without it macOS draws into the bootloader's framebuffer. |
+| `malum_cpu_gfx` | `0` | Only in a `--nvme-only` kernel: set to `1` to publish the graphics device that `RavynV3DMetal.bundle` attaches to without a GPU behind it, so that WindowServer's Metal plug-in draws with the CPU. |
 | `malum_bt` | `0` | Set to `1` to bring up onboard CYW43455 Bluetooth H4 UART (`/dev/cu.BLTH`) and hide `kern.hv_vmm_present` from `bluetoothd`. Requires external `BCM4345C0.hcd` staged via `malum_pack.py --bt-hcd`. |
 | `malum_wifi` | Legacy (`malum-wifi`) | Set to `native` to use native macOS Wi-Fi menu (`IO80211`/Skywalk/WCL) instead of the default `wifi_bcm43455.cpp` + `malum-wifi` CLI path. Requires external CYW43455 firmware staged via `malum_pack.py --wifi-firmware-dir`. |
 | `malum_usb` | Malum xHCI | `apple` leaves the controllers to AppleUSBXHCIPCI. Requires the [Apple USB build and device tree](../docs/APPLE-USB-STACK.md). |

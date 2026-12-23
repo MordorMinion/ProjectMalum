@@ -104,6 +104,13 @@ class DeviceTreeContents(unittest.TestCase):
             self.assertEqual(dt.get(node, "state"), b"running\x00" if i == 0 else b"waiting\x00")
             self.assertEqual(dt.get(node, "clock-frequency"), struct.pack("<Q", rk.A76_NOMINAL_HZ))
 
+    def test_display_node(self):
+        path = "/device-tree/arm-io/disp0"
+        self.assertNotIn(path, self.dt.children["/device-tree/arm-io"])
+        dt = DeviceTree(rk.build_device_tree(self.stock, rk.ORANGEPI_5_PLUS, rk.MEM_SIZE, TC_LEN, RD_LEN, bytes(256),
+                                             display=True))
+        self.assertEqual(dt.get(path, "device_type"), b"display-subsystem\x00")
+
     def test_bad_cpu_sets_rejected(self):
         for cpus in ((), (4, 4), (8,), (-1,)):
             with self.subTest(cpus=cpus), self.assertRaises(rk.LayoutError):

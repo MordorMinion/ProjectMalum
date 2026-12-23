@@ -7,9 +7,9 @@
  *       2. BCM2712 SDHCI v3.0 microSD block storage (`RavynPi5SDHCI` -> disk0/APFS)
  *       3. Broadcom VideoCore VII V3D 7.1.7 GPU + MMU + TFU/CSD self-tests +
  *          `RavynV3DAccelerator` / `IOAccelV3DUserClient`
- *   - Built with MALUM_NVME_ONLY (build_malum_kext.py --nvme-only), it only starts the NVMe, RTL8125
- *     and USB drivers, on controllers that the bootloader configured, at the boot-args `malum_nvme_bar=`,
- *     `malum_eth_bar=` and `malum_xhci_bar=`.
+ *   - Built with MALUM_NVME_ONLY (build_malum_kext.py --nvme-only), it only starts the NVMe, RTL8125,
+ *     USB and RK3588 display drivers, on controllers that the bootloader configured, at the boot-args `malum_nvme_bar=`,
+ *     `malum_eth_bar=`, `malum_xhci_bar=` and `malum_vop=`.
  *   - Proceeds straight into _IOFindBSDRoot() so APFS mounts the root volume cleanly!
  */
 
@@ -17,6 +17,7 @@
 #include "bluetooth_cyw43455.hpp"
 #include "boot_device.hpp"
 #include "display_bcm2712.hpp"
+#include "display_rk3588.hpp"
 #include "eth_rp1_macb.hpp"
 #include "eth_rtl8125.hpp"
 #include "hdmi_audio_bcm2712.hpp"
@@ -131,6 +132,13 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
         (void)kpi_PE_parse_boot_argn("malum_usb_dma", &usb_dma, sizeof(usb_dma));
         if (usb_bar[0] != 0u || usb_bar[1] != 0u)
             (void)ravyn::xhci::register_usb_at(usb_bar[0], usb_bar[1], usb_dma);
+        uint64_t vop = 0u, vop_fb = 0u;
+        (void)kpi_PE_parse_boot_argn("malum_vop_fb", &vop_fb, sizeof(vop_fb));
+        if (kpi_PE_parse_boot_argn("malum_vop", &vop, sizeof(vop)) && vop != 0u)
+            (void)ravyn::display::register_rk3588_display(vop, vop_fb);
+        uint32_t cpu_gfx = 0u;
+        if (kpi_PE_parse_boot_argn("malum_cpu_gfx", &cpu_gfx, sizeof(cpu_gfx)) && cpu_gfx == 1u)
+            (void)ravyn::v3d_svc::register_service(true);
 #else
         int is_pi5 = 0;
         if (kpi_PE_parse_boot_argn("ravyn_pi5", &is_pi5, sizeof(is_pi5)) && is_pi5 == 1) {

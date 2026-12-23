@@ -3,6 +3,7 @@
 
 namespace ravyn::v3d_svc {
 
-bool register_service() noexcept;
+/* cpu_only: no V3D. Every GPU request fails, so the Metal plug-in draws with the CPU. */
+bool register_service(bool cpu_only = false) noexcept;
 
 }  // namespace ravyn::v3d_svc

@@ -25,6 +25,10 @@ struct Scanout {
     uint32_t frame_bytes; /* stride * height */
     bool double_buffered; /* a second frame follows the first; flip() selects which one scans out */
     void (*flip)(uint32_t index) noexcept;
+    /* blocks until the next vertical blank; null: pace by the clock */
+    bool (*wait_vsync)() noexcept;
+    /* null: the output stays on */
+    bool (*blank)(bool blank) noexcept;
     IOLock *lock;         /* serialises scanout writes with the rest of the display code */
     uint32_t refresh_mhz; /* vertical refresh in millihertz (60000 for 60 Hz) */
     uint32_t width_cm, height_cm;

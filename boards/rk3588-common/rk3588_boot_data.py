@@ -22,7 +22,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "malum-xlate"))
-from appledt import DeviceTree  # noqa: E402
+from appledt import DeviceTree, Property  # noqa: E402
 from malum_pack import BA_PA, DT_IN, DT_PA, EL2_PA, PHYS_BASE, RD_PA, TC_PA, VIRT_BASE  # noqa: E402
 from nvram import NVRAMBootSpec, empty_bank  # noqa: E402
 
@@ -95,8 +95,9 @@ def _drop(dt: DeviceTree, path: str) -> None:
 
 def build_device_tree(stock: bytes, board: Board, mem_size: int, tc_len: int, rd_len: int = 0,
                       random_seed: bytes | None = None, cpus: tuple[int, ...] = A55_CORES,
-                      root_matching: bytes | None = None, pa_shift: int = 0) -> bytes:
-    """cpus: hardware core numbers (MPIDR Aff1) the kernel runs on, boot CPU first. Each becomes cpuN with
+                      root_matching: bytes | None = None, pa_shift: int = 0, display: bool = False) -> bytes:
+    """display: announce one display (for display_rk3588.cpp).
+    cpus: hardware core numbers (MPIDR Aff1) the kernel runs on, boot CPU first. Each becomes cpuN with
     cpu-id N and reg = its core number, which the stub also puts in the virtual MPIDR's Aff0."""
     dt = DeviceTree(stock)
     dt.resolve_placeholders()
@@ -157,6 +158,15 @@ def build_device_tree(stock: bytes, board: Board, mem_size: int, tc_len: int, rd
     for node in DROP_ARM_IO:
         _drop(dt, f"/device-tree/arm-io/{node}")
     _drop(dt, "/device-tree/port-virtual-1")
+    if display:
+        # IOMobileFramebuffer.framework counts the display-subsystem nodes here and looks for no framebuffer at
+        # all when there are none: WindowServer then runs headless. Same node as malum_pack.py.
+        path = "/device-tree/arm-io/disp0"
+        dt.nodes[path] = {"name": Property("name", b"disp0\x00"),
+                          "device_type": Property("device_type", b"display-subsystem\x00"),
+                          "compatible": Property("compatible", b"malum,rk3588-display\x00")}
+        dt.children["/device-tree/arm-io"].append(path)
+        dt.children[path] = []
     blob = dt.serialize()
     if len(blob) > BA_PA - DT_PA:
         raise LayoutError(f"DeviceTree ({len(blob)} B) overlaps boot_args at {BA_PA:#x}")

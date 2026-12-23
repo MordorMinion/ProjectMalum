@@ -1,0 +1,560 @@
+U-Boot v2026.10: 1920x1080 at 60 Hz on HDMI0 of the RK3588
+
+Adds the command `rkhdmi`, which starts the HDMI PHY, the HDMI transmitter and the VOP2 with a 32-bit framebuffer
+at 0x60000000 and draws a test picture; `rkhdmi status` prints the measured signal. Register values and order are
+those of the Linux v6.18 drivers (GPL-2.0). One fixed mode, no EDID. macOS takes the picture over with malum_vop
+(malum-kext/README.md). Apply with patch -p1.
+
+diff -urN a/arch/arm/mach-rockchip/rk3588/Makefile b/arch/arm/mach-rockchip/rk3588/Makefile
+--- a/arch/arm/mach-rockchip/rk3588/Makefile
++++ b/arch/arm/mach-rockchip/rk3588/Makefile
+@@ -7,3 +7,6 @@
+ obj-y += rk3588.o
+ obj-y += clk_rk3588.o
+ obj-y += syscon_rk3588.o
++ifndef CONFIG_XPL_BUILD
++obj-y += hdmi_fb.o
++endif
+diff -urN a/arch/arm/mach-rockchip/rk3588/hdmi_fb.c b/arch/arm/mach-rockchip/rk3588/hdmi_fb.c
+--- a/arch/arm/mach-rockchip/rk3588/hdmi_fb.c
++++ b/arch/arm/mach-rockchip/rk3588/hdmi_fb.c
+@@ -0,0 +1,309 @@
++// SPDX-License-Identifier: GPL-2.0+
++/*
++ * Fixed 1920x1080 at 60 Hz framebuffer on HDMI0 of the RK3588.
++ *
++ * Register sequences follow the Linux v6.18 drivers rockchip_drm_vop2.c,
++ * dw-hdmi-qp.c, dw_hdmi_qp-rockchip.c and phy-rockchip-samsung-hdptx.c.
++ */
++#include <command.h>
++#include <cpu_func.h>
++#include <time.h>
++#include <linux/string.h>
++#include <vsprintf.h>
++#include <asm/io.h>
++#include <linux/bitops.h>
++#include <linux/delay.h>
++#include <linux/types.h>
++#include "rkhdmi_tables.h"
++
++#define SYS_GRF		0xfd58c000UL
++#define VOP_GRF		0xfd5a4000UL
++#define VO1_GRF		0xfd5a8000UL
++#define PHY_GRF		0xfd5e0000UL
++#define CRU		0xfd7c0000UL
++#define PMU1CRU		0xfd7f0000UL
++#define PMU		0xfd8d8000UL
++#define VOP		0xfdd90000UL
++#define VP0		(VOP + 0xc00)
++#define ESMART0		(VOP + 0x1800)
++#define HDMI		0xfde80000UL
++#define PHY		0xfed60000UL
++
++#define WIDTH		1920
++#define HEIGHT		1080
++#define HTOTAL		2200
++#define HSYNC		44
++#define HSTART		192
++#define VTOTAL		1125
++#define VSYNC		5
++#define VSTART		41
++#define BG_DELAY	54
++
++#define HI(mask, val)	(((mask) << 16) | (val))
++#define RST_MAIN(n)	(CRU + 0xa00 + (n) * 4)
++#define RST_PMU1(n)	(PMU1CRU + 0xa00 + (n) * 4)
++#define PHY_INIT	BIT(11)
++#define PHY_CMN		BIT(12)
++#define PHY_LANE	BIT(13)
++
++#define seq(table)	phy_seq(table, ARRAY_SIZE(table))
++
++static void phy_w(u32 reg, u32 val)
++{
++	writel(val, PHY + reg * 4);
++}
++
++static void phy_mod(u32 reg, u32 mask, u32 val)
++{
++	phy_w(reg, (readl(PHY + reg * 4) & ~mask) | val);
++}
++
++static void phy_seq(const u16 (*s)[2], int n)
++{
++	for (; n; n--, s++)
++		phy_w((*s)[0], (*s)[1]);
++}
++
++static int phy_wait(u32 bits)
++{
++	int i;
++
++	for (i = 0; i < 500; i++) {
++		if ((readl(PHY_GRF + 0x80) & bits) == bits)
++			return 0;
++		udelay(10);
++	}
++	return -1;
++}
++
++static int phy_pll_on(void)
++{
++	writel(HI(BIT(5), BIT(5)), RST_MAIN(72));
++	udelay(25);
++	writel(HI(BIT(5), 0), RST_MAIN(72));
++	writel(HI(PHY_INIT | PHY_CMN | PHY_LANE, PHY_INIT | PHY_CMN | PHY_LANE), RST_PMU1(3));
++	writel(HI(0xe0, 0), PHY_GRF);
++
++	seq(common_cmn_init);
++	seq(tmds_cmn_init);
++
++	/* 148.5 MHz row of ropll_tmds_cfg */
++	phy_w(0x51, 0x7b);
++	phy_w(0x55, 0x7b);
++	phy_w(0x59, 0x11);
++	phy_w(0x5a, 3 << 4);
++	phy_mod(0x5e, BIT(6), BIT(6));
++	phy_mod(0x64, BIT(3), 0);
++	phy_w(0x60, 4);
++	phy_w(0x65, 3);
++	phy_mod(0x69, 7, 5);
++	phy_w(0x6c, 5);
++	phy_w(0x70, 0x10);
++	phy_mod(0x86, 0xff, 3 << 4 | 1);
++
++	writel(HI(0x60, 0x60), PHY_GRF);
++	udelay(15);
++	writel(HI(PHY_INIT, 0), RST_PMU1(3));
++	udelay(15);
++	writel(HI(0x80, 0x80), PHY_GRF);
++	udelay(15);
++	writel(HI(PHY_CMN, 0), RST_PMU1(3));
++	return phy_wait(BIT(2));
++}
++
++static int phy_lanes_on(void)
++{
++	writel(HI(BIT(0), 0), PHY_GRF);
++	seq(common_sb_init);
++	phy_w(0x200, 6);
++	seq(tmds_lntop_lowbr);
++	phy_w(0x206, 7);
++	phy_w(0x207, 0xf);
++	seq(common_lane_init);
++	seq(tmds_lane_init);
++	writel(HI(PHY_LANE, 0), RST_PMU1(3));
++	writel(HI(0x60, 0x60), PHY_GRF);
++	return phy_wait(BIT(1) | BIT(3));
++}
++
++static void vop_done(void)
++{
++	writel(BIT(15) | BIT(0) | BIT(16), VOP);
++}
++
++static void vop_on(ulong fb)
++{
++	u32 sel, i;
++
++	clrbits_le32(VOP + 0x34, 0x8f);	/* internal power domains on */
++	udelay(100);
++	writel(BIT(15), VOP);
++	clrbits_le32(VOP + 0x08, BIT(31));
++
++	/* interface: VP0 to HDMI0, both syncs positive */
++	writel(HI(BIT(1), BIT(1)), VOP_GRF + 0x08);
++	writel(HI(0x60, 0), VO1_GRF);
++	writel(2, VP0 + 0x0c);
++	clrsetbits_le32(VOP + 0x28, 3 << 16, BIT(3));
++	clrsetbits_le32(VOP + 0x2c, 7 << 16, 1 << 18 | 2 << 16);
++	setbits_le32(VOP + 0x30, BIT(28));
++
++	/* timing */
++	writel(HTOTAL << 16 | HSYNC, VP0 + 0x48);
++	writel(HSTART << 16 | (HSTART + WIDTH), VP0 + 0x4c);
++	writel(VSTART << 16 | (VSTART + HEIGHT), VP0 + 0x54);
++	writel((VSTART + HEIGHT) << 16 | (VSTART + HEIGHT), VOP + 0x70);
++	writel(VTOTAL << 16 | VSYNC, VP0 + 0x50);
++	writel(0, VP0 + 0x04);
++	writel(HI(3 << 7, 1 << 7), CRU + 0x300 + 112 * 4); /* dclk from the PHY */
++
++	writel(BG_DELAY << 24, VOP + 0x6e0);
++	writel((BG_DELAY + WIDTH / 2 - 1) << 16 | HSYNC, VP0 + 0x30);
++	writel(HSTART << 16 | (HSTART + WIDTH), VP0 + 0x34);
++	writel(VSTART << 16 | (VSTART + HEIGHT), VP0 + 0x38);
++	writel(0x10001000, VP0 + 0x3c);
++	writel(0, VP0 + 0x40);
++	writel(0, VP0 + 0x2c);
++
++	/* Esmart0 is the only layer of VP0 */
++	clrbits_le32(VOP + 0x600, 3 << 30 | BIT(28) | BIT(0));
++	clrsetbits_le32(VOP + 0x608, 3 << 24 | 0xffff, 0x7880);
++	vop_done();
++	udelay(100);
++	sel = readl(VOP + 0x604);
++	for (i = 0; i < 8; i++)
++		if ((sel >> (4 * i) & 7) == 2)
++			sel = (sel & ~(7 << (4 * i))) | (sel & 7) << (4 * i);
++	writel((sel & ~7) | 2, VOP + 0x604);
++	clrsetbits_le32(VOP + 0x6f8, 0xff, 23);
++	writel(0, VOP + 0x6c0);
++
++	clrbits_le32(ESMART0, 0xf);
++	clrsetbits_le32(ESMART0 + 0x04, BIT(31) | 0x1f << 12 | 0x1f << 4, 0xb << 12 | 0xa << 4);
++	writel(fb, ESMART0 + 0x14);
++	writel(WIDTH, ESMART0 + 0x1c);
++	writel((HEIGHT - 1) << 16 | (WIDTH - 1), ESMART0 + 0x20);
++	writel((HEIGHT - 1) << 16 | (WIDTH - 1), ESMART0 + 0x24);
++	writel(0, ESMART0 + 0x28);
++	writel(0, ESMART0 + 0x30);
++	writel(0, ESMART0 + 0x34);
++	writel(0, ESMART0 + 0xd0);
++	writel(1, ESMART0 + 0x10);	/* ARGB8888, on */
++	vop_done();
++
++	writel(0xf, VP0);		/* out of standby, 30-bit bus */
++	vop_done();
++}
++
++static void hdmi_on(void)
++{
++	/* AVI: RGB, 16:9, full range, VIC 16 */
++	static const u8 avi[17] = { 0x82, 2, 13, 0, 0x10, 0x28, 0x08, 16 };
++	u32 sum = 0, w[4] = { 0 };
++	int i;
++
++	for (i = 0; i < 17; i++)
++		sum += avi[i];
++	for (i = 0; i < 14; i++)
++		w[i / 4] |= (u32)(i ? avi[i + 3] : (-sum & 0xff)) << (8 * (i % 4));
++
++	clrsetbits_le32(HDMI + 0x8e0, 0, BIT(0));
++	clrbits_le32(HDMI + 0x968, BIT(4));
++	writel(avi[1] << 8 | avi[2] << 16, HDMI + 0xbe0);
++	for (i = 0; i < 4; i++)
++		writel(w[i], HDMI + 0xbe4 + 4 * i);
++	clrbits_le32(HDMI + 0xa9c, BIT(12));
++	setbits_le32(HDMI + 0xaa8, BIT(13) | BIT(3));
++}
++
++static void hdmi_init(void)
++{
++	writel(HI(BIT(0), BIT(0)), RST_MAIN(61));
++	writel(HI(BIT(12), BIT(12)), RST_MAIN(73));
++	udelay(25);
++	writel(HI(BIT(0), 0), RST_MAIN(61));
++	writel(HI(BIT(12), 0), RST_MAIN(73));
++
++	writel(HI(0x2e00, 0x2e00), VO1_GRF + 0x0c);
++	writel(HI(0x3000, 0x3000), SYS_GRF + 0x31c);
++	writel(HI(BIT(10), BIT(10)), VO1_GRF + 0x24);
++	writel(HI(BIT(13), BIT(13)), SYS_GRF + 0x308);
++	writel(0, HDMI + 0x3014);
++	writel(0, HDMI + 0x3024);
++	writel(428571429, HDMI + 0x80);
++}
++
++static void bars(ulong fb)
++{
++	static const u32 c[8] = { 0xffffff, 0xffff00, 0x00ffff, 0x00ff00,
++				  0xff00ff, 0xff0000, 0x0000ff, 0x000000 };
++	u32 *p = (u32 *)fb;
++	int x, y;
++
++	for (y = 0; y < HEIGHT; y++)
++		for (x = 0; x < WIDTH; x++)
++			if (x < 4 || y < 4 || x >= WIDTH - 4 || y >= HEIGHT - 4)
++				*p++ = 0xffffffff;
++			else if (y < 900)
++				*p++ = 0xff000000 | c[x / 240];
++			else
++				*p++ = 0xff000000 | (x * 255 / WIDTH) * 0x010101;
++	flush_dcache_range(fb, fb + WIDTH * HEIGHT * 4);
++}
++
++static void status(void)
++{
++	u32 frames = 0, start;
++
++	writel(0xffffffff, VOP + 0xa4);
++	udelay(10);
++	start = get_timer(0);
++	while (get_timer(start) < 1000)
++		if (readl(VOP + 0xac) & BIT(0)) {
++			writel(HI(BIT(0), BIT(0)), VOP + 0xa4);
++			frames++;
++			udelay(100);
++		}
++	printf("PHY status %08x, frames in 1 s %u, VOP raw interrupts %08x\n",
++	       readl(PHY_GRF + 0x80), frames, readl(VOP + 0xac));
++	printf("HDMI CMU %08x, video %08x, monitor %08x %08x %08x %08x\n",
++	       readl(HDMI + 0xb0), readl(HDMI + 0x814), readl(HDMI + 0x884),
++	       readl(HDMI + 0x888), readl(HDMI + 0x88c), readl(HDMI + 0x890));
++}
++
++static int do_rkhdmi(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
++{
++	ulong fb = 0x60000000;
++
++	if (argc > 1 && !strcmp(argv[1], "status")) {
++		status();
++		return 0;
++	}
++	if (argc > 1)
++		fb = hextoul(argv[1], NULL);
++	if (fb & 0xfff || fb >= 0xf0000000)
++		return CMD_RET_USAGE;
++	if ((readl(PMU + 0x290) & (BIT(16) | BIT(18))) != (BIT(16) | BIT(18))) {
++		printf("display power domains are off\n");
++		return 1;
++	}
++	printf("VOP version %08x, HDMI core %08x %08x\n", readl(VOP + 4),
++	       readl(HDMI), readl(HDMI + 4));
++	bars(fb);
++	hdmi_init();
++	if (phy_pll_on()) {
++		printf("HDMI PHY PLL did not lock: %08x\n", readl(PHY_GRF + 0x80));
++		return 1;
++	}
++	vop_on(fb);
++	if (phy_lanes_on()) {
++		printf("HDMI PHY lanes not ready: %08x\n", readl(PHY_GRF + 0x80));
++		return 1;
++	}
++	hdmi_on();
++	status();
++	return 0;
++}
++
++U_BOOT_CMD(rkhdmi, 2, 0, do_rkhdmi, "1080p60 framebuffer on HDMI0",
++	   "[address] - start and draw a test picture\nrkhdmi status");
+diff -urN a/arch/arm/mach-rockchip/rk3588/rkhdmi_tables.h b/arch/arm/mach-rockchip/rk3588/rkhdmi_tables.h
+--- a/arch/arm/mach-rockchip/rk3588/rkhdmi_tables.h
++++ b/arch/arm/mach-rockchip/rk3588/rkhdmi_tables.h
+@@ -0,0 +1,226 @@
++/* Generated from Linux v6.18 phy-rockchip-samsung-hdptx.c; SPDX-License-Identifier: GPL-2.0+ */
++
++static const u16 common_cmn_init[][2] = {
++	{ 0x0009, 0x0c },
++	{ 0x000a, 0x83 },
++	{ 0x000b, 0x06 },
++	{ 0x000c, 0x20 },
++	{ 0x000d, 0xb8 },
++	{ 0x000e, 0x0f },
++	{ 0x000f, 0x0f },
++	{ 0x0010, 0x04 },
++	{ 0x0011, 0x00 },
++	{ 0x0012, 0x26 },
++	{ 0x0013, 0x22 },
++	{ 0x0014, 0x24 },
++	{ 0x0015, 0x77 },
++	{ 0x0016, 0x08 },
++	{ 0x0017, 0x00 },
++	{ 0x0018, 0x04 },
++	{ 0x0019, 0x48 },
++	{ 0x001a, 0x01 },
++	{ 0x001b, 0x00 },
++	{ 0x001c, 0x01 },
++	{ 0x001d, 0x64 },
++	{ 0x001f, 0x00 },
++	{ 0x0026, 0x53 },
++	{ 0x0029, 0x01 },
++	{ 0x0030, 0x00 },
++	{ 0x0031, 0x20 },
++	{ 0x0032, 0x30 },
++	{ 0x0033, 0x0b },
++	{ 0x0034, 0x23 },
++	{ 0x0035, 0x00 },
++	{ 0x0038, 0x00 },
++	{ 0x0039, 0x00 },
++	{ 0x003a, 0x00 },
++	{ 0x003b, 0x00 },
++	{ 0x003c, 0x80 },
++	{ 0x003e, 0x0c },
++	{ 0x003f, 0x83 },
++	{ 0x0040, 0x06 },
++	{ 0x0041, 0x20 },
++	{ 0x0042, 0xb8 },
++	{ 0x0043, 0x00 },
++	{ 0x0044, 0x46 },
++	{ 0x0045, 0x24 },
++	{ 0x0046, 0xff },
++	{ 0x0047, 0x00 },
++	{ 0x0048, 0x44 },
++	{ 0x0049, 0xfa },
++	{ 0x004a, 0x08 },
++	{ 0x004b, 0x00 },
++	{ 0x004c, 0x01 },
++	{ 0x004d, 0x64 },
++	{ 0x004e, 0x14 },
++	{ 0x004f, 0x00 },
++	{ 0x0050, 0x00 },
++	{ 0x005d, 0x0c },
++	{ 0x005f, 0x01 },
++	{ 0x006b, 0x04 },
++	{ 0x0073, 0x30 },
++	{ 0x0074, 0x00 },
++	{ 0x0075, 0x20 },
++	{ 0x0076, 0x30 },
++	{ 0x0077, 0x08 },
++	{ 0x0078, 0x0c },
++	{ 0x0079, 0x00 },
++	{ 0x007b, 0x00 },
++	{ 0x007c, 0x00 },
++	{ 0x007d, 0x00 },
++	{ 0x007e, 0x00 },
++	{ 0x007f, 0x00 },
++	{ 0x0080, 0x00 },
++	{ 0x0081, 0x09 },
++	{ 0x0082, 0x04 },
++	{ 0x0083, 0x24 },
++	{ 0x0084, 0x20 },
++	{ 0x0085, 0x03 },
++	{ 0x0086, 0x01 },
++	{ 0x0087, 0x0c },
++	{ 0x008a, 0x55 },
++	{ 0x008b, 0x25 },
++	{ 0x008c, 0x2c },
++	{ 0x008d, 0x22 },
++	{ 0x008e, 0x14 },
++	{ 0x008f, 0x20 },
++	{ 0x0090, 0x00 },
++	{ 0x0091, 0x00 },
++	{ 0x0092, 0x00 },
++	{ 0x0093, 0x00 },
++	{ 0x009a, 0x11 },
++	{ 0x009b, 0x10 },
++};
++
++static const u16 tmds_cmn_init[][2] = {
++	{ 0x0008, 0x00 },
++	{ 0x0011, 0x01 },
++	{ 0x0017, 0x20 },
++	{ 0x001e, 0x14 },
++	{ 0x0020, 0x00 },
++	{ 0x0021, 0x00 },
++	{ 0x0022, 0x11 },
++	{ 0x0023, 0x00 },
++	{ 0x0024, 0x00 },
++	{ 0x0025, 0x53 },
++	{ 0x0026, 0x00 },
++	{ 0x0027, 0x00 },
++	{ 0x0028, 0x01 },
++	{ 0x002a, 0x00 },
++	{ 0x002b, 0x00 },
++	{ 0x002c, 0x00 },
++	{ 0x002d, 0x00 },
++	{ 0x002e, 0x04 },
++	{ 0x002f, 0x00 },
++	{ 0x0030, 0x20 },
++	{ 0x0031, 0x30 },
++	{ 0x0032, 0x0b },
++	{ 0x0033, 0x23 },
++	{ 0x0034, 0x00 },
++	{ 0x003d, 0x40 },
++	{ 0x0042, 0x78 },
++	{ 0x004e, 0x34 },
++	{ 0x005c, 0x25 },
++	{ 0x005e, 0x4f },
++	{ 0x0074, 0x04 },
++	{ 0x0081, 0x01 },
++	{ 0x0087, 0x04 },
++	{ 0x0089, 0x00 },
++	{ 0x0095, 0x00 },
++	{ 0x0097, 0x02 },
++	{ 0x0099, 0x04 },
++	{ 0x009b, 0x00 },
++};
++
++static const u16 common_sb_init[][2] = {
++	{ 0x0114, 0x00 },
++	{ 0x0115, 0x00 },
++	{ 0x0116, 0x00 },
++	{ 0x0117, 0x00 },
++};
++
++static const u16 tmds_lntop_lowbr[][2] = {
++	{ 0x0201, 0x07 },
++	{ 0x0202, 0xc1 },
++	{ 0x0203, 0xf0 },
++	{ 0x0204, 0x7c },
++	{ 0x0205, 0x1f },
++};
++
++static const u16 common_lane_init[][2] = {
++	{ 0x0303, 0x0c },
++	{ 0x0307, 0x20 },
++	{ 0x030a, 0x17 },
++	{ 0x030b, 0x77 },
++	{ 0x030c, 0x77 },
++	{ 0x030d, 0x77 },
++	{ 0x030e, 0x38 },
++	{ 0x0310, 0x03 },
++	{ 0x0311, 0x0f },
++	{ 0x0316, 0x02 },
++	{ 0x031b, 0x01 },
++	{ 0x031f, 0x15 },
++	{ 0x0320, 0xa0 },
++	{ 0x0403, 0x0c },
++	{ 0x0407, 0x20 },
++	{ 0x040a, 0x17 },
++	{ 0x040b, 0x77 },
++	{ 0x040c, 0x77 },
++	{ 0x040d, 0x77 },
++	{ 0x040e, 0x38 },
++	{ 0x0410, 0x03 },
++	{ 0x0411, 0x0f },
++	{ 0x0416, 0x02 },
++	{ 0x041b, 0x01 },
++	{ 0x041f, 0x15 },
++	{ 0x0420, 0xa0 },
++	{ 0x0503, 0x0c },
++	{ 0x0507, 0x20 },
++	{ 0x050a, 0x17 },
++	{ 0x050b, 0x77 },
++	{ 0x050c, 0x77 },
++	{ 0x050d, 0x77 },
++	{ 0x050e, 0x38 },
++	{ 0x0510, 0x03 },
++	{ 0x0511, 0x0f },
++	{ 0x0516, 0x02 },
++	{ 0x051b, 0x01 },
++	{ 0x051f, 0x15 },
++	{ 0x0520, 0xa0 },
++	{ 0x0603, 0x0c },
++	{ 0x0607, 0x20 },
++	{ 0x060a, 0x17 },
++	{ 0x060b, 0x77 },
++	{ 0x060c, 0x77 },
++	{ 0x060d, 0x77 },
++	{ 0x060e, 0x38 },
++	{ 0x0610, 0x03 },
++	{ 0x0611, 0x0f },
++	{ 0x0616, 0x02 },
++	{ 0x061b, 0x01 },
++	{ 0x061f, 0x15 },
++	{ 0x0620, 0xa0 },
++};
++
++static const u16 tmds_lane_init[][2] = {
++	{ 0x0312, 0x00 },
++	{ 0x031e, 0x00 },
++	{ 0x0412, 0x00 },
++	{ 0x041e, 0x00 },
++	{ 0x0512, 0x00 },
++	{ 0x051e, 0x00 },
++	{ 0x0612, 0x00 },
++	{ 0x061e, 0x08 },
++	{ 0x0303, 0x2f },
++	{ 0x0403, 0x2f },
++	{ 0x0503, 0x2f },
++	{ 0x0603, 0x2f },
++	{ 0x0305, 0x03 },
++	{ 0x0405, 0x03 },
++	{ 0x0505, 0x03 },
++	{ 0x0605, 0x03 },
++	{ 0x0306, 0x1c },
++	{ 0x0406, 0x1c },
++	{ 0x0506, 0x1c },
++	{ 0x0606, 0x1c },
++};

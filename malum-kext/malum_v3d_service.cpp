@@ -114,6 +114,7 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
         }
         case 1u: {  /* SET_CLOCKS */
             if (args->scalarInputCount < 2u || !args->scalarInput) return kIOReturnBadArgument;
+            if (!v3d::is_online()) return kIOReturnUnsupported;
             uint32_t actual_arm = 0, actual_v3d = 0;
             mbox::set_target_clocks(static_cast<uint32_t>(args->scalarInput[0]),
                                     static_cast<uint32_t>(args->scalarInput[1]),
@@ -291,8 +292,8 @@ IOReturn svc_newUserClient4(void *self, task_t owning_task, void *security_id, u
 
 }  // namespace
 
-bool register_service() noexcept {
-    if (!v3d::is_online()) return false;
+bool register_service(bool cpu_only) noexcept {
+    if (v3d::is_online() == cpu_only) return false;
     if (g_svc_instance) return true;
 
     const int kext_rc = kpi_OSKextLoadKextWithIdentifier("com.apple.iokit.IOGPUFamily");
@@ -353,11 +354,14 @@ bool register_service() noexcept {
     kpi_IORegistryEntry_setPropStr(svc, "MetalPluginClassName", "RavynV3DMTLDevice");
     kpi_IORegistryEntry_setPropStr(svc, "IOGLBundleName", "AppleMetalOpenGLRenderer");
     kpi_IORegistryEntry_setPropStr(svc, "IOGLESBundleName", "AppleMetalGLRenderer");
-    kpi_IORegistryEntry_setPropStr(svc, "model", "Broadcom VideoCore VII (V3D 7.1.7)");
+    kpi_IORegistryEntry_setPropStr(
+        svc, "model", cpu_only ? "Malum CPU renderer (no GPU)" : "Broadcom VideoCore VII (V3D 7.1.7)");
     kpi_IORegistryEntry_setPropU64(svc, "IOAccelRevision", 2ULL, 32u);
     kpi_IORegistryEntry_setPropU64(svc, "IOAcceleratorTypes", 1ULL, 32u);
-    kpi_IORegistryEntry_setPropU64(svc, "GPUCoreCount", 16ULL, 32u);
-    kpi_IORegistryEntry_setPropU64(svc, "V3DMaxClockHz", 1000000000ULL, 32u);
+    if (!cpu_only) {
+        kpi_IORegistryEntry_setPropU64(svc, "GPUCoreCount", 16ULL, 32u);
+        kpi_IORegistryEntry_setPropU64(svc, "V3DMaxClockHz", 1000000000ULL, 32u);
+    }
 
     IOService *resources = kpi_IOService_getResourceService();
     if (!resources || !kpi_IOService_attach(svc, resources)) return false;
