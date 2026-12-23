@@ -61,7 +61,8 @@ while i < len(lines_by_pid):
         if v.startswith("L1:") and f.startswith("L1:"):
             psos.append((kv["label"], v[3:], f[3:]))
     i += 1
-# n==0 specs: their description files
+# The description files. They print the constants object itself at specialisation, so they win over the c lines, which
+# are matched to an object by its address: a reused address gives one function another's constants.
 for fn in os.listdir(cap):
     if not (fn.startswith("spec_") and fn.endswith(".txt")): continue
     name = fn[5:-4]
@@ -78,7 +79,7 @@ for fn in os.listdir(cap):
         ix = int(key) if kind == "index" else nm.get(key)
         if ix is None: continue
         args.append("%d=%s" % (ix, encode(t, v.split(","))))
-    specs.setdefault(name, (base, args))
+    if args or name not in specs: specs[name] = (base, args)
 # A PSO can reference a function created without function constants; the capture
 # logs those as fn records and has no named spec file for them.
 for _, vertex, fragment in psos:

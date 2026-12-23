@@ -32,9 +32,10 @@
 #include "malum_gpu_proto.h"
 
 /* ---- manifest -------------------------------------------------------------------------------------------------- */
+enum { SPEC_MAX_CONSTANTS = 96 };
 struct spec {
     char name[96], base[64];
-    struct rwa_constant c[96];
+    struct rwa_constant c[SPEC_MAX_CONSTANTS];
     unsigned nc;
     void *bc;
     size_t bcsize;
@@ -120,16 +121,24 @@ static int load_manifest(const char *libpath, const char *manifest) {
     }
     static char line[8192];
     while (fgets(line, sizeof line, f)) {
-        char *tok[48];
+        char *tok[3 + SPEC_MAX_CONSTANTS]; /* "S name base", then the constants */
         unsigned nt = 0;
-        for (char *p = strtok(line, " \r\n"); p && nt < 48; p = strtok(NULL, " \r\n"))
+        int whole = strchr(line, '\n') || feof(f);
+        char *p = strtok(line, " \r\n");
+        for (; p && nt < sizeof tok / sizeof *tok; p = strtok(NULL, " \r\n"))
             tok[nt++] = p;
+        /* A specialisation short of constants still compiles, to a shader that draws something else. */
+        if (p || !whole) {
+            printf("manifest: line for %s is too long\n", nt > 1 ? tok[1] : "?");
+            fclose(f);
+            return -1;
+        }
         if (!nt) continue;
         if (tok[0][0] == 'S' && nt >= 3 && nspecs < 256) {
             struct spec *s = &specs[nspecs++];
             snprintf(s->name, sizeof s->name, "%s", tok[1]);
             snprintf(s->base, sizeof s->base, "%s", tok[2]);
-            for (unsigned i = 3; i < nt && s->nc < 96; i++) {
+            for (unsigned i = 3; i < nt && s->nc < SPEC_MAX_CONSTANTS; i++) {
                 char *eq = strchr(tok[i], '=');
                 if (!eq) continue;
                 *eq = 0;

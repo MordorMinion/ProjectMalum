@@ -5145,11 +5145,17 @@ static int gRavynCommitLog = 0;
     }
     static NSUInteger gLastPresentNz = (NSUInteger)-1;
     static int gPresentLogs = 0;
-    if (gDev.fbCpu && _presentTex && _presentTex->_contents && _presentTex->_width && _presentTex->_height) {
-        NSUInteger pNz = ravyn_sample_nz(_presentTex);
+    int hasPresent = _presentTex && _presentTex->_contents && _presentTex->_width && _presentTex->_height;
+    int gpuPresented = 0;
+    /* The daemon's pixels go back into the drawable, which IOMFB scans out: a board whose graphics service maps no
+     * framebuffer (fbCpu) needs that as much as one that does. */
+    if (hasPresent && (gRavynIsWS || gDev.fbCpu)) {
         ++gRavynPresentSeq;
+        gpuPresented = gRavynIsWS && malum_gpu_present(_presentTex, _gpuPresentEpoch);
+    }
+    if (hasPresent && gDev.fbCpu) {
+        NSUInteger pNz = ravyn_sample_nz(_presentTex);
         int tfuPresented = 0;
-        int gpuPresented = (gRavynIsWS && malum_gpu_present(_presentTex, _gpuPresentEpoch)) ? 1 : 0;
         if (!gpuPresented && gDev.fbGpuVa && _presentTex->_pixelFormat == 80u &&
             _presentTex->_width == gDev.fbW && _presentTex->_height == gDev.fbH &&
             (_presentTex->_pitch & 3u) == 0 && (gDev.fbPitch & 3u) == 0) {
