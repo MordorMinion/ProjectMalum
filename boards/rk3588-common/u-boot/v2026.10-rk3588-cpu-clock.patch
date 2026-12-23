@@ -1,0 +1,183 @@
+U-Boot v2026.10: Cortex-A76 clock and over-temperature reset on the RK3588
+
+Adds the command `rkcpu`. `rkcpu 1608 95` makes the temperature sensors reset the chip at 95 degrees C, checks that they
+answer, and then asks TF-A for 1608 MHz on the four A76 cores, which U-Boot leaves at 816 MHz; `rkcpu` alone prints
+temperatures, clocks and supply voltages. The voltage stays as it is. Sensor registers and code table are those of the
+Linux v6.12 driver drivers/thermal/rockchip_thermal.c (GPL-2.0). Apply with patch -p1 after
+v2026.10-rk3588-hdmi.patch.
+
+--- a/arch/arm/mach-rockchip/rk3588/Makefile
++++ b/arch/arm/mach-rockchip/rk3588/Makefile
+@@ -9,4 +9,5 @@
+ obj-y += syscon_rk3588.o
+ ifndef CONFIG_XPL_BUILD
+ obj-y += hdmi_fb.o
++obj-y += rkcpu.o
+ endif
+--- /dev/null
++++ b/arch/arm/mach-rockchip/rk3588/rkcpu.c
+@@ -0,0 +1,164 @@
++// SPDX-License-Identifier: GPL-2.0+
++/*
++ * rkcpu: clock of the Cortex-A76 cores and the over-temperature reset, for systems that manage neither.
++ *
++ * U-Boot leaves the A76 cores at 816 MHz. From 1608 MHz up, TF-A clocks them from a ring oscillator (PVTPLL) that slows
++ * down with the supply voltage, so the rate asked for is an upper limit. This command does not change the voltage.
++ * Sensor registers and code table: Linux v6.12 drivers/thermal/rockchip_thermal.c (rk3588_tsadc_data).
++ */
++#include <command.h>
++#include <clk.h>
++#include <dm.h>
++#include <dt-bindings/clock/rockchip,rk3588-cru.h>
++#include <i2c.h>
++#include <vsprintf.h>
++#include <asm/io.h>
++#include <linux/bitops.h>
++#include <linux/delay.h>
++#include <linux/kernel.h>
++#include <linux/string.h>
++
++#define TSADC		0xfec00000UL
++#define AUTO_CON	(TSADC + 0x04)
++#define AUTO_SRC	(TSADC + 0x0c)
++#define SHUT_GPIO	(TSADC + 0x18)
++#define SHUT_CRU	(TSADC + 0x1c)
++#define DATA(n)		(TSADC + 0x2c + (n) * 4)
++#define SHUT_AT(n)	(TSADC + 0x10c + (n) * 4)
++#define SHUT_DEBOUNCE	(TSADC + 0x150)
++#define PERIOD		(TSADC + 0x154)
++#define PERIOD_HOT	(TSADC + 0x158)
++#define CHANNELS	7
++#define SOFTRST12	0xfd7c0a30UL	/* bits 0 and 1: the sensor block and its bus */
++#define ALL		GENMASK(CHANNELS - 1, 0)
++#define MAX_RATE	2400000000UL
++
++static const char * const names[CHANNELS] = { "top", "A76 0-1", "A76 2-3", "A55", "center", "GPU", "NPU" };
++static const struct { int code, mc; } table[] = { { 215, -40000 }, { 285, 25000 }, { 350, 85000 }, { 395, 125000 } };
++
++static int to_code(int mc)
++{
++	int i = mc < 25000 ? 0 : mc < 85000 ? 1 : 2;
++
++	return table[i].code + (mc - table[i].mc) * (table[i + 1].code - table[i].code) /
++	       (table[i + 1].mc - table[i].mc);
++}
++
++static int to_mc(int code)
++{
++	int i = code < 285 ? 0 : code < 350 ? 1 : 2;
++
++	return table[i].mc + (code - table[i].code) * (table[i + 1].mc - table[i].mc) /
++	       (table[i + 1].code - table[i].code);
++}
++
++/* All sensors must give a believable value: a reset that cannot trigger must not allow a higher clock */
++static int sensors_ok(void)
++{
++	int i;
++
++	for (i = 0; i < CHANNELS; i++) {
++		int code = readl(DATA(i)) & 0x1ff;
++
++		if (code <= 215 || code >= 395)
++			return 0;
++	}
++	return 1;
++}
++
++static int guard(int degrees)
++{
++	struct clk clk = { .id = CLK_TSADC };
++	int i;
++
++	if (uclass_get_device_by_driver(UCLASS_CLK, DM_DRIVER_GET(rockchip_rk3588_cru), &clk.dev) ||
++	    (long)clk_set_rate(&clk, 2000000) < 0)
++		return -ENODEV;
++
++	/* Without this a second call leaves the first sensor at 0 and the reset does not trigger */
++	writel(BIT(16) | BIT(17) | BIT(0) | BIT(1), SOFTRST12);
++	udelay(20);
++	writel(BIT(16) | BIT(17), SOFTRST12);
++	writel(5000, PERIOD);
++	writel(5000, PERIOD_HOT);
++	writel(4, SHUT_DEBOUNCE);
++	writel(BIT(24), AUTO_CON);
++	writel(ALL << 16, SHUT_GPIO);
++	writel(ALL << 16 | ALL, SHUT_CRU);
++	for (i = 0; i < CHANNELS; i++)
++		writel(to_code(degrees * 1000), SHUT_AT(i));
++	writel(ALL << 16 | ALL, AUTO_SRC);
++	writel(BIT(16) | BIT(0), AUTO_CON);
++	mdelay(100);
++	return sensors_ok() ? 0 : -EIO;
++}
++
++static struct clk *cpu_clk(int id, struct clk *clk)
++{
++	struct udevice *dev;
++
++	if (uclass_get_device_by_driver(UCLASS_CLK, DM_DRIVER_GET(scmi_clock), &dev))
++		return NULL;
++	memset(clk, 0, sizeof(*clk));
++	clk->dev = dev;
++	clk->id = id;
++	return clk;
++}
++
++static void status(void)
++{
++	static const char * const clocks[] = { "A55", "L3", "A76 0-1", "A76 2-3" };
++	struct udevice *bus, *chip;
++	struct clk clk;
++	int i;
++
++	for (i = 0; i < CHANNELS; i++)
++		printf("%s %d C (reset at %d), ", names[i], to_mc(readl(DATA(i)) & 0x1ff) / 1000,
++		       to_mc(readl(SHUT_AT(i)) & 0x1ff) / 1000);
++	printf("\n");
++	for (i = 0; i < 4; i++)
++		if (cpu_clk(i, &clk))
++			printf("%s %lu MHz, ", clocks[i], clk_get_rate(&clk) / 1000000);
++	printf("\n");
++	if (uclass_get_device_by_seq(UCLASS_I2C, 0, &bus))
++		return;
++	for (i = 0; i < 2; i++) {
++		int v = dm_i2c_probe(bus, 0x42 + i, 0, &chip) ? -1 : dm_i2c_reg_read(chip, 6);
++
++		printf("A76 %d-%d supply register %02x = %d mV\n", i * 2, i * 2 + 1, v & 0xff, 500 + v * 25 / 4);
++	}
++}
++
++static int do_rkcpu(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
++{
++	ulong rate, degrees;
++	struct clk clk;
++	int i;
++
++	if (argc == 1) {
++		status();
++		return 0;
++	}
++	if (argc != 3)
++		return CMD_RET_USAGE;
++	rate = dectoul(argv[1], NULL) * 1000000;
++	degrees = dectoul(argv[2], NULL);
++	if (rate > MAX_RATE || degrees > 100)
++		return CMD_RET_USAGE;
++	if (guard(degrees)) {
++		printf("temperature sensors do not answer: clock unchanged\n");
++		return 1;
++	}
++	for (i = 2; rate && i < 4; i++) {
++		if (!cpu_clk(i, &clk) || (long)clk_set_rate(&clk, rate) < 0) {
++			printf("clock %d: cannot set %lu Hz\n", i, rate);
++			return 1;
++		}
++	}
++	status();
++	return 0;
++}
++
++U_BOOT_CMD(rkcpu, 3, 0, do_rkcpu, "Cortex-A76 clock and over-temperature reset",
++	   "- show temperatures, clocks and supplies\n"
++	   "rkcpu MHZ DEGREES - reset the chip at DEGREES (at most 100), then set the clock (0: leave it)");
