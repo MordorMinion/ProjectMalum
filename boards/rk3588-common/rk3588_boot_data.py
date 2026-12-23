@@ -17,6 +17,7 @@ import argparse
 import os
 import struct
 import sys
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -95,8 +96,10 @@ def _drop(dt: DeviceTree, path: str) -> None:
 
 def build_device_tree(stock: bytes, board: Board, mem_size: int, tc_len: int, rd_len: int = 0,
                       random_seed: bytes | None = None, cpus: tuple[int, ...] = A55_CORES,
-                      root_matching: bytes | None = None, pa_shift: int = 0, display: bool = False) -> bytes:
-    """display: announce one display (for display_rk3588.cpp).
+                      root_matching: bytes | None = None, pa_shift: int = 0, display: bool = False,
+                      boot_uuid: uuid.UUID | None = None) -> bytes:
+    """boot_uuid: APFS volume group that macOS starts from, for kern.bootuuid.
+    display: announce one display (for display_rk3588.cpp).
     cpus: hardware core numbers (MPIDR Aff1) the kernel runs on, boot CPU first. Each becomes cpuN with
     cpu-id N and reg = its core number, which the stub also puts in the virtual MPIDR's Aff0."""
     dt = DeviceTree(stock)
@@ -127,6 +130,12 @@ def build_device_tree(stock: bytes, board: Board, mem_size: int, tc_len: int, rd
         dt.put(chosen, "apfs-preboot-uuid", RD_PREBOOT_UUID)
     if root_matching:
         dt.put(chosen, "root-matching", root_matching)
+    if boot_uuid:
+        # iBoot supplies this. Without it kern.bootuuid fails, AppSSODaemon crashes in a loop and the login window
+        # waits for it forever. XNU still picks the root volume by root-matching, which it reads first.
+        if not root_matching:
+            raise LayoutError("boot_uuid needs root_matching: alone it would select the root volume")
+        dt.put(chosen, "boot-uuid", str(boot_uuid).upper().encode() + b"\x00")
 
     dt.set("/device-tree/product", "product-name", board.product_name.encode() + b"\x00")
     dt.set("/device-tree/product", "product-description", f"{board.product_name} running Project Malum".encode()

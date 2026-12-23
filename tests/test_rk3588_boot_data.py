@@ -6,6 +6,7 @@ from __future__ import annotations
 import struct
 import sys
 import unittest
+import uuid
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -110,6 +111,15 @@ class DeviceTreeContents(unittest.TestCase):
         dt = DeviceTree(rk.build_device_tree(self.stock, rk.ORANGEPI_5_PLUS, rk.MEM_SIZE, TC_LEN, RD_LEN, bytes(256),
                                              display=True))
         self.assertEqual(dt.get(path, "device_type"), b"display-subsystem\x00")
+
+    def test_boot_uuid(self):
+        self.assertNotIn("boot-uuid", self.dt.nodes["/device-tree/chosen"])
+        value = uuid.UUID("01234567-89ab-cdef-0123-456789abcdef")
+        args = (self.stock, rk.ORANGEPI_5_PLUS, rk.MEM_SIZE, TC_LEN, 0, bytes(256))
+        dt = DeviceTree(rk.build_device_tree(*args, root_matching=b"<dict/>\x00", boot_uuid=value))
+        self.assertEqual(dt.get("/device-tree/chosen", "boot-uuid"), b"01234567-89AB-CDEF-0123-456789ABCDEF\x00")
+        with self.assertRaises(rk.LayoutError):
+            rk.build_device_tree(*args, boot_uuid=value)
 
     def test_bad_cpu_sets_rejected(self):
         for cpus in ((), (4, 4), (8,), (-1,)):
