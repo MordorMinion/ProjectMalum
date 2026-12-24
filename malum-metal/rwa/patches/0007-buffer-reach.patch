@@ -1,0 +1,108 @@
+Patch to HakiOS/DarwinTV src/compiler/air/air_metal.c and air_metal.h (MIT, commit
+14c2b4894156ecd74c9a6cb4854db53e2a293688) for build_rwa_software.sh. Apply with `patch -p1` in the Mesa source, after 0006.
+
+Why: the plug-in has to copy the constant buffers of every draw to the daemon and does not know how much of them the shader
+reads. It sent 4 KiB of each, 17 KB for every draw; about 200 bytes are needed.
+
+--- a/src/compiler/air/air_metal.c
++++ b/src/compiler/air/air_metal.c
+@@ -6151,6 +6151,42 @@
+ }
+ 
+ /*
++ * Project Malum: for rwa_render_buffer_reach(). Offsets are constants in the shaders this is for (CoreAnimation's); an
++ * offset or a buffer that is computed gives ~0, "all of it".
++ */
++static void
++buffer_reach(nir_shader *nir, unsigned reach[RWA_REACH_BUFFERS])
++{
++   nir_foreach_function_impl(impl, nir) {
++      nir_foreach_block(block, impl) {
++         nir_foreach_instr(instr, block) {
++            if (instr->type != nir_instr_type_intrinsic)
++               continue;
++            nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
++            const char *name = nir_intrinsic_infos[in->intrinsic].name;
++            const bool load = in->intrinsic == nir_intrinsic_load_ubo ||
++                              in->intrinsic == nir_intrinsic_load_ssbo;
++            if (!load && !strstr(name, "ubo") && !strstr(name, "ssbo") && !strstr(name, "global"))
++               continue;
++            if (!load || !nir_src_is_const(in->src[0])) {
++               if (strstr(name, "global_invocation"))
++                  continue;
++               for (unsigned i = 0; i < RWA_REACH_BUFFERS; i++)
++                  reach[i] = ~0u;
++               return;
++            }
++            const uint64_t buffer = nir_src_as_uint(in->src[0]);
++            if (buffer >= RWA_REACH_BUFFERS)
++               continue;
++            const unsigned size = in->def.num_components * in->def.bit_size / 8;
++            const unsigned end = nir_src_is_const(in->src[1]) ? nir_src_as_uint(in->src[1]) + size : ~0u;
++            reach[buffer] = MAX2(reach[buffer], end);
++         }
++      }
++   }
++}
++
++/*
+  * What textures a module declares (air_metal.h). Here rather than beside the texture
+  * calls because it is count_resources and slot_shapes that answer it, and those are the
+  * two halves a pipeline fills its own slots with: the same metadata and the same
+@@ -7318,6 +7354,7 @@
+  * own copy and not the driver's.
+  */
+ struct rwa_render {
++   unsigned vertex_reach[RWA_REACH_BUFFERS], fragment_reach[RWA_REACH_BUFFERS];
+    struct rwa_device *device;
+    void *mem_ctx;
+ 
+@@ -8786,6 +8823,7 @@
+    count_resources(&render->finfo, render->frag_slots, &out.fragment_buffers,
+                    &out.fragment_textures, &out.fragment_samplers);
+    out.fragment_writes_depth = fragment_writes_depth(fs) ? 1 : 0;
++   buffer_reach(fs, render->fragment_reach);
+ 
+    /* A shader that stores to [[depth]] with nowhere to store it is refused here, by name.
+     *
+@@ -8894,6 +8932,7 @@
+       slot_shapes(vs, render->vert_slots, render->vert_compare_sampler);
+       unsigned vtex = 0, vsamp = 0;
+       count_resources(&render->vinfo, render->vert_slots, &out.vertex_buffers, &vtex, &vsamp);
++      buffer_reach(vs, render->vertex_reach);
+       render->generated_vertex = false;
+       out.generated_vertex_stage = 0;
+    } else {
+@@ -9160,6 +9199,14 @@
+ }
+ 
+ void
++rwa_render_buffer_reach(const struct rwa_render *render, unsigned vertex[RWA_REACH_BUFFERS],
++                        unsigned fragment[RWA_REACH_BUFFERS])
++{
++   memcpy(vertex, render->vertex_reach, sizeof(render->vertex_reach));
++   memcpy(fragment, render->fragment_reach, sizeof(render->fragment_reach));
++}
++
++void
+ rwa_render_destroy(struct rwa_render *render)
+ {
+    if (!render)
+--- a/src/compiler/air/air_metal.h
++++ b/src/compiler/air/air_metal.h
+@@ -1196,6 +1196,15 @@
+ 				     const char *fragment_entry,
+ 				     const struct rwa_render_shape *shape,
+ 				     struct rwa_render_info *info, char *why, size_t why_size);
++
++/*
++ * Project Malum: how many bytes of each [[buffer(n)]] the stages read, from the offset it is bound
++ * at; ~0 when that is not known before the draw, 0 when nothing is read. For a caller that has to
++ * copy the contents and is told a buffer, but not how much of it matters.
++ */
++enum { RWA_REACH_BUFFERS = 16 };
++void rwa_render_buffer_reach(const struct rwa_render *render, unsigned vertex[RWA_REACH_BUFFERS],
++			     unsigned fragment[RWA_REACH_BUFFERS]);
+ void rwa_render_destroy(struct rwa_render *render);
+ /* How long a pipeline's making took, in milliseconds, by part: translating the fragment stage
+  * and the vertex stage, linking their varyings, and the screen's compiling of each (the

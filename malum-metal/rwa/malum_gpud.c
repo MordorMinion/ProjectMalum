@@ -201,6 +201,8 @@ static int load_manifest(const char *libpath, const char *manifest) {
     return 0;
 }
 
+static struct mg_ring *ring;
+
 /* ---- device state ----------------------------------------------------------------------------------------------- */
 static struct rwa_device *dev;
 
@@ -943,6 +945,24 @@ static void on_draw(const struct mg_draw *m, const uint8_t *data) {
     pipe_leave();
 }
 
+/* A client cannot know how much of a constant buffer matters, and would have to send MG_MAX_CONSTANTS bytes of each. */
+static void on_needs(const struct mg_needs *m) {
+    const struct pipe_ent *pe = find_pipeline(m->label);
+    const char *why;
+    const struct rcache *rc = pe ? render_for(pe, m->fmt, &why) : NULL;
+    unsigned reach[2][RWA_REACH_BUFFERS];
+    memset(reach, 0xff, sizeof reach);
+    if (rc && !rc->info.vertex_argbuf_mask && !rc->info.fragment_argbuf_mask)
+        rwa_render_buffer_reach(rc->r, reach[0], reach[1]);
+    for (unsigned stage = 0; stage < 2; stage++)
+        for (unsigned i = 0; i < RWA_REACH_BUFFERS; i++) {
+            const unsigned bytes = reach[stage][i];
+            ring->needs[stage][i] = bytes > MG_MAX_CONSTANTS - 16 ? MG_MAX_CONSTANTS
+                                    : bytes                       ? (uint16_t)((bytes + 15) & ~15u)
+                                                                  : 16;
+        }
+}
+
 static void on_copy(const struct mg_copy *m) {
     char why[300] = "";
     struct tex *src = tex_find(m->src), *dst = tex_find(m->dst);
@@ -1082,7 +1102,6 @@ static int write_full(int fd, const void *buf, size_t n) {
     return 0;
 }
 
-static struct mg_ring *ring;
 static const uint8_t *ring_data; /* mapped twice in a row, so that every message is in one piece */
 static uint64_t ring_tail;
 
@@ -1188,7 +1207,8 @@ static int dispatch(const struct mg_hdr *h, uint8_t *buf, struct mg_reply *rep) 
         client_caps = 0;
         if (h->len) memcpy(&client_caps, buf, sizeof client_caps);
         client_caps &= MG_CAP_TEX_RELEASE | MG_CAP_COPY | MG_CAP_SAMPLERS |
-                       (ring ? MG_CAP_RING | MG_CAP_ANSWERED : 0u) | (surfaces_work() ? MG_CAP_SURFACE : 0u);
+                       (ring ? MG_CAP_RING | MG_CAP_ANSWERED | MG_CAP_NEEDS : 0u) |
+                       (surfaces_work() ? MG_CAP_SURFACE : 0u);
         printf("client hello (texture release %s, copies %s, samplers %s, surfaces %s, %s)\n",
                client_caps & MG_CAP_TEX_RELEASE ? "enabled" : "disabled",
                client_caps & MG_CAP_COPY ? "enabled" : "disabled",
@@ -1249,6 +1269,16 @@ static int dispatch(const struct mg_hdr *h, uint8_t *buf, struct mg_reply *rep) 
         if (!(client_caps & MG_CAP_SURFACE) || h->len != sizeof surface) return -1;
         memcpy(&surface, buf, sizeof surface);
         on_surface(&surface);
+        break;
+    }
+    case MG_NEEDS: {
+        struct mg_needs needs;
+        if (!(client_caps & MG_CAP_NEEDS) || h->len != sizeof needs) return -1;
+        memcpy(&needs, buf, sizeof needs);
+        if (!memchr(needs.label, 0, sizeof needs.label)) return -1;
+        on_needs(&needs);
+        memset(rep, 0, sizeof *rep);
+        reply = 1;
         break;
     }
     case MG_SAMPLERS:
@@ -1338,9 +1368,11 @@ static int serve(int rfd, int fd, int keeper) {
                 pipe_leave();
                 reset_pending = 0;
             }
-            if (h.type != MG_DRAW) pipe_enter();
+            const int waits =
+                h.type == MG_DRAW || h.type == MG_NEEDS; /* for the compilers, which need the pipe */
+            if (!waits) pipe_enter();
             reply = dispatch(&h, message, &rep);
-            if (h.type != MG_DRAW) pipe_leave();
+            if (!waits) pipe_leave();
             if (used) ring_advance(used);
         }
         if (reply < 0) return 1;

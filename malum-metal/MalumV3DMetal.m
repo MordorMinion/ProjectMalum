@@ -700,6 +700,9 @@ typedef struct {
     NSString *_vertName;
     NSString *_fragName;
     int _isGlassMode;
+    /* see malum_gpu_needs */
+    uint32_t _needsEpoch;
+    uint16_t _needs[2][16];
     int _isCopy; /* SkyLight's textured rectangles without blending, see malum_gpu_copy */
     uint32_t _vstride[16], _vstep[16];
 }
@@ -4432,7 +4435,7 @@ static int malum_gpu_ready(void) {
     gGpuHelloDeadline = now + 250000000ull;
     malum_gpu_ring_open();
     uint32_t caps = MG_CAP_TEX_RELEASE | MG_CAP_COPY | MG_CAP_SAMPLERS | MG_CAP_SURFACE |
-                    (gGpuRing ? MG_CAP_RING | MG_CAP_ANSWERED : 0u);
+                    (gGpuRing ? MG_CAP_RING | MG_CAP_ANSWERED | MG_CAP_NEEDS : 0u);
     int hok = malum_gpu_msg(MG_HELLO, &caps, sizeof caps, NULL, 0) == 0 && malum_gpu_reply(&rep) == 0 &&
               rep.status == 0;
     gGpuHelloDeadline = 0;
@@ -4672,6 +4675,25 @@ static int malum_gpu_copy(RavynV3DMTLRenderCommandEncoder *e, NSUInteger prim, N
     return 1;
 }
 
+/* Find out what to send with a pipeline's draws, once for each connection. */
+static int malum_gpu_needs(RavynV3DMTLRenderPipelineState *pso, const char *label, NSUInteger fmt) {
+    if (pso->_needsEpoch == gGpuEpoch) return 0;
+    for (int stage = 0; stage < 2; stage++)
+        for (int i = 0; i < 16; i++)
+            pso->_needs[stage][i] = MG_MAX_CONSTANTS;
+    if (gGpuRingOn && (gGpuCaps & MG_CAP_NEEDS)) {
+        struct mg_needs m;
+        struct mg_reply r;
+        memset(&m, 0, sizeof m);
+        snprintf(m.label, sizeof m.label, "%s", label);
+        m.fmt = (uint32_t)fmt;
+        if (malum_gpu_msg(MG_NEEDS, &m, sizeof m, NULL, 0) || malum_gpu_reply(&r)) return -1;
+        memcpy(pso->_needs, gGpuRing->needs, sizeof pso->_needs);
+    }
+    pso->_needsEpoch = gGpuEpoch;
+    return 0;
+}
+
 /* one draw; 1 when the daemon has it (the CPU compositor must then skip it) */
 static int malum_gpu_draw(RavynV3DMTLRenderCommandEncoder *e, NSUInteger prim, NSUInteger start,
                           NSUInteger count, int indexed, NSUInteger itype, RavynV3DMTLBuffer *ib,
@@ -4698,6 +4720,10 @@ static int malum_gpu_draw(RavynV3DMTLRenderCommandEncoder *e, NSUInteger prim, N
     if (!label) return 0;
     malum_gpu_lock();
     if (gGpuFd < 0 || e->_gpuEpoch != gGpuEpoch || e->_colorTex->_gpuRT != gGpuEpoch) {
+        malum_gpu_unlock();
+        return 0;
+    }
+    if (malum_gpu_needs(e->_pso, label, e->_colorTex->_pixelFormat)) {
         malum_gpu_unlock();
         return 0;
     }
@@ -4751,7 +4777,8 @@ static int malum_gpu_draw(RavynV3DMTLRenderCommandEncoder *e, NSUInteger prim, N
     }
     unsigned maxidx = 0;
     if (indexed) maxidx = malum_gpu_maxindex(ib, ibo, count, itype);
-    /* the bytes each bound buffer is read for: a vertex stream's exactly, a constant buffer's as far as 4 KB */
+    /* the bytes each bound buffer is read for: a vertex stream's exactly, a constant buffer's as far as
+     * the shader reads */
     struct {
         const uint8_t *p;
         uint32_t n;
@@ -4766,7 +4793,8 @@ static int malum_gpu_draw(RavynV3DMTLRenderCommandEncoder *e, NSUInteger prim, N
             vb[i].p = e->_vbytes[i];
             vb[i].n = (uint32_t)e->_vlen[i];
         } else if (e->_vbufs[i] && e->_vbufs[i]->_contents && e->_vbufs[i]->_length > e->_voffs[i]) {
-            size_t rem = e->_vbufs[i]->_length - e->_voffs[i], need = rem < 4096 ? rem : 4096;
+            size_t rem = e->_vbufs[i]->_length - e->_voffs[i],
+                   need = rem < e->_pso->_needs[0][i] ? rem : e->_pso->_needs[0][i];
             uint32_t stride = e->_pso->_vstride[i], step = e->_pso->_vstep[i];
             if (stride) {
                 size_t verts = step == 2 ? (size_t)(inst ? inst : 1)
@@ -4785,7 +4813,7 @@ static int malum_gpu_draw(RavynV3DMTLRenderCommandEncoder *e, NSUInteger prim, N
         } else if (e->_fbufs[i] && e->_fbufs[i]->_contents && e->_fbufs[i]->_length > e->_foffs[i]) {
             size_t rem = e->_fbufs[i]->_length - e->_foffs[i];
             fb[i].p = (const uint8_t *)e->_fbufs[i]->_contents + e->_foffs[i];
-            fb[i].n = (uint32_t)(rem < 4096 ? rem : 4096);
+            fb[i].n = (uint32_t)(rem < e->_pso->_needs[1][i] ? rem : e->_pso->_needs[1][i]);
         }
         m.vb_len[i] = vb[i].n;
         m.fb_len[i] = fb[i].n;

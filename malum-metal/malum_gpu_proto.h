@@ -36,9 +36,9 @@ enum {
     MG_REPLY = 6,
     MG_TEX_RELEASE = 7, /* uint64_t texture ID, when MG_CAP_TEX_RELEASE was accepted */
     MG_COPY = 8,        /* pixels from one texture to another, when MG_CAP_COPY was accepted */
-    MG_SURFACE =
-        10, /* a render target is an IOSurface: draw into its memory, when MG_CAP_SURFACE was accepted */
-    MG_SAMPLERS = 9, /* the samplers of the draws that follow, when MG_CAP_SAMPLERS was accepted */
+    MG_SAMPLERS = 9,    /* the samplers of the draws that follow, when MG_CAP_SAMPLERS was accepted */
+    MG_SURFACE = 10,    /* a target is an IOSurface: draw into its memory, when MG_CAP_SURFACE was accepted */
+    MG_NEEDS = 11,      /* how much of its buffers does a pipeline read, when MG_CAP_NEEDS was accepted */
 };
 
 #define MG_CAP_TEX_RELEASE (1u << 0)
@@ -47,6 +47,7 @@ enum {
 #define MG_CAP_SAMPLERS (1u << 3)
 #define MG_CAP_SURFACE (1u << 4)
 #define MG_CAP_ANSWERED (1u << 5)
+#define MG_CAP_NEEDS (1u << 6)
 
 /* macOS wakes both ends of a FIFO late and often: with the messages in it, plug-in and daemon spent most of a frame asleep
  * at the same time. When MG_CAP_RING was accepted, everything after MG_HELLO goes through a ring buffer in this file
@@ -66,7 +67,10 @@ struct mg_ring {
     /* With MG_CAP_ANSWERED: the `seq` of the message whose answer is in MG_REP now. A client that watches it before it reads
      * need not be woken. */
     uint32_t answered;
+    /* The answer to MG_NEEDS: for vertex and fragment buffers the bytes to send with MG_DRAW, from the bound offset */
+    uint16_t needs[2][16];
 };
+#define MG_MAX_CONSTANTS 4096u /* more of a buffer is only sent for vertex streams */
 
 struct mg_hdr {
     uint32_t magic, type, len, seq;
@@ -115,6 +119,11 @@ struct mg_sampler {
 
 struct mg_samplers {
     struct mg_sampler fragment[16];
+};
+
+struct mg_needs {
+    char label[160];
+    uint32_t fmt, pad; /* of the target */
 };
 
 struct mg_draw {
