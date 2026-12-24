@@ -53,8 +53,10 @@ Set these for WindowServer (`launchctl setenv NAME 1` before it starts):
   `CA_DISABLE_COMPUTE_COPY_BASE_MIP`, `CA_DISABLE_COMPUTE_DOWNSAMPLE_BLUR`, `CA_DISABLE_LUMA_COMPUTE`: the daemon runs no
   compute kernels. With these CoreAnimation blurs with render passes; without them blurred areas hold garbage.
 
-The manifest must hold every pipeline a screen uses. The daemon logs `refusal: … no pipeline in the manifest` for the
-others; the plug-in has recorded them by then, so make the manifest again with `rwa/mk_manifest.py`.
+The manifest lists the pipelines that the daemon compiles before the first picture. It learns others when they are first
+used: the plug-in describes them, the daemon adds them to the manifest (`learned …` in its log), so it has to be writable
+for the daemon and is complete after a while. `rwa/mk_manifest.py` makes a first one from what the plug-in records in
+`/private/tmp/malum_shaders`. Only pipelines with functions of CoreAnimation's library can be learned.
 
 To start the desktop at boot, install `rwa/desktop/`: `start-desktop.sh` (mode 755) and `gpud.plist` in
 `/usr/local/malum/` next to `malum_gpud` and the manifest (`pipelines.txt`), and `org.malum.desktop.plist` in
@@ -69,9 +71,8 @@ the board above, with 130 pipelines, the daemon is ready 6.7 s after its start i
 more than 200 ms during a login went from 76 (47 s in all) to 12 (16 s).
 
 Tested on an Orange Pi 5 Plus with macOS 27.2.1: login window, menu bar, Dock, widgets and one application window, with
-no refusals. Known faults: the default (video) wallpaper stays black (a still picture works); levels above 0 of textures
-that CoreAnimation uploads are dropped, so strongly reduced pictures are sampled from level 0. Not tested: longer use, video,
-applications that use Metal themselves.
+no refusals. Known faults: the default (video) wallpaper stays black (a still picture works). Not tested: longer use,
+video, applications that use Metal themselves.
 
 `MALUM_GPUD_RECORD=FILE` in the daemon's environment appends every message to that file, for finding a drawing fault
 later on another machine. It grows by hundreds of megabytes during a login and holds what was on the screen.

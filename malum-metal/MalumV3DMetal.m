@@ -589,7 +589,9 @@ typedef struct {
     uint64_t _resId;
     uint32_t _ioLockOpts;
     NSUInteger _width, _height, _pitch, _pixelFormat, _bytesLen;
-    NSUInteger _levels; /* 0: one. Only the GPU daemon has the others, _contents is level 0. */
+    NSUInteger _levels; /* 0: one. _contents is level 0. */
+    uint8_t *_mips;     /* levels 1 and up as MG_TEX has them, when any was uploaded */
+    uint32_t _mipsSet;  /* which */
     void *_contents;
     void *_alphaContents;
     NSUInteger _alphaPitch, _alphaLen;
@@ -658,6 +660,7 @@ typedef struct {
 @interface RavynV3DMTLFunction : NSObject {
 @public
     NSString *_name;
+    NSString *_base, *_values; /* made from this one, with these constants (their description), or nil */
     uint32_t _malumLibId;
     RavynV3DMTLDevice *_device;
 }
@@ -700,6 +703,8 @@ typedef struct {
     NSString *_vertName;
     NSString *_fragName;
     int _isGlassMode;
+    RavynV3DMTLFunction *_function[2]; /* vertex and fragment, if they are from the first library */
+    char *_described;                  /* malum_dump_pso's text */
     /* see malum_gpu_needs */
     uint32_t _needsEpoch;
     uint16_t _needs[2][16];
@@ -2000,6 +2005,32 @@ RAVYN_RESOLVE_FALLBACK
 
 static void malum_gpu_tex_release(RavynV3DMTLTexture *tex);
 
+/* Level `level` starts at the returned offset in _mips; the number of levels gives the size of all. */
+static size_t malum_mip_offset(const RavynV3DMTLTexture *t, NSUInteger level) {
+    size_t at = 0;
+    for (NSUInteger l = 1; l < level; l++)
+        at += mg_level_bytes((uint32_t)t->_width, (uint32_t)t->_height, (uint32_t)ravyn_bpp(t->_pixelFormat),
+                             (uint32_t)l);
+    return at;
+}
+
+static void malum_mip_upload(RavynV3DMTLTexture *t, MTLRegion region, NSUInteger level, const void *bytes,
+                             NSUInteger bpr) {
+    if (level >= t->_levels || t->_levels > 15 || !bytes) return;
+    if (!t->_mips) t->_mips = calloc(1, malum_mip_offset(t, t->_levels));
+    const NSUInteger bpp = ravyn_bpp(t->_pixelFormat), w = t->_width >> level ? t->_width >> level : 1,
+                     h = t->_height >> level ? t->_height >> level : 1, x = region.origin.x,
+                     y = region.origin.y;
+    if (!t->_mips || x >= w || y >= h) return;
+    const NSUInteger columns = region.size.width < w - x ? region.size.width : w - x;
+    const NSUInteger rows = region.size.height < h - y ? region.size.height : h - y;
+    for (NSUInteger row = 0; row < rows; row++)
+        memcpy(t->_mips + malum_mip_offset(t, level) + ((y + row) * w + x) * bpp,
+               (const uint8_t *)bytes + row * (bpr ? bpr : columns * bpp), columns * bpp);
+    t->_mipsSet |= 1u << level;
+    ++t->_writes;
+}
+
 @implementation RavynV3DMTLTexture
 RAVYN_RESOLVE_FALLBACK
 - (void)dealloc {
@@ -2011,6 +2042,7 @@ RAVYN_RESOLVE_FALLBACK
         [super dealloc];
         return;
     }
+    free(_mips);
     if (_depthBuf) { free(_depthBuf); _depthBuf = NULL; }
     int hadBo = (_boHandle != 0);
     if (_uifBoHandle && _conn) { uint64_t fh = _uifBoHandle; IOConnectCallScalarMethod(_conn, 3, &fh, 1, NULL, NULL); _uifBoHandle = 0; _uifGpuVa = 0; }
@@ -2106,7 +2138,10 @@ RAVYN_RESOLVE_FALLBACK
                        (unsigned long)region.size.width, (unsigned long)region.size.height, (unsigned long)bpr, (unsigned long)_pitch,
                        u ? u[0] : 0u, u ? u[1] : 0u, u ? u[2] : 0u, u ? u[3] : 0u);
     }
-    if (level > 0) return; /* Only populate base mip level 0 so smaller mipmaps never stomp top-left */
+    if (level > 0) {
+        malum_mip_upload(self, region, level, bytes, bpr);
+        return;
+    }
     if (!_contents || !bytes || !_pitch || !_bytesLen) return;
     _srcKind |= 1;
     RAVYN_DW_TRACE("repReg tex=%lux%lu(p%lu,pit=%lu) reg=(%lu,%lu,%lu,%lu) bpr=%lu",
@@ -2236,7 +2271,8 @@ static int malum_writes_opaque(id desc) {
                                                           0ul);
     return malum_msg_ul(ca, "isBlendingEnabled") == 0ul && malum_msg_ul(ca, "writeMask") == 15ul;
 }
-static void malum_dump_pso(id desc, const char *label, uint32_t *vstride, uint32_t *vstep) {
+/* The caller frees the text. */
+static char *malum_dump_pso(id desc, const char *label, uint32_t *vstride, uint32_t *vstep) {
     char buf[3000];
     size_t k = (size_t)snprintf(buf, sizeof(buf), "label %s\n", label);
     id cas = [desc respondsToSelector:@selector(colorAttachments)]
@@ -2288,6 +2324,9 @@ static void malum_dump_pso(id desc, const char *label, uint32_t *vstride, uint32
         }
     }
     malum_dump_text("pso", label, buf);
+    char *text = malloc(strlen(buf) + 1);
+    if (text) memcpy(text, buf, strlen(buf) + 1);
+    return text;
 }
 
 static uint64_t malum_fnv64(const uint8_t *p, size_t n) {
@@ -2513,8 +2552,9 @@ static void malum_install_fc_hooks(void) {
 
 /* One "spec" line per specialization, then one "c" line per constant: index (or -1 and the name),
  * MTLDataType, and the value's bytes in hex. */
-static void malum_log_spec(uint32_t lib, id base, id spec, id vals) {
-    if (!lib) return;
+/* Also gives `fn`, the function made this way, back, with what a pipeline's description needs. */
+static id malum_log_spec(uint32_t lib, id base, id spec, id vals, id fn) {
+    if (!lib) return fn;
     const char *b =
         (base && [base respondsToSelector:@selector(UTF8String)]) ? [(NSString *)base UTF8String] : NULL;
     const char *sp =
@@ -2531,6 +2571,10 @@ static void malum_log_spec(uint32_t lib, id base, id spec, id vals) {
         const char *ds =
             (d && [d respondsToSelector:@selector(UTF8String)]) ? [(NSString *)d UTF8String] : NULL;
         if (ds) malum_dump_text("spec", sp ? sp : (b ? b : "x"), ds);
+        if (ds && b && fn) {
+            ((RavynV3DMTLFunction *)fn)->_base = [(NSString *)base retain];
+            ((RavynV3DMTLFunction *)fn)->_values = [(NSString *)d retain];
+        }
         if (ds && (!e || e->n == 0u)) {
             /* one line per 280 bytes, newlines flattened */
             size_t dl = strlen(ds);
@@ -2555,11 +2599,17 @@ static void malum_log_spec(uint32_t lib, id base, id spec, id vals) {
                  e->c[i].name[0] ? e->c[i].name : "-");
         malum_shader_index(line);
     }
+    return fn;
 }
 
 @implementation RavynV3DMTLFunction
 RAVYN_RESOLVE_FALLBACK
-- (void)dealloc { if (_name) [_name release]; [super dealloc]; }
+- (void)dealloc {
+    [_name release];
+    [_base release];
+    [_values release];
+    [super dealloc];
+}
 - (NSString *)name { return _name; }
 - (NSString *)label { return _name; }
 - (void)setLabel:(NSString *)label { (void)label; }
@@ -2610,8 +2660,7 @@ RAVYN_RESOLVE_FALLBACK
 }
 - (id)newFunctionWithName:(NSString *)name constantValues:(id)vals error:(NSError **)err {
     if (err) *err = nil;
-    malum_log_spec(_malumLibId, name, nil, vals);
-    return [self newFunctionWithName:name];
+    return malum_log_spec(_malumLibId, name, nil, vals, [self newFunctionWithName:name]);
 }
 - (void)newFunctionWithName:(NSString *)name constantValues:(id)vals completionHandler:(void (^)(id, NSError *))handler {
     (void)vals;
@@ -2622,8 +2671,7 @@ RAVYN_RESOLVE_FALLBACK
 - (id)newFunctionWithName:(NSString *)name constantValues:(id)vals pipelineLibrary:(id)pl error:(NSError **)err {
     (void)pl;
     if (err) *err = nil;
-    malum_log_spec(_malumLibId, name, nil, vals);
-    return [self newFunctionWithName:name];
+    return malum_log_spec(_malumLibId, name, nil, vals, [self newFunctionWithName:name]);
 }
 - (void)newFunctionWithName:(NSString *)name constantValues:(id)vals pipelineLibrary:(id)pl completionHandler:(void (^)(id, NSError *))handler {
     (void)vals; (void)pl;
@@ -2634,14 +2682,12 @@ RAVYN_RESOLVE_FALLBACK
 - (id)newFunctionWithName:(NSString *)name constantValues:(id)vals functionCache:(id)fc specializedName:(NSString *)sname error:(NSError **)err {
     (void)fc;
     if (err) *err = nil;
-    malum_log_spec(_malumLibId, name, sname, vals);
-    return [self newFunctionWithName:(sname ? sname : name)];
+    return malum_log_spec(_malumLibId, name, sname, vals, [self newFunctionWithName:(sname ? sname : name)]);
 }
 - (id)newFunctionWithName:(NSString *)name constantValues:(id)vals options:(NSUInteger)opts error:(NSError **)err {
     (void)opts;
     if (err) *err = nil;
-    malum_log_spec(_malumLibId, name, nil, vals);
-    return [self newFunctionWithName:name];
+    return malum_log_spec(_malumLibId, name, nil, vals, [self newFunctionWithName:name]);
 }
 - (id)newFunctionWithDescriptor:(id)desc error:(NSError **)err {
     if (err) *err = nil;
@@ -2656,7 +2702,7 @@ RAVYN_RESOLVE_FALLBACK
         id cv = [desc respondsToSelector:@selector(constantValues)]
                     ? [desc performSelector:@selector(constantValues)]
                     : nil;
-        malum_log_spec(_malumLibId, base, sp, cv);
+        return malum_log_spec(_malumLibId, base, sp, cv, [self newFunctionWithName:nm]);
     }
     return [self newFunctionWithName:nm];
 }
@@ -2827,6 +2873,9 @@ RAVYN_RESOLVE_FALLBACK
 @implementation RavynV3DMTLRenderPipelineState
 RAVYN_RESOLVE_FALLBACK
 - (void)dealloc {
+    [_function[0] release];
+    [_function[1] release];
+    free(_described);
     if (_label) [_label release];
     if (_vertName) [_vertName release];
     if (_fragName) [_fragName release];
@@ -4434,7 +4483,7 @@ static int malum_gpu_ready(void) {
     struct mg_reply rep;
     gGpuHelloDeadline = now + 250000000ull;
     malum_gpu_ring_open();
-    uint32_t caps = MG_CAP_TEX_RELEASE | MG_CAP_COPY | MG_CAP_SAMPLERS | MG_CAP_SURFACE |
+    uint32_t caps = MG_CAP_TEX_RELEASE | MG_CAP_COPY | MG_CAP_SAMPLERS | MG_CAP_SURFACE | MG_CAP_PIPELINE |
                     (gGpuRing ? MG_CAP_RING | MG_CAP_ANSWERED | MG_CAP_NEEDS : 0u);
     int hok = malum_gpu_msg(MG_HELLO, &caps, sizeof caps, NULL, 0) == 0 && malum_gpu_reply(&rep) == 0 &&
               rep.status == 0;
@@ -4506,6 +4555,9 @@ static int malum_gpu_texture(RavynV3DMTLTexture *t) {
     if (!t->_contents || !t->_bytesLen || t->_bytesLen > (48u << 20)) return 0;
     const uint64_t tok = malum_gpu_token(t);
     if (t->_gpuTX == gGpuEpoch && t->_gpuTok == tok) return 2;
+    const RavynV3DMTLTexture *root = t;
+    while (root->_isView && root->_viewParent)
+        root = root->_viewParent;
     struct mg_tex m;
     memset(&m, 0, sizeof m);
     m.id = malum_gpu_id(t);
@@ -4515,7 +4567,15 @@ static int malum_gpu_texture(RavynV3DMTLTexture *t) {
     m.pitch = (uint32_t)t->_pitch;
     m.sw = t->_swizzle;
     m.len = (uint32_t)t->_bytesLen;
-    if (malum_gpu_msg(MG_TEX, &m, sizeof m, t->_contents, t->_bytesLen)) return 0;
+    while (root->_mips && m.levels + 1 < root->_levels && (root->_mipsSet >> (m.levels + 1) & 1u))
+        ++m.levels;
+    const size_t mips = m.levels ? malum_mip_offset(root, m.levels + 1) : 0;
+    if (mips) ++m.levels; /* with level 0 */
+    const struct mg_hdr h = {MG_MAGIC, MG_TEX, (uint32_t)(sizeof m + t->_bytesLen + mips), ++gGpuSeq};
+    if (malum_gpu_wr(&h, sizeof h) || malum_gpu_wr(&m, sizeof m) ||
+        malum_gpu_wr(t->_contents, t->_bytesLen) || (mips && malum_gpu_wr(root->_mips, mips)) ||
+        malum_gpu_end())
+        return 0;
     t->_gpuTX = gGpuEpoch;
     t->_gpuTok = tok;
     ++gGpuStat[0];
@@ -4675,6 +4735,34 @@ static int malum_gpu_copy(RavynV3DMTLRenderCommandEncoder *e, NSUInteger prim, N
     return 1;
 }
 
+/* Describe a pipeline that the daemon does not have, see MG_PIPELINE. 0: sent */
+static int malum_gpu_describe(RavynV3DMTLRenderPipelineState *pso, const char *label) {
+    const char *part[8] = {label};
+    size_t n = 0;
+    if (!pso->_function[0] || !pso->_function[1] || !pso->_described) return -1;
+    for (int stage = 0; stage < 2; stage++) {
+        const RavynV3DMTLFunction *f = pso->_function[stage];
+        part[1 + 3 * stage] = [f->_name UTF8String];
+        part[2 + 3 * stage] = f->_base ? [f->_base UTF8String] : part[1 + 3 * stage];
+        part[3 + 3 * stage] = f->_values ? [f->_values UTF8String] : "";
+    }
+    part[7] = pso->_described;
+    for (int i = 0; i < 8; i++) {
+        if (!part[i]) return -1;
+        n += strlen(part[i]) + 1;
+    }
+    char *text = malloc(n), *at = text;
+    if (!text) return -1;
+    for (int i = 0; i < 8; i++) {
+        const size_t k = strlen(part[i]) + 1;
+        memcpy(at, part[i], k);
+        at += k;
+    }
+    const int result = malum_gpu_msg(MG_PIPELINE, text, n, NULL, 0);
+    free(text);
+    return result;
+}
+
 /* Find out what to send with a pipeline's draws, once for each connection. */
 static int malum_gpu_needs(RavynV3DMTLRenderPipelineState *pso, const char *label, NSUInteger fmt) {
     if (pso->_needsEpoch == gGpuEpoch) return 0;
@@ -4687,7 +4775,12 @@ static int malum_gpu_needs(RavynV3DMTLRenderPipelineState *pso, const char *labe
         memset(&m, 0, sizeof m);
         snprintf(m.label, sizeof m.label, "%s", label);
         m.fmt = (uint32_t)fmt;
-        if (malum_gpu_msg(MG_NEEDS, &m, sizeof m, NULL, 0) || malum_gpu_reply(&r)) return -1;
+        for (int described = 0;; described = 1) {
+            if (malum_gpu_msg(MG_NEEDS, &m, sizeof m, NULL, 0) || malum_gpu_reply(&r)) return -1;
+            if (r.status != 1 || described || !(gGpuCaps & MG_CAP_PIPELINE) || malum_gpu_describe(pso, label))
+                break;
+        }
+        if (gGpuFd < 0) return -1;
         memcpy(pso->_needs, gGpuRing->needs, sizeof pso->_needs);
     }
     pso->_needsEpoch = gGpuEpoch;
@@ -5986,7 +6079,11 @@ static RavynV3DMTLLibrary *malum_tag_library(RavynV3DMTLLibrary *lib, uint32_t i
             snprintf(line, sizeof(line), "pso label=%s v=L%u:%s f=L%u:%s", ln ? ln : "-", vl, vn ? vn : "-",
                      fl, fn ? fn : "-");
             malum_shader_index(line);
-            malum_dump_pso(desc, ln ? ln : "unlabeled", pso->_vstride, pso->_vstep);
+            pso->_described = malum_dump_pso(desc, ln ? ln : "unlabeled", pso->_vstride, pso->_vstep);
+            if (vl == 1u && fl == 1u) { /* the library that the GPU daemon has, too */
+                pso->_function[0] = [(RavynV3DMTLFunction *)vf retain];
+                pso->_function[1] = [(RavynV3DMTLFunction *)ff retain];
+            }
             pso->_isCopy = !ln && vn && fn && !strcmp(vn, "SimpleVertex") &&
                            !strcmp(fn, "SimpleTextureFragment") && pso->_vstride[0] == 16u &&
                            malum_writes_opaque(desc);

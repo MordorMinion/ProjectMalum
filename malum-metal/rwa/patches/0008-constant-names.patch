@@ -1,0 +1,27 @@
+Patch to HakiOS/DarwinTV src/compiler/air/air_to_nir.c and nir_air.h (MIT, commit
+14c2b4894156ecd74c9a6cb4854db53e2a293688) for build_rwa_software.sh. Apply with `patch -p1` in the Mesa source, after 0007.
+
+Why: macOS gives the function constants of a pipeline by name, and the module knows which index a name has. The daemon needs
+it to learn a pipeline that its manifest does not list.
+
+--- a/src/compiler/air/air_to_nir.c
++++ b/src/compiler/air/air_to_nir.c
+@@ -1303,6 +1303,8 @@
+          for (unsigned k = 1; k < (node ? node->num_ops : 0); k++) {
+             uint64_t idx;
+             if (md_int(node, k, &idx)) {
++               const char *name = md_str(node, k - 1);
++               (*out)[num].name = name ? ralloc_strdup(*out, name) : NULL;
+                (*out)[num++].index = idx;
+                break;
+             }
+--- a/src/compiler/air/nir_air.h
++++ b/src/compiler/air/nir_air.h
+@@ -297,6 +297,7 @@
+    uint64_t bits;      /* its value, as the bits of its type (the first 64) */
+    uint64_t more[3];   /* the rest of a vector constant: component i at bit i*width */
+    bool undefined;     /* not given: reads as zero, is_function_constant_defined() false */
++   const char *name;   /* Project Malum: as the module declares it; only air_module_function_constants gives it */
+ };
+ 
+ /* A function linked into a pipeline (MTLLinkedFunctions, or a stitched
