@@ -7,6 +7,7 @@
 #include "iomfb_pi5.hpp"
 #include "display_modes.hpp"
 #include "display_scanout.hpp"
+#include "pixel_rows.hpp"
 #include "vma2_kpi.hpp"
 
 namespace ravyn::display::iomfb {
@@ -250,26 +251,21 @@ inline void clean_nodsb(const void *p, size_t len) noexcept {
         __asm__ volatile("dc civac, %0" ::"r"(a) : "memory");
 }
 
-/* Copy pixels forcing alpha opaque. General registers only (the kernel is built -mgeneral-regs-only); 32 bytes
- * per iteration when both rows are 8-byte aligned, which full-screen rows always are. */
+/* How many pixels to do one by one until a vector store to `out` is aligned */
+inline uint32_t unaligned_pixels(const uint32_t *out, uint32_t n) noexcept {
+    return umin(n, static_cast<uint32_t>(-(reinterpret_cast<uintptr_t>(out) >> 2) & 3u));
+}
+
+/* Copy pixels forcing alpha opaque. */
 inline void copy_opaque(uint32_t *out, const uint32_t *in, uint32_t n) noexcept {
-    constexpr uint64_t kAlpha2 = 0xff000000ff000000ULL;
+    volatile uint32_t *o = out; /* see fill_black */
+    const uint32_t head = unaligned_pixels(out, n);
     uint32_t x = 0u;
-    if (((reinterpret_cast<uintptr_t>(out) | reinterpret_cast<uintptr_t>(in)) & 7u) == 0u) {
-        auto *o = reinterpret_cast<uint64_t *>(out);
-        const auto *i = reinterpret_cast<const uint64_t *>(in);
-        const uint32_t n8 = n & ~7u;
-        for (; x < n8; x += 8u) {
-            const uint32_t q = x >> 1;
-            const uint64_t a = i[q], b = i[q + 1u], c = i[q + 2u], d = i[q + 3u];
-            o[q] = a | kAlpha2;
-            o[q + 1u] = b | kAlpha2;
-            o[q + 2u] = c | kAlpha2;
-            o[q + 3u] = d | kAlpha2;
-        }
-    }
+    for (; x < head; ++x)
+        o[x] = in[x] | 0xff000000u;
+    x += opaque_bgra_x16(out + x, in + x, n - x);
     for (; x < n; ++x)
-        out[x] = in[x] | 0xff000000u;
+        o[x] = in[x] | 0xff000000u;
 }
 
 /* Volatile so the compiler cannot merge neighbouring pixels into 8-byte stores at 4-byte-aligned addresses. */
@@ -318,14 +314,22 @@ void build_half_lut() noexcept {
     }
 }
 
-/* One row of 'RGhA' (R in bits 0-15, G 16-31, B 32-47) to opaque BGRA8888. */
-inline void convert_half_row(uint32_t *out, const uint64_t *in, uint32_t n) noexcept {
+/* One pixel of 'RGhA' (R in bits 0-15, G 16-31, B 32-47) to opaque BGRA8888. */
+inline uint32_t convert_half(uint64_t p) noexcept {
     const uint8_t *lut = g_half_lut;
-    for (uint32_t x = 0u; x < n; ++x) {
-        const uint64_t p = in[x];
-        out[x] = 0xff000000u | (static_cast<uint32_t>(lut[p & 0xffffu]) << 16) |
-                 (static_cast<uint32_t>(lut[(p >> 16) & 0xffffu]) << 8) | lut[(p >> 32) & 0xffffu];
-    }
+    return 0xff000000u | (static_cast<uint32_t>(lut[p & 0xffffu]) << 16) |
+           (static_cast<uint32_t>(lut[(p >> 16) & 0xffffu]) << 8) | lut[(p >> 32) & 0xffffu];
+}
+
+inline void convert_half_row(uint32_t *out, const uint64_t *in, uint32_t n) noexcept {
+    volatile uint32_t *o = out; /* see fill_black */
+    const uint32_t head = g_half_linear ? n : unaligned_pixels(out, n);
+    uint32_t x = 0u;
+    for (; x < head; ++x)
+        o[x] = convert_half(in[x]);
+    x += half_to_bgra_x8(out + x, in + x, n - x);
+    for (; x < n; ++x)
+        o[x] = convert_half(in[x]);
 }
 
 /* Source-over with a premultiplied source (from display_scanout.hpp). */
@@ -344,15 +348,11 @@ inline void copy_scaled_bgra_row(uint32_t *out, const uint32_t *in, uint32_t src
 
 inline void convert_scaled_half_row(uint32_t *out, const uint64_t *in, uint32_t src_w, uint32_t dst_w,
                                     uint32_t x0, uint32_t n) noexcept {
-    const uint8_t *lut = g_half_lut;
     scanout::Samples sx(src_w, dst_w);
     for (uint32_t i = 0u; i < x0; ++i)
         sx.advance();
-    for (uint32_t i = 0u; i < n; ++i, sx.advance()) {
-        const uint64_t p = in[sx.index];
-        out[i] = 0xff000000u | (static_cast<uint32_t>(lut[p & 0xffffu]) << 16) |
-                 (static_cast<uint32_t>(lut[(p >> 16) & 0xffffu]) << 8) | lut[(p >> 32) & 0xffffu];
-    }
+    for (uint32_t i = 0u; i < n; ++i, sx.advance())
+        out[i] = convert_half(in[sx.index]);
 }
 
 /* Recompose screen rows [r.y0, r.y1), columns [r.x0, r.x1): layer 0, then the cursor, then push the lines out
@@ -677,19 +677,23 @@ void program_swap(void *self, void *req) noexcept {
     if (g_out.lock) kpi_IOLockLock(g_out.lock);
     const uint64_t t0 = now_usec();
     if (!g_out.double_buffered) wait_frame();
-    const uint64_t t1 = now_usec();
     /* Drawn whatever the power state: AppleParavirtDisplay also programs every swap, and a power-off only
      * blanks the HDMI output. */
+    const auto draw = [](uint8_t *fb, const Rect &rect) {
+        const uint64_t start = now_usec();
+        compose(fb, rect);
+        g_compose_us += now_usec() - start;
+    };
     if (g_out.pixels && (full || cursor)) {
         if (g_out.double_buffered) {
             uint8_t *fb = g_out.pixels + static_cast<size_t>(g_back) * g_out.frame_bytes;
-            compose(fb, Rect{0u, 0u, g_out.width, g_out.height});
+            draw(fb, Rect{0u, 0u, g_out.width, g_out.height});
             wait_frame();
             if (g_out.flip) g_out.flip(g_back);
             g_back ^= 1u;
             ++g_window_full;
         } else if (full) {
-            compose(g_out.pixels, Rect{0u, 0u, g_out.width, g_out.height});
+            draw(g_out.pixels, Rect{0u, 0u, g_out.width, g_out.height});
             ++g_window_full;
         } else {
             /* Cursor only: repaint where it was and where it is now. */
@@ -699,7 +703,7 @@ void program_swap(void *self, void *req) noexcept {
                      : b.empty()
                          ? a
                          : Rect{umin(a.x0, b.x0), umin(a.y0, b.y0), umax(a.x1, b.x1), umax(a.y1, b.y1)};
-            compose(g_out.pixels, u);
+            draw(g_out.pixels, u);
         }
         g_cursor_drawn = g_cur.visible ? g_cur.screen : Rect{};
     }
@@ -708,7 +712,6 @@ void program_swap(void *self, void *req) noexcept {
 
     kpi_IOMFBLegacy_note_vbl_ISR(self, g_period_ns);
 
-    g_compose_us += t2 - t1;
     ++g_window_swaps;
     if (g_window_start_us == 0u) g_window_start_us = t0;
     if (t2 - g_window_start_us >= 10000000u) {
