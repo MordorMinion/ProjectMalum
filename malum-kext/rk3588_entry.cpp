@@ -4,6 +4,7 @@
 #include "accel_rk3588.hpp"
 #include "display_rk3588.hpp"
 #include "eth_rtl8125.hpp"
+#include "hdmi_audio_bcm2712.hpp"
 #include "mali_rk3588.hpp"
 #include "nvme_bcm2712.hpp"
 #include "rtc_boot.hpp"
@@ -49,6 +50,8 @@ void start_drivers() noexcept {
               mali::register_service();
     }
     if (arg("malum_cpu_gfx") == 1u) (void)accel::register_accelerator(gpu);
+
+    (void)hdmi_audio::register_device(); /* only with malum_hdmi_audio=1 */
 
     /* Last, so every driver it quiesces at halt or restart already exists. */
     (void)shutdown::register_quiesce();

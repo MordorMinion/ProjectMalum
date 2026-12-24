@@ -166,6 +166,8 @@ configure each device. `malum_quiesce`, `malum_pacrw`, `malum_trapstat` and `mal
 | `malum_mali_pool` | none | Address of RAM for the GPU's buffers, which macOS must know but not manage (`maxmem=`). `pack_rk3588.py --gpu-memory BYTES` sets this, its size and `maxmem`. |
 | `malum_mali_pool_size` | none | Size of that RAM. |
 | `malum_mali_mhz` | `198` | Clock of the GPU: 198, 297, 396, 594 (all at 675 mV), 702 or 750 (at 750 mV). The driver does not set the supply; on the Orange Pi 5 Plus it is 750 mV after a reset, and U-Boot with `CONFIG_PMIC_RK8XX`, `CONFIG_REGULATOR_RK8XX` and `CONFIG_ROCKCHIP_SPI` can read and set it (`regulator dev vdd_gpu_s0; regulator value`). |
+| `malum_hdmi_audio` | `0` | Set to `1` for sound over HDMI0 (`hdmi_audio_rk3588.cpp`): stereo, 16 to 24 bit, 32 to 48 kHz. The EDID is not read, so this is for monitors that take sound. Needs `malum_audio_dma`. |
+| `malum_audio_dma` | none | Address of 144 KiB of RAM below 4 GiB, aligned to 64 KiB, that nothing else uses, for the samples: the DMA controller takes only 32-bit addresses. `0x50400000` fits behind `malum_usb_dma=0x50000000`. |
 | `malum_cpu_gfx` | `0` | Set to `1` to publish the graphics device that `MalumGpudMetal.bundle` attaches to without a GPU behind it, so that WindowServer's Metal plug-in draws with the CPU. |
 | `malum_iomfb_blank` | `0` | `1` blanks the display when macOS asks for a framebuffer power-off. |
 | `malum_iomfb_linear` | `0` | `1` converts linear half-float pixels to sRGB on scanout. |

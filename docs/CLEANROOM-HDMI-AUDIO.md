@@ -6,6 +6,9 @@ Audio InfoFrame in packet RAM, a cyclic DMA40 channel feeding IEC 60958 subframe
 and engine for CoreAudio. All of them are original MIT code written under a clean-room process.
 `malum-kext/hdmi_audio_bcm2712.hpp` is the interface the display driver and the boot entry point call.
 
+The RK3588's hardware side, `malum-kext/hdmi_audio_rk3588.cpp`, is not part of this: it was written with the Linux sources at
+hand, for register addresses, bits and the order of the steps.
+
 The driver is opt-in: boot with `malum_hdmi_audio=1`. `malum_hdmi_audio_thr=<value>` overrides the MAI FIFO
 threshold register for tuning.
 

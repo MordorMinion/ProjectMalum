@@ -128,6 +128,7 @@ SOURCES = [
     "pwrbtn_bcm2712.cpp",
     "smc_pi5.cpp",
     "hdmi_audio_hw.cpp",
+    "hdmi_audio_rk3588.cpp",
     "hdmi_audio_engine.cpp",
     "apple_usb.cpp",
     "rp1_bus.cpp",
@@ -141,6 +142,10 @@ SOURCES = [
     "trap_census.cpp",
     "malum_pi5_entry.cpp",
 ]
+
+# Two files with the same functions, each for one kind of kernel: with and without --nvme-only.
+NVME_ONLY_SOURCES = {"hdmi_audio_rk3588.cpp"}
+PI5_ONLY_SOURCES = {"hdmi_audio_hw.cpp"}
 
 # Per-file optimisation policy (all units also pass -fno-unroll-loops):
 # - -O2 for hot-path block I/O, Ethernet, xHCI, and SDHCI.
@@ -657,7 +662,10 @@ def main() -> None:
     if os.environ.get("MALUM_BT_TEST") == "1":  # Bluetooth UART self-test at start-up, for test images
         cflags.append("-DMALUM_BT_TEST")
     commands = []
+    left_out = PI5_ONLY_SOURCES if args.nvme_only else NVME_ONLY_SOURCES
     for src_name in SOURCES:
+        if src_name in left_out:
+            continue
         obj = build / (Path(src_name).stem + ".o")
         commands.append([*cflags, opt_flag_for_source(src_name), "-c", str(here / src_name), "-o", str(obj)])
         objs.append(obj)

@@ -825,7 +825,7 @@ const OSMetaClass *dev_get_meta(void *self) noexcept {
 bool dev_init_hardware(void *self, IOService *provider) noexcept {
     if (!kpi_IOAudioDevice_initHardware(self, provider)) return false;
     kpi_IOAudioDevice_setDeviceName(self, hw_sink_name());
-    kpi_IOAudioDevice_setManufacturerName(self, "Broadcom");
+    kpi_IOAudioDevice_setManufacturerName(self, kManufacturer);
     kpi_IOAudioDevice_setDeviceModelName(self, g_compat_str ? g_compat_str : "brcm,bcm2712-hdmi");
     kpi_IOAudioDevice_setDeviceTransportType(self, kHdmiTransportFourCc);
 
@@ -1351,9 +1351,8 @@ int32_t eng_clip(void *self, const void *mix_buf, void *sample_buf, uint32_t fir
                 any |= a | b;
                 const int32_t s0 = out[calc::channel_in_slot(c, channels)] * to_slot;
                 const int32_t s1 = out[calc::channel_in_slot(c + 1u, channels)] * to_slot;
-                last_word = calc::subframe_word(s0, fidx, c, fs_code, pf.bits) |
-                            static_cast<uint64_t>(calc::subframe_word(s1, fidx, c + 1u, fs_code, pf.bits))
-                                << 32;
+                last_word = ring_word(s0, fidx, c, fs_code, pf.bits) |
+                            static_cast<uint64_t>(ring_word(s1, fidx, c + 1u, fs_code, pf.bits)) << 32;
                 *at++ = last_word;
             }
             if (any != 0) ++sent;
@@ -1372,8 +1371,8 @@ int32_t eng_clip(void *self, const void *mix_buf, void *sample_buf, uint32_t fir
         uint64_t hash = es->sent_hash;
         for (const volatile uint64_t *p = ring + pairs * first_sample_frame; p != at; ++p) {
             const uint64_t w = *p;
-            const int32_t s0 = calc::slot_of(static_cast<uint32_t>(w)),
-                          s1 = calc::slot_of(static_cast<uint32_t>(w >> 32));
+            const int32_t s0 = ring_slot(static_cast<uint32_t>(w)),
+                          s1 = ring_slot(static_cast<uint32_t>(w >> 32));
             const bool swapped = channels > 2u && static_cast<uint32_t>(p - ring) % pairs == 1u;
             hash = swapped ? calc::sent_hash(hash, s1, s0) : calc::sent_hash(hash, s0, s1);
         }

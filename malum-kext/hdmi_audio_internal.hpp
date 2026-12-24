@@ -336,6 +336,27 @@ uint32_t hw_probe_floor_bytes() noexcept;
  * and the link is still ready. */
 void hw_dump_transport(const char *reason, uint32_t last_frame) noexcept;
 
+/* One channel's word in the ring, from a sample in the low 24 bits, and back. The Pi's MAI takes IEC 60958 subframes, the
+ * RK3588's I2S the sample at the top of 32 bits; its transmitter makes the subframes. */
+#ifdef MALUM_NVME_ONLY
+inline constexpr const char kManufacturer[] = "Rockchip";
+inline constexpr uint32_t ring_word(int32_t slot, uint32_t, uint32_t, uint8_t, uint32_t) noexcept {
+    return static_cast<uint32_t>(slot) << 8;
+}
+inline constexpr int32_t ring_slot(uint32_t word) noexcept {
+    return static_cast<int32_t>(word >> 8);
+}
+#else
+inline constexpr const char kManufacturer[] = "Broadcom";
+inline constexpr uint32_t ring_word(int32_t slot, uint32_t frame, uint32_t channel, uint8_t fs_code,
+                                    uint32_t bits) noexcept {
+    return calc::subframe_word(slot, frame, channel, fs_code, bits);
+}
+inline constexpr int32_t ring_slot(uint32_t word) noexcept {
+    return calc::slot_of(word);
+}
+#endif
+
 /* The IEC 60958 subframe ring as one 64-bit word per pair of channels (the first in the low half), or nullptr.
  * Device memory: volatile, and one store per pair so the DMA never reads half of one. */
 volatile uint64_t *hw_ring_base() noexcept;
