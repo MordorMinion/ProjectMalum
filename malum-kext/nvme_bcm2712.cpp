@@ -848,7 +848,8 @@ struct BufferMapping {
             uint64_t len = kHostPageSize - (pa & (kHostPageSize - 1u));
             if (len > seg_len) len = seg_len;
             if (len > bytes) len = bytes;
-            cpu_cache_clean_inv(reinterpret_cast<void *>(kpi_ml_static_ptovirt(pa)), static_cast<size_t>(len));
+            cpu_cache_clean_inv(reinterpret_cast<void *>(kpi_ml_static_ptovirt(pa)),
+                                static_cast<size_t>(len));
             offset += len;
             bytes -= len;
         }

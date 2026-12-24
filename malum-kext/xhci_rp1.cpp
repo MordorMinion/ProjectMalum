@@ -1793,7 +1793,8 @@ void xhci_worker_thread(void *) {
                         udelay(100000u); /* debounce, and the time a hub needs after its reset */
                         g_enum_ok = false;
                         const bool enabled = enumerate_port_locked(hc, p);
-                        if (enabled && !g_enum_ok) teardown_port_slot_locked(hc, p); /* no answer: once more */
+                        if (enabled && !g_enum_ok)
+                            teardown_port_slot_locked(hc, p); /* no answer: once more */
                         if (enabled && g_enum_ok) {
                             hc.port_enumerated[p] = 1u;
                             hc.port_tries[p] = 0u;

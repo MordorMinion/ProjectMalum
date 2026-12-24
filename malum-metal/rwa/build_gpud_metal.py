@@ -163,14 +163,8 @@ install-name: '/System/Library/Frameworks/IOKit.framework/Versions/A/IOKit'
 exports:
   - targets: [ arm64-macos, arm64e-macos ]
     symbols:
-      - _IOServiceOpen
-      - _IOServiceClose
-      - _IOConnectCallMethod
-      - _IOConnectCallScalarMethod
-      - _IOConnectCallStructMethod
-      - _IOConnectMapMemory64
-      - _IOConnectUnmapMemory64
       - _IORegistryEntryGetRegistryEntryID
+      - _IORegistryEntryCreateCFProperty
       - _IOObjectRetain
       - _IOObjectRelease
 ...
@@ -345,14 +339,6 @@ size_t strlen(const char *s);
     res_dir = subprocess.check_output(["clang", "-print-resource-dir"], text=True).strip()
     res_inc = f"{res_dir}/include"
 
-    src = SRC_M.read_text()
-    old_guard = 'if (prog && strcmp(prog, "WindowServer") == 0 && !getenv("MALUM_METAL_WS")) {'
-    new_guard = 'if (prog && strcmp(prog, "WindowServer") == 0 && getenv("MALUM_NO_METAL_WS")) {'
-    if old_guard in src:
-        src = src.replace(old_guard, new_guard, 1)
-    patched_m = WORK / "MalumGpudMetal_m27.m"
-    patched_m.write_text(src)
-
     obj = WORK / "MalumGpudMetal.arm64.o"
     arm64_bin = WORK / "MalumGpudMetal.arm64"
     arm64e_bin = WORK / "MalumGpudMetal.arm64e"
@@ -360,9 +346,9 @@ size_t strlen(const char *s);
     subprocess.run([
         "clang", "-target", "arm64-apple-macos15.0", "-x", "objective-c",
         "-nostdinc", "-I", str(INC), "-I", str(SRC_M.parent), "-I", str(SRC_M.parents[1]), "-isystem", res_inc,
-        "-O2", "-fno-stack-protector", "-fno-builtin",
+        "-O2", "-Wunused-function", "-Wunused-variable", "-fno-stack-protector", "-fno-builtin",
         "-fobjc-runtime=macosx-15.0", "-fno-objc-arc",
-        "-c", str(patched_m), "-o", str(obj),
+        "-c", str(SRC_M), "-o", str(obj),
     ], check=True)
     subprocess.run([
         LD64, "-arch", "arm64", "-platform_version", "macos", "15.0", "15.0",
