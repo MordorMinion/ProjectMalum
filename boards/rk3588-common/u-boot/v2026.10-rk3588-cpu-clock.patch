@@ -1,10 +1,12 @@
-U-Boot v2026.10: Cortex-A76 clock, over-temperature reset and fan on the RK3588
+U-Boot v2026.10: CPU and L3 clocks, over-temperature reset and fan on the RK3588
 
 Adds the command `rkcpu`. `rkcpu 1608 95` makes the temperature sensors reset the chip at 95 degrees C, checks that they
 answer, and then asks TF-A for 1608 MHz on the four A76 cores, which U-Boot leaves at 816 MHz; `rkcpu` alone prints
 temperatures, clocks and supply voltages. The voltage stays as it is unless a third number gives it: `rkcpu 2400 95
 1000` sets 1000 mV, the highest in Linux' rk3588-opp.dtsi, for boards whose A76 supplies are an RK8602 and an RK8603 on
-I2C bus 0. Only with a heat sink and a fan. `rkfan 40` runs the fan of the board's "pwm-fan" node at 40 percent. Sensor
+I2C bus 0. Only with a heat sink and a fan. After that, `rkcpu l3 1608 850` sets 850 mV and 1608 MHz for the
+L3 cache, which U-Boot leaves at 594 MHz, and the A55 cores, as Linux does; it needs the regulator driver of the RK806
+(CONFIG_PMIC_RK8XX, CONFIG_DM_REGULATOR_RK8XX). `rkfan 40` runs the fan of the board's "pwm-fan" node at 40 percent. Sensor
 registers and code table are those of the Linux v6.12 driver drivers/thermal/rockchip_thermal.c (GPL-2.0). Apply with
 patch -p1 after v2026.10-rk3588-hdmi.patch.
 
@@ -18,7 +20,7 @@ patch -p1 after v2026.10-rk3588-hdmi.patch.
  endif
 --- /dev/null
 +++ b/arch/arm/mach-rockchip/rk3588/rkcpu.c
-@@ -0,0 +1,236 @@
+@@ -0,0 +1,282 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * rkcpu: clock of the Cortex-A76 cores and the over-temperature reset, for systems that manage neither.
@@ -26,6 +28,9 @@ patch -p1 after v2026.10-rk3588-hdmi.patch.
 + * U-Boot leaves the A76 cores at 816 MHz. From 1608 MHz up, TF-A clocks them from a ring oscillator (PVTPLL) that slows
 + * down with the supply voltage, so the rate asked for is an upper limit. The voltage stays as it is unless one is given;
 + * for more than about 1750 MHz it has to be raised (Linux: 925 mV for 2016 MHz, 1000 mV for 2400 MHz).
++ *
++ * The L3 cache belongs to the A55 cores: TF-A sets both clocks together and Linux gives them one supply (762.5 mV for
++ * 1416 MHz, 850 mV for 1608 MHz, 950 mV for 1800 MHz). U-Boot leaves it at 594 MHz, which holds back the A76 cores too.
 + * Sensor registers and code table: Linux v6.12 drivers/thermal/rockchip_thermal.c (rk3588_tsadc_data).
 + */
 +#include <command.h>
@@ -33,6 +38,7 @@ patch -p1 after v2026.10-rk3588-hdmi.patch.
 +#include <dm.h>
 +#include <dt-bindings/clock/rockchip,rk3588-cru.h>
 +#include <i2c.h>
++#include <power/regulator.h>
 +#include <pwm.h>
 +#include <vsprintf.h>
 +#include <asm/io.h>
@@ -57,6 +63,8 @@ patch -p1 after v2026.10-rk3588-hdmi.patch.
 +#define MAX_RATE	2400000000UL
 +#define MIN_MV		800
 +#define MAX_MV		1000	/* the highest in Linux' rk3588-opp.dtsi */
++#define MAX_L3_RATE	1800000000UL
++#define MAX_L3_MV	950
 +#define SUPPLY(i)	(0x42 + (i))	/* RK8602 and RK8603 on I2C bus 0 */
 +#define SUPPLY_VSEL	6	/* 500 mV + 6.25 mV for each step */
 +
@@ -161,8 +169,16 @@ patch -p1 after v2026.10-rk3588-hdmi.patch.
 +	return 0;
 +}
 +
++static struct udevice *l3_supply(void)
++{
++	struct udevice *dev;
++
++	return regulator_get_by_platname("vdd_cpu_lit_s0", &dev) ? NULL : dev;
++}
++
 +static void status(void)
 +{
++	struct udevice *l3 = l3_supply();
 +	static const char * const clocks[] = { "A55", "L3", "A76 0-1", "A76 2-3" };
 +	struct clk clk;
 +	int i;
@@ -184,6 +200,35 @@ patch -p1 after v2026.10-rk3588-hdmi.patch.
 +		else
 +			printf("A76 %d-%d supply %d mV\n", i * 2, i * 2 + 1, 500 + v * 25 / 4);
 +	}
++	if (l3)
++		printf("A55 and L3 supply %d mV\n", regulator_get_value(l3) / 1000);
++}
++
++static int set_l3(ulong rate, int mv)
++{
++	struct udevice *dev = l3_supply();
++	struct clk clk;
++
++	if (rate > MAX_L3_RATE || mv < 0 || mv > MAX_L3_MV)
++		return CMD_RET_USAGE;
++	if (!(readl(AUTO_CON) & BIT(0)) || !(readl(SHUT_CRU) & ALL) || !sensors_ok()) {
++		printf("no over-temperature reset: clock unchanged\n");
++		return 1;
++	}
++	if (mv && (!dev || (regulator_get_value(dev) < mv * 1000 && regulator_set_value(dev, mv * 1000)) ||
++		   regulator_get_value(dev) < mv * 1000)) {
++		printf("cannot set the supply to %d mV: clock unchanged\n", mv);
++		return 1;
++	}
++	mdelay(2);
++	/* Clock 0 is that of the A55 cores, on one of which this runs. TF-A sets the L3's with it. */
++	if (!cpu_clk(0, &clk) || (long)clk_set_rate(&clk, rate) < 0) {
++		printf("cannot set %lu Hz\n", rate);
++		return 1;
++	}
++	mdelay(2);
++	status();
++	return 0;
 +}
 +
 +static int do_rkcpu(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
@@ -198,6 +243,8 @@ patch -p1 after v2026.10-rk3588-hdmi.patch.
 +	}
 +	if (argc != 3 && argc != 4)
 +		return CMD_RET_USAGE;
++	if (!strcmp(argv[1], "l3"))
++		return set_l3(dectoul(argv[2], NULL) * 1000000, argc == 4 ? dectoul(argv[3], NULL) : 0);
 +	rate = dectoul(argv[1], NULL) * 1000000;
 +	degrees = dectoul(argv[2], NULL);
 +	if (argc == 4)
@@ -223,10 +270,11 @@ patch -p1 after v2026.10-rk3588-hdmi.patch.
 +	return 0;
 +}
 +
-+U_BOOT_CMD(rkcpu, 4, 0, do_rkcpu, "Cortex-A76 clock and over-temperature reset",
++U_BOOT_CMD(rkcpu, 4, 0, do_rkcpu, "CPU and L3 clocks and over-temperature reset",
 +	   "- show temperatures, clocks and supplies\n"
 +	   "rkcpu MHZ DEGREES [MILLIVOLTS] - reset the chip at DEGREES (at most 100), then raise the\n"
-+	   "    supplies (at most 1000) and set the clock (0: leave it)");
++	   "    supplies (at most 1000) and set the clock (0: leave it)\n"
++	   "rkcpu l3 MHZ [MILLIVOLTS] - the same for the L3 cache and the Cortex-A55 (at most 950), after it");
 +
 +/* The fan of the board's "pwm-fan" node; it keeps turning after the next system has started */
 +static int do_rkfan(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
