@@ -35,9 +35,28 @@ enum {
     MG_PRESENT = 5, /* finish the queued work, answer with the damage rectangle */
     MG_REPLY = 6,
     MG_TEX_RELEASE = 7, /* uint64_t texture ID, when MG_CAP_TEX_RELEASE was accepted */
+    MG_COPY = 8,        /* pixels from one texture to another, when MG_CAP_COPY was accepted */
 };
 
 #define MG_CAP_TEX_RELEASE (1u << 0)
+#define MG_CAP_COPY (1u << 1)
+#define MG_CAP_RING (1u << 2)
+
+/* macOS wakes both ends of a FIFO late and often: with the messages in it, plug-in and daemon spent most of a frame asleep
+ * at the same time. When MG_CAP_RING was accepted, everything after MG_HELLO goes through a ring buffer in this file
+ * instead: struct mg_ring, then MG_RING_SIZE bytes from offset MG_RING_DATA on. Messages are the same, padded to 16
+ * bytes. MG_REQ stays open: its end tells the daemon that the client is gone, and one byte in it wakes the daemon, which
+ * sets `sleeping` before it blocks. Whoever changes `sleeping` back to 0 decides whether there will be a byte. */
+#define MG_RING "/private/tmp/malum-gpu.ring"
+#define MG_RING_DATA 0x4000u
+#define MG_RING_SIZE (32u << 20)
+struct mg_ring {
+    uint64_t head; /* bytes written so far, by the client */
+    uint8_t pad1[120];
+    uint64_t tail; /* bytes read so far, by the daemon */
+    uint8_t pad2[120];
+    uint32_t sleeping;
+};
 
 struct mg_hdr {
     uint32_t magic, type, len, seq;
@@ -59,6 +78,11 @@ struct mg_tex {
     uint32_t sw; /* MTLTextureSwizzleChannels, 0 for none */
     uint32_t len;
     uint32_t pad;
+};
+
+struct mg_copy {
+    uint64_t src, dst; /* the daemon has both, in the same format */
+    uint32_t sx, sy, dx, dy, w, h;
 };
 
 struct mg_draw {

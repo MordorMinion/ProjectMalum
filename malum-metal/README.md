@@ -32,6 +32,10 @@ See [AIR tools and licensing](air/README.md) for the source. When both ends nego
 texture releases, the daemon keeps offscreen render targets across presents until their Metal
 textures are released. Older peers use the original wire behavior.
 
+The messages are described in [malum_gpu_proto.h](malum_gpu_proto.h). They start on two named pipes, because
+WindowServer's sandbox allows files but no sockets, and go on in a ring buffer in shared memory if both ends know it.
+A new plug-in must be in the trust cache of the kernel image: WindowServer does not load it otherwise.
+
 ### Without a GPU driver (CPU rasterizer)
 
 For the RK3588 the daemon can also use the Mali GPU, see [drm-mali](drm-mali/README.md); the settings below apply to both.

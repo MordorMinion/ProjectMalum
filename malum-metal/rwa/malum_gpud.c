@@ -860,9 +860,30 @@ static void on_draw(const struct mg_draw *m, const uint8_t *data) {
     pipe_leave();
 }
 
+static void on_copy(const struct mg_copy *m) {
+    char why[300] = "";
+    struct tex *src = tex_find(m->src), *dst = tex_find(m->dst);
+    n_draws++;
+    if (!src || !dst || src == dst || src->fmt != dst->fmt || m->sx > src->w || m->w > src->w - m->sx ||
+        m->sy > src->h || m->h > src->h - m->sy || m->dx > dst->w || m->w > dst->w - m->dx ||
+        m->dy > dst->h || m->h > dst->h - m->dy || !m->w || !m->h) {
+        n_refused++;
+        note("copy", "not between two textures of a kind, or outside of them");
+        return;
+    }
+    const unsigned from[3] = {m->sx, m->sy, 0}, to[3] = {m->dx, m->dy, 0}, size[3] = {m->w, m->h, 1};
+    if (rwa_texture_copy(src->t, 0, 0, from, size, dst->t, 0, 0, to, why, sizeof why)) {
+        n_refused++;
+        note("copy", why);
+        return;
+    }
+    n_ok++;
+    src->last_use = dst->last_use = frame_no;
+    dirty_add(dst, m->dx, m->dy, m->w, m->h);
+    dirty_since_finish = 1;
+}
+
 static uint8_t *fb_map;
-static unsigned char *rb_buf;
-static size_t rb_cap;
 
 static float half_to_f(uint16_t h) {
     unsigned e = (h >> 10) & 31, mnt = h & 1023;
@@ -914,27 +935,15 @@ static void on_present(const struct mg_present *m, struct mg_reply *rep) {
         rep->status = 4;
         return;
     }
-    size_t need = (size_t)w * h * e->bpp;
-    if (need > rb_cap) {
-        free(rb_buf);
-        rb_buf = malloc(need);
-        rb_cap = rb_buf ? need : 0;
-    }
-    if (!rb_buf) {
-        rep->status = 5;
-        return;
-    }
     unsigned o3[3] = {x, y, 0}, s3[3] = {w, h, 1};
-    if (rwa_texture_read(e->t, 0, 0, o3, s3, rb_buf, w * e->bpp, why, sizeof why)) {
+    /* raw texels in the target's own format, at the target's position: the plug-in writes them back into the drawable,
+     * which the display (IOMFB) composes from */
+    uint8_t *to = fb_map + (size_t)y * MG_FB_STRIDE + (size_t)x * e->bpp;
+    if (rwa_texture_read(e->t, 0, 0, o3, s3, to, MG_FB_STRIDE, why, sizeof why)) {
         printf("present read: %s\n", why);
         rep->status = 6;
         return;
     }
-    /* raw texels in the target's own format, at the target's position: the plug-in writes them back into the drawable,
-     * which the display (IOMFB) composes from */
-    for (unsigned r = 0; r < h; r++)
-        memcpy(fb_map + (size_t)(y + r) * MG_FB_STRIDE + (size_t)x * e->bpp, rb_buf + (size_t)r * w * e->bpp,
-               (size_t)w * e->bpp);
     rep->x = x;
     rep->y = y;
     rep->w = w;
@@ -962,6 +971,8 @@ static void reset_state(void) {
 }
 
 /* ---- transport ---------------------------------------------------------------------------------------------------- */
+#define MG_MAX_MESSAGE (96u << 20)
+
 static int read_full(int fd, void *buf, size_t n) {
     uint8_t *p = buf;
     while (n) {
@@ -986,6 +997,94 @@ static int write_full(int fd, const void *buf, size_t n) {
     return 0;
 }
 
+static struct mg_ring *ring;
+static const uint8_t *ring_data; /* mapped twice in a row, so that every message is in one piece */
+static uint64_t ring_tail;
+
+static void ring_open(void) {
+    const int fd = open(MG_RING, O_RDWR | O_CREAT, 0666);
+    void *header = MAP_FAILED;
+    uint8_t *data = MAP_FAILED;
+    if (fd >= 0 && !ftruncate(fd, MG_RING_DATA + (off_t)MG_RING_SIZE) && !fchmod(fd, 0666)) {
+        header = mmap(NULL, sizeof *ring, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        data = mmap(NULL, 2 * (size_t)MG_RING_SIZE, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    }
+    for (unsigned i = 0; i < 2 && data != MAP_FAILED; i++)
+        if (mmap(data + i * (size_t)MG_RING_SIZE, MG_RING_SIZE, PROT_READ, MAP_SHARED | MAP_FIXED, fd,
+                 MG_RING_DATA) == MAP_FAILED)
+            data = MAP_FAILED;
+    if (header == MAP_FAILED || data == MAP_FAILED) {
+        perror(MG_RING);
+    } else {
+        ring = header;
+        ring_data = data;
+    }
+    if (fd >= 0) close(fd);
+}
+
+static void ring_reset(void) {
+    ring_tail = 0;
+    __atomic_store_n(&ring->sleeping, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&ring->tail, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&ring->head, 0, __ATOMIC_RELEASE);
+}
+
+static void ring_advance(uint64_t bytes) {
+    ring_tail += bytes;
+    __atomic_store_n(&ring->tail, ring_tail, __ATOMIC_RELEASE);
+}
+
+/* Wait until `need` bytes are there. How many are, or 0 when the client is gone or has written nonsense. */
+static uint64_t ring_wait(int rfd, uint64_t need) {
+    for (;;) {
+        uint64_t have = 0;
+        for (unsigned i = 0; i < 8000; i++) { /* about 20 us */
+            have = __atomic_load_n(&ring->head, __ATOMIC_ACQUIRE) - ring_tail;
+            if (have > MG_RING_SIZE) {
+                printf("the ring's positions make no sense\n");
+                return 0;
+            }
+            if (have >= need) return have;
+            __asm__ volatile("yield");
+        }
+        __atomic_store_n(&ring->sleeping, 1, __ATOMIC_SEQ_CST);
+        have = __atomic_load_n(&ring->head, __ATOMIC_SEQ_CST) - ring_tail;
+        if (have >= need && __atomic_exchange_n(&ring->sleeping, 0, __ATOMIC_SEQ_CST)) continue;
+        char byte;
+        const ssize_t n = read(rfd, &byte, 1);
+        if (n == 0 || (n < 0 && errno != EINTR)) return 0;
+    }
+}
+
+/* The next message: its header in *h, and its payload, which stays valid until ring_advance(*used). */
+static uint8_t *ring_message(int rfd, struct mg_hdr *h, uint8_t **buf, size_t *cap, uint64_t *used) {
+    if (!ring_wait(rfd, sizeof *h)) return NULL;
+    memcpy(h, ring_data + ring_tail % MG_RING_SIZE, sizeof *h);
+    ring_advance(sizeof *h);
+    if (h->magic != MG_MAGIC || h->len > MG_MAX_MESSAGE) return NULL;
+    const uint64_t padded = ((uint64_t)h->len + 15) & ~15ull;
+    *used = padded;
+    if (padded <= MG_RING_SIZE / 2)
+        return padded && !ring_wait(rfd, padded) ? NULL : (uint8_t *)ring_data + ring_tail % MG_RING_SIZE;
+    /* too large to wait for in one piece */
+    *used = 0;
+    if (padded > *cap) {
+        free(*buf);
+        *buf = malloc(padded);
+        *cap = *buf ? padded : 0;
+        if (!*buf) return NULL;
+    }
+    for (uint64_t got = 0; got < padded;) {
+        uint64_t n = ring_wait(rfd, 1);
+        if (!n) return NULL;
+        if (n > padded - got) n = padded - got;
+        memcpy(*buf + got, ring_data + ring_tail % MG_RING_SIZE, n);
+        got += n;
+        ring_advance(n);
+    }
+    return *buf;
+}
+
 static int dispatch(const struct mg_hdr *h, uint8_t *buf, struct mg_reply *rep) {
     int reply = 0;
     switch (h->type) {
@@ -993,8 +1092,12 @@ static int dispatch(const struct mg_hdr *h, uint8_t *buf, struct mg_reply *rep) 
         if (h->len != 0 && h->len != sizeof client_caps) return -1;
         client_caps = 0;
         if (h->len) memcpy(&client_caps, buf, sizeof client_caps);
-        client_caps &= MG_CAP_TEX_RELEASE;
-        printf("client hello (texture release %s)\n", client_caps ? "enabled" : "disabled");
+        client_caps &= MG_CAP_TEX_RELEASE | MG_CAP_COPY | (ring ? MG_CAP_RING : 0u);
+        printf("client hello (texture release %s, copies %s, %s)\n",
+               client_caps & MG_CAP_TEX_RELEASE ? "enabled" : "disabled",
+               client_caps & MG_CAP_COPY ? "enabled" : "disabled",
+               client_caps & MG_CAP_RING ? "ring" : "pipe");
+        if (client_caps & MG_CAP_RING) ring_reset();
         memset(rep, 0, sizeof *rep);
         rep->draws = client_caps;
         reply = 1;
@@ -1012,27 +1115,42 @@ static int dispatch(const struct mg_hdr *h, uint8_t *buf, struct mg_reply *rep) 
         break;
     }
     case MG_PASS:
-        if (h->len >= sizeof(struct mg_pass)) on_pass((struct mg_pass *)buf, buf + sizeof(struct mg_pass));
+        if (h->len >= sizeof(struct mg_pass)) {
+            struct mg_pass pass;
+            memcpy(&pass, buf, sizeof pass);
+            if (pass.init_len <= h->len - sizeof pass) on_pass(&pass, buf + sizeof pass);
+        }
         break;
     case MG_TEX:
         if (h->len >= sizeof(struct mg_tex)) {
-            struct mg_tex *t = (struct mg_tex *)buf;
-            if (h->len >= sizeof *t + t->len) on_tex(t, buf + sizeof *t);
+            struct mg_tex t;
+            memcpy(&t, buf, sizeof t);
+            if (t.len <= h->len - sizeof t && t.len / (t.h ? t.h : 1) >= t.pitch) on_tex(&t, buf + sizeof t);
         }
         break;
     case MG_DRAW:
         if (h->len >= sizeof(struct mg_draw)) {
-            const struct mg_draw *draw = (const struct mg_draw *)buf;
-            size_t need = (size_t)draw->ib_len + sizeof *draw;
+            struct mg_draw draw;
+            memcpy(&draw, buf, sizeof draw);
+            size_t need = (size_t)draw.ib_len + sizeof draw;
             for (unsigned i = 0; i < 16; i++)
-                need += (size_t)draw->vb_len[i] + draw->fb_len[i];
-            if (need > h->len || !memchr(draw->label, 0, sizeof draw->label)) return -1;
-            on_draw(draw, buf + sizeof *draw);
+                need += (size_t)draw.vb_len[i] + draw.fb_len[i];
+            if (need > h->len || !memchr(draw.label, 0, sizeof draw.label)) return -1;
+            on_draw(&draw, buf + sizeof draw);
         }
         break;
+    case MG_COPY: {
+        struct mg_copy copy;
+        if (!(client_caps & MG_CAP_COPY) || h->len != sizeof copy) return -1;
+        memcpy(&copy, buf, sizeof copy);
+        on_copy(&copy);
+        break;
+    }
     case MG_PRESENT:
         if (h->len >= sizeof(struct mg_present)) {
-            on_present((struct mg_present *)buf, rep);
+            struct mg_present present;
+            memcpy(&present, buf, sizeof present);
+            on_present(&present, rep);
             reply = 1;
         }
         break;
@@ -1054,27 +1172,40 @@ static int serve(int rfd, int fd, int keeper) {
     } while (ready < 0 && errno == EINTR);
     close(keeper);
     if (ready < 0 || !(request.revents & POLLIN)) return 0;
-    int reset_pending = 0;
+    int reset_pending = 0, in_ring = 0;
     for (;;) {
-        struct mg_hdr h;
-        if (read_full(rfd, &h, sizeof h)) return 0;
-        if (h.magic != MG_MAGIC || h.len > (96u << 20)) {
-            printf("bad request header (magic %08x len %u)\n", h.magic, h.len);
+        struct mg_hdr h = {0};
+        uint8_t *message;
+        uint64_t used = 0;
+        if (in_ring) {
+            message = ring_message(rfd, &h, &buf, &cap, &used);
+            if (!message && h.magic == MG_MAGIC && h.len <= MG_MAX_MESSAGE) return 0;
+        } else {
+            if (read_full(rfd, &h, sizeof h)) return 0;
+            message = NULL;
+            if (h.magic == MG_MAGIC && h.len <= MG_MAX_MESSAGE) {
+                if (h.len > cap) {
+                    free(buf);
+                    buf = malloc(h.len);
+                    cap = buf ? h.len : 0;
+                    if (!buf) return 1;
+                }
+                if (h.len && read_full(rfd, buf, h.len)) return 0;
+                message = buf;
+            }
+        }
+        if (h.magic != MG_MAGIC || h.len > MG_MAX_MESSAGE || (in_ring && h.type == MG_HELLO)) {
+            if (!h.magic) return 0; /* the client left between two messages */
+            printf("bad request header (magic %08x type %u len %u)\n", h.magic, h.type, h.len);
             return 1;
         }
-        if (h.len > cap) {
-            free(buf);
-            buf = malloc(h.len);
-            cap = buf ? h.len : 0;
-            if (!buf) return 1;
-        }
-        if (h.len && read_full(rfd, buf, h.len)) return 0;
         struct mg_reply rep;
         int reply;
         if (h.type == MG_HELLO) {
             /* Answer without waiting on compilation. Discard old GPU resources before the next command. */
-            reply = dispatch(&h, buf, &rep);
+            reply = dispatch(&h, message, &rep);
             reset_pending = 1;
+            in_ring = reply > 0 && (client_caps & MG_CAP_RING);
         } else {
             if (reset_pending) {
                 pipe_enter();
@@ -1083,13 +1214,17 @@ static int serve(int rfd, int fd, int keeper) {
                 reset_pending = 0;
             }
             if (h.type != MG_DRAW) pipe_enter();
-            reply = dispatch(&h, buf, &rep);
+            reply = dispatch(&h, message, &rep);
             if (h.type != MG_DRAW) pipe_leave();
+            if (used) ring_advance(used);
         }
         if (reply < 0) return 1;
         if (reply) {
-            struct mg_hdr rh = {MG_MAGIC, MG_REPLY, sizeof rep, h.seq};
-            if (write_full(fd, &rh, sizeof rh) || write_full(fd, &rep, sizeof rep)) return 0;
+            const struct {
+                struct mg_hdr h;
+                struct mg_reply rep;
+            } answer = {{MG_MAGIC, MG_REPLY, sizeof rep, h.seq}, rep};
+            if (write_full(fd, &answer, sizeof answer)) return 0;
         }
     }
 }
@@ -1134,9 +1269,11 @@ int main(int argc, char **argv) {
     sigaction(SIGBUS, &sa, NULL);
     sigaction(SIGSEGV, &sa, NULL);
     sigaction(SIGABRT, &sa, NULL);
+    sigaction(SIGILL, &sa, NULL);
     signal(SIGPIPE, SIG_IGN);
 
     unlink(MG_SOCK);
+    ring_open();
     int keeper = open_listener();
     if (keeper < 0) return 1;
 

@@ -13,6 +13,9 @@ done
 GPUD=$D/gpud.plist
 # The service is there if the bootloader has loaded the GPU's firmware; otherwise the CPU draws.
 [ -f $D/gpud-mali.plist ] && ioreg -rc MalumMali | grep -q MalumMali && GPUD=$D/gpud-mali.plist
+# WindowServer sends the daemon its textures through a named pipe, which macOS builds from local sockets with 8 KiB of
+# buffer: both sides then wait for each other most of the time. The buffers are made with the pipe.
+sysctl net.local.stream.sendspace=262144 net.local.stream.recvspace=262144
 rm -f $LOG
 launchctl bootstrap system $GPUD || exit 1
 i=0
