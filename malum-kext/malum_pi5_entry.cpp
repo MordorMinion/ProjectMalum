@@ -24,6 +24,7 @@
 #include "wifi_bcm43455.hpp"
 #include "wifi_native.hpp"
 #include "xhci_rp1.hpp"
+#include "mali_rk3588.hpp"
 #include "malum_v3d_service.hpp"
 #include "nvme_bcm2712.hpp"
 #include "header_rp1.hpp"
@@ -136,6 +137,9 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
         (void)kpi_PE_parse_boot_argn("malum_vop_fb", &vop_fb, sizeof(vop_fb));
         if (kpi_PE_parse_boot_argn("malum_vop", &vop, sizeof(vop)) && vop != 0u)
             (void)ravyn::display::register_rk3588_display(vop, vop_fb);
+        uint64_t mali_mem = 0u;
+        if (kpi_PE_parse_boot_argn("malum_mali_mem", &mali_mem, sizeof(mali_mem)) && mali_mem != 0u)
+            (void)ravyn::mali::start(mali_mem);
         uint32_t cpu_gfx = 0u;
         if (kpi_PE_parse_boot_argn("malum_cpu_gfx", &cpu_gfx, sizeof(cpu_gfx)) && cpu_gfx == 1u)
             (void)ravyn::v3d_svc::register_service(true);

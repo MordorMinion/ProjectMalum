@@ -45,6 +45,7 @@ SOURCES = [
     "malum_v3d_service.cpp",
     "display_bcm2712.cpp",
     "display_rk3588.cpp",
+    "mali_rk3588.cpp",
     "iomfb_pi5.cpp",
     "eth_registry.cpp",
     "eth_rp1_macb.cpp",
