@@ -571,6 +571,10 @@ ravyn::IOReturn kpi_IOTimerEventSource_setTimeoutMS(ravyn::IOTimerEventSource *t
 void kpi_IOTimerEventSource_cancelTimeout(ravyn::IOTimerEventSource *timer);
 ravyn::IOReturn kpi_IOWorkLoop_addEventSource(ravyn::IOWorkLoop *wl, ravyn::IOEventSource *es);
 ravyn::IOReturn kpi_IOWorkLoop_removeEventSource(ravyn::IOWorkLoop *wl, ravyn::IOEventSource *es);
+ravyn::IOReturn
+kpi_IOWorkLoop_runAction(ravyn::IOWorkLoop *wl,
+                         ravyn::IOReturn (*action)(ravyn::OSObject *, void *, void *, void *, void *),
+                         ravyn::OSObject *target, void *arg0, void *arg1, void *arg2, void *arg3);
 void kpi_IOAudioEngine_ctor(void *self, const ravyn::OSMetaClass *meta);
 void kpi_IOAudioEngine_dtor(void *self);
 void kpi_IOAudioEngine_free(void *self);

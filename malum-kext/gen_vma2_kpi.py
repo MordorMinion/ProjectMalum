@@ -310,6 +310,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_IOTimerEventSource_cancelTimeout", "__ZN18IOTimerEventSource13cancelTimeoutEv"),
     ("kpi_IOWorkLoop_addEventSource", "__ZN10IOWorkLoop14addEventSourceEP13IOEventSource"),
     ("kpi_IOWorkLoop_removeEventSource", "__ZN10IOWorkLoop17removeEventSourceEP13IOEventSource"),
+    ("kpi_IOWorkLoop_runAction", "__ZN10IOWorkLoop9runActionEPFiP8OSObjectPvS2_S2_S2_ES1_S2_S2_S2_S2_"),
     ("kpi_IOAudioEngine_ctor", "__ZN13IOAudioEngineC2EPK11OSMetaClass"),
     ("kpi_IOAudioEngine_dtor", "__ZN13IOAudioEngineD1Ev"),
     ("kpi_IOAudioEngine_free", "__ZN13IOAudioEngine4freeEv"),

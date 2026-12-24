@@ -235,6 +235,7 @@ uint32_t g_cursor_logs = 0u;
 uint64_t g_compose_us = 0u;
 uint64_t g_window_start_us = 0u;
 uint32_t g_window_swaps = 0u;
+uint32_t g_window_pictures = 0u;
 uint32_t g_window_full = 0u;
 bool g_logged_fourcc = false;
 
@@ -650,21 +651,23 @@ void wait_frame() noexcept {
     }
 }
 
-/* Put the current swap request on screen. Runs on the framebuffer's work loop with its command gate held. */
-void program_swap(void *self, void *req) noexcept {
+/* What the swaps have changed since the last picture. Like everything about swaps it belongs to the work loop's gate,
+ * except while g_showing, when it is the display thread's. */
+bool g_full = false, g_cursor = false;
+
+/* Take over what the swap request changes. Runs on the framebuffer's work loop with its command gate held. */
+void take_swap(void *req) noexcept {
     const uint8_t updates = at<uint8_t>(req, off::kLayerUpdates);
-    bool full = false;
-    bool cursor = false;
     if (updates & 1u) {
         if (IOSurface *s = at<IOSurface *>(req, off::kLayer0Surface)) {
             set_layer0(s);
-            full = true;
+            g_full = true;
         }
     }
     if (updates & 2u) {
         set_cursor(at<IOSurface *>(req, off::kCursorSurface), read_s32(req, off::kCursorX),
                    read_s32(req, off::kCursorY));
-        cursor = true;
+        g_cursor = true;
     }
 
     if (g_swaps < 8u) {
@@ -673,7 +676,13 @@ void program_swap(void *self, void *req) noexcept {
              read_s32(req, off::kCursorX), read_s32(req, off::kCursorY), g_powered ? 1u : 0u);
     }
     ++g_swaps;
+    ++g_window_swaps;
+}
 
+/* Draw what the swaps have changed, and return when it is on screen. */
+void show_swaps() noexcept {
+    const bool full = g_full, cursor = g_cursor;
+    g_full = g_cursor = false;
     if (g_out.lock) kpi_IOLockLock(g_out.lock);
     const uint64_t t0 = now_usec();
     if (!g_out.double_buffered) wait_frame();
@@ -710,18 +719,18 @@ void program_swap(void *self, void *req) noexcept {
     const uint64_t t2 = now_usec();
     if (g_out.lock) kpi_IOLockUnlock(g_out.lock);
 
-    kpi_IOMFBLegacy_note_vbl_ISR(self, g_period_ns);
-
-    ++g_window_swaps;
+    ++g_window_pictures;
     if (g_window_start_us == 0u) g_window_start_us = t0;
     if (t2 - g_window_start_us >= 10000000u) {
         const uint64_t span = t2 - g_window_start_us;
-        klog("[MALUM-IOMFB] %u swaps in %llu ms (%u full frames), compose avg %llu us, vsync=%s\n",
-             g_window_swaps, static_cast<unsigned long long>(span / 1000u), g_window_full,
-             static_cast<unsigned long long>(g_compose_us / (g_window_swaps ? g_window_swaps : 1u)),
+        klog("[MALUM-IOMFB] %u swaps, %u pictures in %llu ms (%u full frames), compose avg %llu us, "
+             "vsync=%s\n",
+             g_window_swaps, g_window_pictures, static_cast<unsigned long long>(span / 1000u), g_window_full,
+             static_cast<unsigned long long>(g_compose_us / g_window_pictures),
              g_vsync_hw ? "firmware" : "clock");
         g_window_start_us = t2;
         g_window_swaps = 0u;
+        g_window_pictures = 0u;
         g_window_full = 0u;
         g_compose_us = 0u;
     }
@@ -862,10 +871,25 @@ bool clean_queue_gated(void *self) noexcept {
     return at<void *>(self, off::kQueueFirst) != nullptr;
 }
 
-/* Take queued swaps one at a time; each is drawn and completed before the next (AppleParavirtDisplay completes
- * asynchronously from its host's vsync interrupt and then calls swap_begin_gated again; here the vsync wait is
- * inside program_swap, so the loop does the same work in order). */
+/* With Scanout::threaded, a thread draws and waits for the vertical blank, so that WindowServer does not wait in every
+ * swap. AppleParavirtDisplay works like this too, with its host's vsync interrupt in place of the thread. */
+bool g_threaded = false;
+bool g_showing = false;        // the thread is at it; under the gate
+bool g_incomplete = false;     // the current swap waits for the picture; under the gate
+IOLock *g_wake_lock = nullptr; // protects g_wake
+bool g_wake = false;
+
+void complete_swap(void *self) noexcept {
+    if (!g_incomplete) return;
+    g_incomplete = false;
+    vcall<void>(self, kpi::kSlotMfbSwapCompleteGated);
+}
+
+/* Take queued swaps. Without the thread each is on screen and complete before the next. With it, all that are waiting
+ * make one picture: the pointer's swaps would otherwise take a vertical blank each, and windows would have to queue. The
+ * last one stays the current swap until the picture is on screen. */
 void mfb_swap_begin_gated(void *self) noexcept {
+    if (g_showing) return; /* swaps_shown_gated comes back here */
     while (clean_queue_gated(self)) {
         void *req = at<void *>(self, off::kQueueFirst);
         at<void *>(self, off::kCurrentSwap) = req;
@@ -881,11 +905,50 @@ void mfb_swap_begin_gated(void *self) noexcept {
         *prev_next = next;
 
         if ((at<uint32_t>(req, off::kSwapStatus) & ~8u) == 0u) {
-            program_swap(self, req);
+            take_swap(req);
+            if (!g_threaded) {
+                show_swaps();
+                kpi_IOMFBLegacy_note_vbl_ISR(self, g_period_ns);
+            } else if (!at<void *>(self, off::kQueueFirst)) {
+                g_incomplete = true;
+                break;
+            }
             vcall<void>(self, kpi::kSlotMfbSwapCompleteGated);
         } else {
             vcall<void>(self, kpi::kSlotMfbDropSwap, req, false);
         }
+    }
+    if (!g_full && !g_cursor) {
+        /* A swap that changes nothing does not need a picture. */
+        if (g_incomplete) kpi_IOMFBLegacy_note_vbl_ISR(self, g_period_ns);
+        complete_swap(self);
+        return;
+    }
+    g_showing = true;
+    kpi_IOLockLock(g_wake_lock);
+    g_wake = true;
+    kpi_IOLockWakeup(g_wake_lock, &g_wake, true);
+    kpi_IOLockUnlock(g_wake_lock);
+}
+
+IOReturn swaps_shown_gated(OSObject *self, void *, void *, void *, void *) noexcept {
+    g_showing = false;
+    kpi_IOMFBLegacy_note_vbl_ISR(self, g_period_ns);
+    complete_swap(self);
+    mfb_swap_begin_gated(self);
+    return kIOReturnSuccess;
+}
+
+void display_thread(void *) noexcept {
+    for (;;) {
+        kpi_IOLockLock(g_wake_lock);
+        while (!g_wake)
+            (void)kpi_IOLockSleep(g_wake_lock, &g_wake, 0u);
+        g_wake = false;
+        kpi_IOLockUnlock(g_wake_lock);
+        show_swaps();
+        (void)kpi_IOWorkLoop_runAction(vcall<IOWorkLoop *>(g_self, kpi::kSlotGetWorkLoop), swaps_shown_gated,
+                                       static_cast<OSObject *>(g_self), nullptr, nullptr, nullptr, nullptr);
     }
 }
 
@@ -1243,6 +1306,10 @@ IOService *start(IOService *provider, const Scanout &scanout) noexcept {
     if (!kpi_IOService_attach(svc, provider)) {
         klog("[MALUM-IOMFB] attach to provider failed\n");
         return nullptr;
+    }
+    if (g_out.threaded) {
+        g_wake_lock = kpi_IOLockAlloc();
+        g_threaded = g_wake_lock && kpi_IOCreateThread(display_thread, nullptr);
     }
     (void)kpi_IOCreateThread(start_thread, nullptr);
     klog("[MALUM-IOMFB] MalumHDMIFramebuffer created (%ux%u stride %u), starting\n", g_out.width,

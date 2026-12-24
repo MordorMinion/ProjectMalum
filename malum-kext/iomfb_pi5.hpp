@@ -38,6 +38,7 @@ struct Scanout {
     bool hidpi_modes;         /* malum_hidpi=1: publish multi-mode TimingElements & 2x HiDPI scaling */
     bool connected_at_boot;   /* false when malum_hotplug=1 and headless at boot */
     bool virtual_display;     /* true for virtual 1080p RAM desktop (clock-paced vsync) */
+    bool threaded; /* draw swaps in a thread and join waiting ones; only tried with display_rk3588.cpp */
 };
 
 /* Create and attach the framebuffer service under `provider`, then start it on its own thread (start waits for

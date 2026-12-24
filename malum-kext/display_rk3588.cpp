@@ -143,6 +143,7 @@ bool register_rk3588_display(uint64_t vop, uint64_t frames) noexcept {
     so.stride = stride;
     so.frame_bytes = g_frame_bytes;
     so.double_buffered = two;
+    so.threaded = true;
     so.flip = flip;
     so.wait_vsync = wait_vsync;
     so.lock = kpi_IOLockAlloc();
