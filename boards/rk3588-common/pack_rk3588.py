@@ -36,6 +36,7 @@ import console_16550  # noqa: E402
 import el1_fatal_report  # noqa: E402
 import gicv3_affinity  # noqa: E402
 import gicv3_timer_irq  # noqa: E402
+import surface_cache  # noqa: E402
 import system_root  # noqa: E402
 import rk3588_boot_data as rk  # noqa: E402  (also puts malum-xlate on sys.path)
 import boot_vma2_qemu as harness  # noqa: E402
@@ -348,7 +349,7 @@ def main(argv: list[str] | None = None) -> int:
             args.extra_args += " " + rk.gpu_pool_args(args.mem_size, args.gpu_memory, shift, used_end)
         tc_blob = (system_root.build_trustcache(args.system_root, args.trust_tool) if args.system_root
                    else harness.build_trustcache())
-        kernel = gicv3_timer_irq.patch_image(args.kernel.read_bytes())
+        kernel = surface_cache.patch_image(gicv3_timer_irq.patch_image(args.kernel.read_bytes()))
         if args.a76:
             kernel = gicv3_affinity.patch_image(kernel)
         kernel = (console_16550.patch_image_ring(el1_fatal_report.patch_image(kernel), kernel_va(RAMLOG_TEXT_PA))
@@ -373,7 +374,7 @@ def main(argv: list[str] | None = None) -> int:
         image = pack(stage1, plan_offset, bss_end, shift_payloads(payloads, shift), EL2_PA + shift,
                      protected_region(args.mem_size, shift))
     except (rk.LayoutError, console_16550.PatchError, gicv3_timer_irq.PatchError, gicv3_affinity.PatchError,
-            el1_fatal_report.PatchError, PackError) as e:
+            surface_cache.PatchError, el1_fatal_report.PatchError, PackError) as e:
         raise SystemExit(f"pack_rk3588: {e}") from None
     write_atomically(args.out, image)
     lo, hi = protected_region(args.mem_size, shift)
