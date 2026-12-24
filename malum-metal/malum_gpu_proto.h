@@ -74,7 +74,9 @@ struct mg_ring {
     /* The answer to MG_NEEDS: for vertex and fragment buffers the bytes to send with MG_DRAW, from the bound offset */
     uint16_t needs[2][16];
 };
-#define MG_MAX_CONSTANTS 4096u /* more of a buffer is only sent for vertex streams */
+/* More of a buffer is only sent for vertex streams. CoreAnimation's filter for windows scaled to 77 % (iPad programs) looks its
+ * weights up in a table of 6144 bytes; with 4096 a third of the pixels had none and were black. */
+#define MG_MAX_CONSTANTS 16384u
 
 struct mg_hdr {
     uint32_t magic, type, len, seq;

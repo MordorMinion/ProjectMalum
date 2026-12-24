@@ -1,8 +1,9 @@
 Patch to Mesa dba445e0f6bb2e3c8b271dbe20f0bb782d1b920c (MIT) for ../../rwa/build_rwa_software.sh with MALI_TOOLS. Apply with
 `patch -p1` in the Mesa source, after 0006.
 
-Why: programs other than WindowServer use the library too, and the sandbox of Safari's GPU process stops fcntl's
-F_DUPFD_CLOEXEC. panfrost then made no screen and the pages stayed black.
+Why: programs other than WindowServer use the library too, and the sandbox of Safari's GPU process stops two calls. Without
+fcntl's F_DUPFD_CLOEXEC panfrost made no screen, and the pages stayed black. Without getegid Mesa took the process for a
+privileged one and kept no shader cache, so every start of Safari compiled for seconds.
 
 --- a/src/util/os_file.c
 +++ b/src/util/os_file.c
@@ -22,3 +23,20 @@ F_DUPFD_CLOEXEC. panfrost then made no screen and the pages stayed black.
     int newfd = fcntl(fd, F_DUPFD_CLOEXEC, minfd);
  
     if (newfd >= 0)
+--- a/src/util/u_debug.h
++++ b/src/util/u_debug.h
+@@ -420,9 +420,14 @@ __normal_user(void)
+ {
+ #if defined(_WIN32)
+    return true;
++#else
++#ifdef __APPLE__
++   /* The sandbox of Safari's GPU process refuses getegid(): it had no shader cache. */
++   return !issetugid();
+ #else
+    return geteuid() == getuid() && getegid() == getgid();
+ #endif
++#endif
+ }
+ 
+ #define DEBUG_GET_ONCE_BOOL_OPTION(sufix, name, dfault) \

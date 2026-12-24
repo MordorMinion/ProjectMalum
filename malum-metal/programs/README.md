@@ -10,6 +10,7 @@ kernel lets each program open the GPU through the accelerator's service, which m
 | `build_programs.sh` | Fetches the driver, applies the patch, builds driver, library and tests. It says what it needs. |
 | `dtv-metal.patch` | What Malum changes in DarwinTV's Metal driver, and why. APSL-2.0 like the driver. |
 | `rw_null.ll` | A fragment shader that draws nothing, for the driver |
+| `stitching.c`, `llvm-c/` | What Core Image asks about kernels made of source text: the reader of [malum-air2v3d](../../malum-air2v3d/README.md), on the bitcode reader of the library |
 | `tests/` | Programs that check drawing on the board, see below |
 
 ## Install
@@ -44,10 +45,12 @@ They run on the board, after the driver was installed or with `MALUM_PROGRAM_DRI
 | --- | --- |
 | `mtltest`, `mtltest2` | Compute, drawing, depth, stencil, blending, multisampling, mipmaps, IOSurfaces, argument buffers, instances |
 | `mtlstat` | Reading texels in a compute kernel |
-| `mtlpong` | Textures drawn into and read again within a command buffer |
+| `mtlpong` | Textures drawn into and read again within a command buffer; two threads that draw |
+| `planes` | The planes of video pictures and JPEGs as textures |
 | `mtlfetch` | Shaders that read the framebuffer, front faces, strips with restarts |
 | `regid` | Metal finds the device by its registry ID |
 | `cifilters` | 24 Core Image filters against the CPU's pictures: `MALUM_APP_METAL=0 cifilters ref FILE`, then `cifilters FILE` |
+| `cikernel` | A Core Image kernel made of source text |
 | `cgasync` | 41 CoreGraphics operations on the GPU against the CPU, in the session of the logged in user |
 
 `cifilters` and `cgasync` refuse to compare the CPU with itself: Core Image and CoreAnimation choose the renderer without

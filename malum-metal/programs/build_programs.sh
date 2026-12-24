@@ -55,9 +55,15 @@ LIBS=("${PAN[@]}" src/util/libmesa_util_simd.a src/compiler/air/libair.a src/gal
       src/gallium/winsys/sw/null/libws_null.a src/gallium/auxiliary/libgallium.a src/compiler/nir/libnir.a
       src/compiler/libcompiler.a src/util/libmesa_util.a src/util/libxmlconfig.a src/util/blake3/libblake3.a
       src/c11/impl/libmesa_util_c11.a)
-grep -o '\brwa_[a-z_0-9]*(' "$SRC/air_metal.h" | tr -d '(' | sort -u | sed 's/^/_/' > "$OUT/obj/exports"
+# what Core Image asks the device's compiler
+"$CLANG" "${T[@]}" -O2 -std=gnu11 -Wall -I"$HERE" -I"$MESA_SRC/src/compiler/air" -I"$MESA_SRC/src" -I"$MESA_SRC/include" \
+    -c "$HERE/stitching.c" -o "$OUT/obj/stitching.o"
+{
+    grep -o '\brwa_[a-z_0-9]*(' "$SRC/air_metal.h" | tr -d '('
+    echo mf_air_stitching_reflection
+} | sort -u | sed 's/^/_/' > "$OUT/obj/exports"
 "$LD64" "${L[@]}" -dylib -dead_strip -install_name @rpath/libmalum-rwa.dylib -exported_symbols_list "$OUT/obj/exports" \
-    "$WORK/obj/air_metal.o" "$WORK/obj/malum_drm_mali.o" "${LIBS[@]/#/$B/}" -lSystem -lc++ -lz -framework IOKit \
+    "$WORK/obj/air_metal.o" "$WORK/obj/malum_drm_mali.o" "$OUT/obj/stitching.o" "${LIBS[@]/#/$B/}" -lSystem -lc++ -lz -framework IOKit \
     -o "$OUT/libmalum-rwa.dylib"
 
 if [ -n "${TESTS:-}" ]; then

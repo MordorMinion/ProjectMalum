@@ -1,4 +1,4 @@
-/* mtlpong: textures drawn into and read again and again within one command buffer.
+/* mtlpong: textures drawn into and read again and again within one command buffer, and two threads that draw.
  *
  * SPDX-License-Identifier: MIT */
 #import <Foundation/Foundation.h>
@@ -149,6 +149,50 @@ int main(void) {
             for (int i = 0; i < 64 * 64; i++)
                 n += r[i * 2 + 1] == 2;
             OK(n == 85, "three growing steps in RG16Float: %d pixels reached of 85", n);
+        }
+        /* one thread draws without a pause, as WebGL does; another makes textures and small pictures */
+        {
+            const MTLPixelFormat F = MTLPixelFormatRGBA32Float;
+            id fill = pipe(@"fill", F);
+            id<MTLTexture> t = tex(F, 1024, 1024, 0);
+            __block volatile int stop = 0;
+            __block long drawn = 0;
+            dispatch_semaphore_t done = dispatch_semaphore_create(0);
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+              id<MTLCommandQueue> q2 = [d newCommandQueue];
+              while (!stop) {
+                  @autoreleasepool {
+                      id<MTLCommandBuffer> c = [q2 commandBuffer];
+                      float o[] = {1, 1, 1, 1}, r[] = {-1, -1, 1, 1};
+                      for (int i = 0; i < 4; i++)
+                          pass(c, t, MTLLoadActionClear, fill, nil, 0, r, o, NULL);
+                      [c commit];
+                      drawn++;
+                  }
+              }
+              dispatch_semaphore_signal(done);
+            });
+            usleep(200000);
+            double worst = 0, start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e6;
+            int n = 0;
+            for (; n < 100 && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e6 - start < 5000; n++) {
+                @autoreleasepool {
+                    double b = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e6;
+                    id x = tex(F, 16, 16, 0);
+                    float o[] = {1, 1, 1, 1};
+                    id<MTLCommandBuffer> c = [q commandBuffer];
+                    pass(c, x, MTLLoadActionClear, fill, nil, 0, full, o, NULL);
+                    [c commit];
+                    [c waitUntilCompleted];
+                    double w = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e6 - b;
+                    if (w > worst) worst = w;
+                }
+            }
+            stop = 1;
+            dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+            OK(n == 100 && worst < 100,
+               "%d small pictures beside a thread that draws all the time (%ld), the slowest %.1f ms", n,
+               drawn, worst);
         }
         printf(bad ? "%d FAILED\n" : "all good\n", bad);
         return bad != 0;
