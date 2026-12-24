@@ -153,6 +153,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_proc_find", "_proc_find"),
     ("kpi_proc_task", "_proc_task"),
     ("kpi_proc_rele", "_proc_rele"),
+    ("kpi_proc_selfpid", "_proc_selfpid"),
     ("kpi_kauth_cred_get", "_kauth_cred_get"),
     ("kpi_kauth_cred_getuid", "_kauth_cred_getuid"),
     ("kpi_IOAccelerator_ctor", "__ZN13IOAcceleratorC2EPK11OSMetaClass"),
@@ -175,6 +176,8 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_OSData_getBytesNoCopy", "__ZNK6OSData14getBytesNoCopyEv"),
     ("kpi_OSData_getLength", "__ZNK6OSData9getLengthEv"),
     # IOMemoryDescriptor / IOBufferMemoryDescriptor / IOMemoryMap
+    ("kpi_IOMemoryDescriptor_withAddressRange", "__ZN18IOMemoryDescriptor16withAddressRangeEyyjP4task"),
+    ("kpi_current_task", "_current_task"),
     ("kpi_IOMemoryDescriptor_withPhysicalAddress", "__ZN18IOMemoryDescriptor19withPhysicalAddressEyyj"),
     ("kpi_IOMemoryDescriptor_map", "__ZN18IOMemoryDescriptor3mapEj"),
     ("kpi_IOMemoryMap_getVirtualAddress", "__ZN11IOMemoryMap17getVirtualAddressEv"),

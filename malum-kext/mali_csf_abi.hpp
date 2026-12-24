@@ -51,7 +51,8 @@ static_assert(__builtin_offsetof(StreamInput, ring_output) == 0x38u &&
               __builtin_offsetof(StreamOutput, fault) == 0x80u);
 
 constexpr uint32_t kReqProgress = 1u << 1, kReqAlloc = 1u << 2, kReqPoweroff = 1u << 3, kReqPing = 1u << 8;
-constexpr uint32_t kStateMask = 7u, kStateStart = 1u, kReqEndpoints = 1u << 4;
+constexpr uint32_t kStateMask = 7u, kStateStart = 1u, kStateSuspend = 2u, kStateResume = 3u,
+                   kReqEndpoints = 1u << 4;
 constexpr uint32_t kStreamExtractEvent = 1u << 4, kStreamIdleSync = 1u << 8, kStreamIdleEmpty = 1u << 10;
 constexpr uint32_t kStreamTilerOom = 1u << 26, kStreamFatal = 1u << 30, kStreamFault = 1u << 31;
 constexpr uint32_t kStreamEvents = kStreamTilerOom | kStreamFault | kStreamFatal;

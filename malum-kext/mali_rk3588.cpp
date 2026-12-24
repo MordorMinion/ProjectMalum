@@ -14,7 +14,7 @@
 
 #include "mali_rk3588.hpp"
 #include "mali_csf_abi.hpp"
-#include "mali_pool.hpp"
+#include "mali_memory.hpp"
 #include "mali_regs.hpp"
 #include "mali_state.hpp"
 #include "mali_surface.hpp"
@@ -27,15 +27,10 @@ namespace malum::mali {
 namespace {
 
 using platform::dsb_sy;
-using platform::wait_us_until;
 
 constexpr uint64_t kGpuPhys = 0xfb000000u;
 constexpr size_t kGpuSize = 0x200000u;
 constexpr size_t kMemorySize = 64u << 20; /* firmware, tables, rings: mapped here all the time */
-constexpr size_t kBlock = 0x200000u;
-constexpr size_t kUserPage = 0x4000u;
-constexpr size_t kFirmwareMax = 1u << 20;
-constexpr size_t kPage = 0x1000u;
 
 constexpr uint32_t kFwMagic = 0xc3f13a6eu, kFwHeader = 20u;
 constexpr uint32_t kFwWrite = 1u << 1, kFwExec = 1u << 2, kFwCacheMask = 3u << 3, kFwCached = 1u << 3,
@@ -45,217 +40,17 @@ constexpr uint32_t kSharedVa = 0x04000000u, kSharedEnd = 0x08000000u;
 constexpr uintptr_t kKernelOwner = 1u;
 constexpr uint32_t kHeapContextSize = 64u, kMaxRing = 0x40000u;
 constexpr uint64_t kMaxUserRange = 1ULL << 47;
-constexpr uint32_t kMapAnywhere = 1u, kMapWriteCombined = 0x400u;
 
-MmioRegion g_gpu{};
-MmioRegion g_kernel{};
-Pool g_kernel_pool{}, g_bo_pool{};
-State *g = nullptr;
 IOLock *g_lock = nullptr;
 Block g_shared{};
 volatile GlobalInput *g_in = nullptr;
 volatile GlobalOutput *g_out = nullptr;
 
-template <typename Pred> bool wait_ms(uint32_t ms, Pred &&pred) noexcept {
-    return wait_us_until(ms * 1000ULL, 10u, pred);
-}
-
-void write64(uint32_t off, uint64_t value) noexcept {
-    g_gpu.wr32(off, static_cast<uint32_t>(value));
-    g_gpu.wr32(off + 4u, static_cast<uint32_t>(value >> 32));
-}
-
-uint8_t *kernel_va(uint64_t pa) noexcept {
-    return const_cast<uint8_t *>(g_kernel.raw()) + (pa - (g_kernel_pool.base - kFirmwareMax));
-}
-
-/* Memory that the driver itself reads or writes, cleared */
-bool take(Block &block, size_t size, size_t align = kPage) noexcept {
-    size = round_up(size, align);
-    const uint64_t pa = pool_take(g_kernel_pool, size, align, 0u);
-    if (pa == 0u) return false;
-    block = {kernel_va(pa), pa, size};
-    auto *words = reinterpret_cast<volatile uint64_t *>(block.va);
-    for (size_t i = 0u; i < size / 8u; ++i)
-        words[i] = 0u;
-    return true;
-}
-
-void give(Block &block) noexcept {
-    if (block.va) pool_give(g_kernel_pool, block.pa);
-    block = {};
-}
-
-/* The caller has made sure that no address space maps it any more. */
-void bo_free(Bo &bo) noexcept {
-    if (bo.import != 0u) {
-        surface_close(g->import[bo.import - 1u].surface);
-    } else {
-        if (bo.md) kpi_OSObject_release(reinterpret_cast<const OSObject *>(bo.md));
-        pool_give(g_bo_pool, bo.pa);
-    }
-    bo = {};
-}
-
-uint32_t bo_free_entry() noexcept {
-    uint32_t i = 0u;
-    while (i < kBos && g->bo[i].owner != 0u)
-        ++i;
-    return i;
-}
-
-/* Cleared, except for `first_word`. Returns the handle, 0 when there is no memory. */
-uint32_t bo_alloc(uintptr_t owner, uint64_t size, uint64_t first_word) noexcept {
-    if (size == 0u || size > g_bo_pool.end - g_bo_pool.base) return 0u;
-    size = round_up(size, kUserPage);
-    const uint32_t i = bo_free_entry();
-    if (i == kBos) return 0u;
-    const uint64_t pa = pool_take(g_bo_pool, size, size >= kBlock ? kBlock : kUserPage, i);
-    if (pa == 0u) return 0u;
-    Bo &bo = g->bo[i];
-    bo = {owner, pa, size, 0u, kpi_IOMemoryDescriptor_withPhysicalAddress(pa, size, kIODirectionInOut),
-          false, 0u};
-    IOMemoryMap *map = bo.md ? kpi_IOMemoryDescriptor_map(bo.md, kMapAnywhere | kMapWriteCombined) : nullptr;
-    const uintptr_t va = map ? kpi_IOMemoryMap_getVirtualAddress(map) : 0u;
-    if (va != 0u) {
-        kpi_bzero(reinterpret_cast<void *>(va), size);
-        *reinterpret_cast<volatile uint64_t *>(va) = first_word;
-        dsb_sy();
-    }
-    if (map) kpi_OSObject_release(reinterpret_cast<const OSObject *>(map));
-    if (va == 0u) {
-        bo_free(bo);
-        return 0u;
-    }
-    return i + 1u;
-}
-
-/* How much of a buffer page tables point at. `size` wraps around when an entry goes away. */
-void count_mapping(uint64_t pa, uint64_t size) noexcept {
-    if (const Extent *extent = pool_find(g_bo_pool, pa)) g->bo[extent->tag].mapped += size;
-}
-
-bool as_flush(uint32_t as) noexcept;
-
-/* Map `size` bytes at `pa` with the attributes `leaf`, or unmap them when `leaf` is 0. All values are multiples of 4 KiB.
- * What was mapped there before is replaced. The caller flushes the address space. False: no memory for a table, and part
- * of the range is done. */
-bool map_range(uint32_t as, uint64_t va, uint64_t size, uint64_t pa, uint64_t leaf) noexcept {
-    const auto table_at = [](uint64_t entry) {
-        return reinterpret_cast<volatile uint64_t *>(kernel_va(entry & kPteAddress));
-    };
-    const uint64_t end = va + size;
-    while (va < end) {
-        const uint64_t window = (va & ~(uint64_t{kBlock} - 1u)) + kBlock;
-        const uint64_t stop = window < end ? window : end;
-        auto *table = reinterpret_cast<volatile uint64_t *>(g->vm[as].root.va);
-        Block next{};
-        uint32_t shift = 39u;
-        for (; shift > 21u; shift -= 9u) {
-            volatile uint64_t &entry = table[va >> shift & 0x1ffu];
-            if (entry == 0u && leaf != 0u) {
-                if (!take(next, kPage)) return false;
-                entry = next.pa | kPteTable;
-            }
-            if (entry == 0u) break;
-            table = table_at(entry);
-        }
-        if (shift > 21u) { /* nothing to unmap below this entry */
-            va = ((va >> shift) + 1u) << shift;
-            continue;
-        }
-        volatile uint64_t &entry = table[va >> 21 & 0x1ffu];
-        const bool whole = stop - va == kBlock;
-        if (entry == 0u && leaf == 0u) {
-            va = stop;
-            continue;
-        }
-        if (whole && (entry & 3u) != kPteTable && (leaf == 0u || pa % kBlock == 0u)) {
-            if (entry != 0u) count_mapping(entry & kPteAddress, 0u - uint64_t{kBlock});
-            if (leaf != 0u) count_mapping(pa, kBlock);
-            entry = leaf != 0u ? pa | kPteBlock | leaf : 0u;
-        } else {
-            if ((entry & 3u) != kPteTable) { /* nothing, or a block of which only a part changes */
-                const uint64_t old = entry;
-                if (!take(next, kPage)) return false;
-                for (uint32_t i = 0u; i < 512u && old != 0u; ++i)
-                    reinterpret_cast<volatile uint64_t *>(next.va)[i] = (old + i * kPage) | kPteTable;
-                if (old != 0u) {
-                    entry = 0u;
-                    dsb_sy();
-                    if (!as_flush(as)) return false;
-                }
-                entry = next.pa | kPteTable;
-            }
-            volatile uint64_t *pages = table_at(entry);
-            if (leaf != 0u) count_mapping(pa, stop - va);
-            for (uint64_t at = va; at < stop; at += kPage) {
-                volatile uint64_t &page = pages[at >> 12 & 0x1ffu];
-                if (page != 0u) count_mapping(page & kPteAddress, 0u - uint64_t{kPage});
-                page = leaf != 0u ? (pa + (at - va)) | kPteTable | leaf : 0u;
-            }
-        }
-        pa += stop - va;
-        va = stop;
-    }
-    dsb_sy();
-    return true;
-}
-
-/* Tables only: what they map has been unmapped. */
-void free_tables(Block &root) noexcept {
-    const auto entries = [](uint64_t pa) { return reinterpret_cast<volatile uint64_t *>(kernel_va(pa)); };
-    for (uint32_t a = 0u; root.va && a < 512u; ++a) {
-        const uint64_t second = entries(root.pa)[a] & kPteAddress;
-        for (uint32_t b = 0u; second != 0u && b < 512u; ++b) {
-            const uint64_t third = entries(second)[b] & kPteAddress;
-            for (uint32_t c = 0u; third != 0u && c < 512u; ++c)
-                if (const uint64_t entry = entries(third)[c]; (entry & 3u) == kPteTable)
-                    pool_give(g_kernel_pool, entry & kPteAddress);
-            if (third != 0u) pool_give(g_kernel_pool, third);
-        }
-        if (second != 0u) pool_give(g_kernel_pool, second);
-    }
-    give(root);
-}
-
-bool as_command(uint32_t as, uint32_t command) noexcept {
-    g_gpu.wr32(as_reg(as, kAsCommand), command);
-    return wait_ms(100u, [as] { return (g_gpu.rd32(as_reg(as, kAsStatus)) & 1u) == 0u; });
-}
-
-/* Lock all addresses, then flush, which also unlocks: makes changed page table entries visible. */
-bool as_flush(uint32_t as) noexcept {
-    write64(as_reg(as, kAsLock), 63u);
-    return as_command(as, kAsLockCmd) && as_command(as, kAsFlush);
-}
-
-bool as_set(uint32_t as, uint64_t table, uint64_t attributes, uint64_t config) noexcept {
-    if (!as_flush(as)) return false;
-    write64(as_reg(as, kAsTable), table);
-    write64(as_reg(as, kAsMemAttr), attributes);
-    write64(as_reg(as, kAsConfig), config);
-    return as_command(as, kAsUpdate);
-}
-
-bool as_enable(uint32_t as) noexcept {
-    const uint64_t va_bits = g_gpu.rd32(kMmuFeatures) & 0xffu;
-    return as_set(as, g->vm[as].root.pa, kMemAttr, 2ULL << 24 | 1ULL << 30 | 6u | (55u - va_bits) << 6);
-}
-
-/* After an unmap: closed buffers whose last mapping is gone. */
-bool flush_and_sweep(uint32_t as) noexcept {
-    if (!as_flush(as)) return false; /* the GPU may still use the memory: keep it */
-    for (Bo &bo : g->bo)
-        if (bo.owner != 0u && bo.closed && bo.mapped == 0u) bo_free(bo);
-    return true;
-}
-
 void report(const char *what) noexcept {
     klog("[MALUM-MALI] %s: MCU %u, irq gpu 0x%x job 0x%x mmu 0x%x, GPU fault 0x%x at 0x%x%08x\n", what,
          g_gpu.rd32(kMcuStatus), g_gpu.rd32(kIrqRaw), g_gpu.rd32(kJobIrqRaw), g_gpu.rd32(kMmuIrqRaw),
          g_gpu.rd32(kFaultStatus), g_gpu.rd32(kFaultAddress + 4u), g_gpu.rd32(kFaultAddress));
-    for (uint32_t as = 0u; as < kVms; ++as)
+    for (uint32_t as = 0u; as < kSpaces; ++as)
         if (g_gpu.rd32(as_reg(as, kAsFault)) != 0u)
             klog("[MALUM-MALI] address space %u: fault 0x%x at 0x%x%08x\n", as,
                  g_gpu.rd32(as_reg(as, kAsFault)), g_gpu.rd32(as_reg(as, kAsFaultAddress) + 4u),
@@ -355,10 +150,10 @@ constexpr uint64_t op(uint32_t code, uint32_t reg, uint64_t value) noexcept {
     return static_cast<uint64_t>(code) << 56 | static_cast<uint64_t>(reg) << 48 | value;
 }
 
-/* What a slot needs in the MCU's shared range: 0x700000 bytes for each of the 8 */
-constexpr uint32_t kSlotVa = 0x04400000u, kSlotStride = 0x700000u, kSuspendOffset = 0x10000u,
-                   kProtectOffset = 0x380000u;
-static_assert(kSlotVa + kGroups * kSlotStride <= kSharedEnd);
+/* What a group needs in the MCU's shared range */
+constexpr uint32_t kPlaceVa = 0x04400000u, kPlaceStride = 0x1e0000u, kSuspendOffset = 0x10000u,
+                   kProtectOffset = 0xf0000u;
+static_assert(kPlaceVa + kGroups * kPlaceStride <= kSharedEnd);
 
 struct SlotView {
     volatile GroupControl *control;
@@ -397,61 +192,79 @@ void ring_slot(uint32_t slot) noexcept {
     g_gpu.wr32(doorbell(0u), 1u);
 }
 
-bool slot_prepare(uint32_t index, const SlotView &view) noexcept {
-    Slot &slot = g->slot[index];
-    const uint32_t va = kSlotVa + index * kSlotStride;
+bool place_prepare(uint32_t index, const SlotView &view) noexcept {
+    Place &place = g->place[index];
+    const uint32_t va = kPlaceVa + index * kPlaceStride;
     const uint32_t suspend = view.control->suspend_size, protect = view.control->protected_suspend_size;
-    if (!slot.ready) {
+    if (!place.ready) {
         if (suspend == 0u || suspend > kProtectOffset - kSuspendOffset ||
-            protect > kSlotStride - kProtectOffset ||
-            (!slot.pointers.va && !take(slot.pointers, MALI_MAX_QUEUES * 2u * kPage)) ||
-            (!slot.suspend.va && !take(slot.suspend, suspend)) ||
-            (protect != 0u && !slot.protect.va && !take(slot.protect, protect)) ||
-            !map_range(0u, va, slot.pointers.size, slot.pointers.pa, kLeafData) ||
-            !map_range(0u, va + kSuspendOffset, slot.suspend.size, slot.suspend.pa, kLeafData) ||
+            protect > kPlaceStride - kProtectOffset ||
+            (!place.pointers.va && !take(place.pointers, MALI_MAX_QUEUES * 2u * kPage)) ||
+            (!place.suspend.va && !take(place.suspend, suspend)) ||
+            (protect != 0u && !place.protect.va && !take(place.protect, protect)) ||
+            !map_range(0u, va, place.pointers.size, place.pointers.pa, kLeafData) ||
+            !map_range(0u, va + kSuspendOffset, place.suspend.size, place.suspend.pa, kLeafData) ||
             (protect != 0u &&
-             !map_range(0u, va + kProtectOffset, slot.protect.size, slot.protect.pa, kLeafData)) ||
-            !as_flush(0u))
+             !map_range(0u, va + kProtectOffset, place.protect.size, place.protect.pa, kLeafData)) ||
+            !vm_flush(0u))
             return false;
-        slot.ready = true;
+        place.ready = true;
     }
-    mem_zero(slot.pointers.va, slot.pointers.size);
+    mem_zero(place.pointers.va, place.pointers.size);
     return true;
 }
 
-bool group_start(uint32_t index, const mali_group_create &args) noexcept {
+volatile uint64_t *queue_input(uint32_t index, uint32_t queue) noexcept {
+    return reinterpret_cast<volatile uint64_t *>(g->place[index].pointers.va + 2u * queue * kPage);
+}
+const volatile uint64_t *queue_output(uint32_t index, uint32_t queue) noexcept {
+    return queue_input(index, queue) + kPage / 8u;
+}
+
+/* All jobs are done. Their counters are the client's, too, but it cannot write them. */
+bool group_idle(const Group &group) noexcept {
+    const auto *done = reinterpret_cast<const volatile uint64_t *>(group.sync.va);
+    for (uint32_t q = 0u; q < group.queues; ++q)
+        if (done[2u * q] < group.queue[q].seqno) return false;
+    return true;
+}
+
+/* Start a group in a slot of the firmware, or go on with one that was parked. Its address space is on. */
+bool group_start(uint32_t index, uint32_t slot) noexcept {
     const Group &group = g->group[index];
+    const mali_group_create &args = group.args;
     SlotView view{};
-    if (!slot_view(index, view) || group.queues > view.control->streams || !slot_prepare(index, view))
-        return false;
-    const uint32_t va = kSlotVa + index * kSlotStride;
+    if (!slot_view(slot, view) || group.queues > view.control->streams) return false;
+    const uint32_t va = kPlaceVa + index * kPlaceStride;
     constexpr uint32_t kSet = kStreamIdleSync | kStreamIdleEmpty | kStreamExtractEvent;
     for (uint32_t q = 0u; q < group.queues; ++q) {
         StreamView stream{};
         if (!stream_view(view, q, stream)) return false;
+        queue_input(index, q)[1] = *queue_output(index, q);
         stream.in->ring = group.sync_va + kUserPage * (q + 1u) + q * kMaxRing;
         stream.in->ring_size = static_cast<uint32_t>(group.queue[q].ring.size);
         stream.in->ring_input = va + 2u * q * kPage;
         stream.in->ring_output = va + (2u * q + 1u) * kPage;
-        stream.in->config = (args.queue_priority[q] & 0xfu) | (index + 1u) << 8;
+        stream.in->config = (args.queue_priority[q] & 0xfu) | (slot + 1u) << 8;
         stream.in->ack_irq_mask = ~0u;
         stream.in->req = (stream.out->ack & kStreamEvents) | kSet | kStateStart;
     }
     view.in->allow_compute = args.compute_core_mask;
     view.in->allow_fragment = args.fragment_core_mask;
     view.in->allow_other = static_cast<uint32_t>(args.tiler_core_mask);
+    /* No two groups may have the same priority: the firmware then does not always go on with both. */
     view.in->endpoint_req = args.max_compute_cores | args.max_fragment_cores << 8 |
-                            args.max_tiler_cores << 16 | (args.group_priority & 0xfu) << 28;
-    view.in->config = group.vm;
+                            args.max_tiler_cores << 16 | (15u - slot) << 28;
+    view.in->config = g->vm[group.vm].as;
     view.in->suspend = va + kSuspendOffset;
-    view.in->protected_suspend = g->slot[index].protect.va ? va + kProtectOffset : 0u;
+    view.in->protected_suspend = g->place[index].protect.va ? va + kProtectOffset : 0u;
     view.in->ack_irq_mask = ~0u;
     const uint32_t all = (1u << group.queues) - 1u;
     view.in->doorbell_req = (view.in->doorbell_req & ~all) | (~view.out->doorbell_ack & all);
     dsb_sy();
-    const uint32_t wanted = kStateStart | (~view.out->ack & kReqEndpoints);
+    const uint32_t wanted = (group.parked ? kStateResume : kStateStart) | (~view.out->ack & kReqEndpoints);
     view.in->req = (view.in->req & ~(kStateMask | kReqEndpoints)) | wanted;
-    ring_slot(index);
+    ring_slot(slot);
     if (!wait_ms(1000u, [&] { return (view.out->ack & (kStateMask | kReqEndpoints)) == wanted; }))
         return false;
     for (uint32_t q = 0u; q < group.queues; ++q) {
@@ -463,49 +276,140 @@ bool group_start(uint32_t index, const mali_group_create &args) noexcept {
     return true;
 }
 
-bool group_stop(uint32_t index) noexcept {
+/* Take the group out of its slot: for good, or parked with its state saved. A slot that does not let go is lost, and what the
+ * GPU may still write to stays with it. */
+bool group_off(uint32_t index, bool park) noexcept {
+    Group &group = g->group[index];
+    if (group.slot == 0u) return !g->place[index].stuck;
+    const uint32_t slot = group.slot - 1u, wanted = park ? kStateSuspend : 0u;
     SlotView view{};
-    if (!slot_view(index, view)) return false;
-    view.in->req = view.in->req & ~kStateMask; /* terminate */
-    ring_slot(index);
-    const bool stopped = wait_ms(1000u, [&] { return (view.out->ack & kStateMask) == 0u; });
-    for (uint32_t q = 0u; q < g->group[index].queues; ++q) {
-        StreamView stream{};
-        if (stream_view(view, q, stream)) stream.in->req = stream.in->req & ~kStateMask;
+    bool off = slot_view(slot, view);
+    if (off) {
+        view.in->req = (view.in->req & ~kStateMask) | wanted;
+        ring_slot(slot);
+        off = wait_ms(1000u, [&] { return (view.out->ack & kStateMask) == wanted; });
+        for (uint32_t q = 0u; q < group.queues; ++q) {
+            StreamView stream{};
+            if (stream_view(view, q, stream)) stream.in->req = stream.in->req & ~kStateMask;
+        }
     }
-    return stopped;
+    group.slot = 0u;
+    group.parked = park;
+    if (off) {
+        g->slot[slot] = 0u;
+        return true;
+    }
+    report("a group did not stop; its slot stays closed");
+    g->stuck_slots |= 1u << slot;
+    g->place[index].stuck = true;
+    group.fatal = (1u << group.queues) - 1u;
+    return false;
 }
 
-/* A slot that does not let go of its group keeps the group's memory: the GPU may still write there. */
+/* The group that can best do without its slot: one that is idle, and of these the one that was used least recently. With
+ * `busy` also one that is not. kGroups: none */
+uint32_t group_to_park(bool busy) noexcept {
+    uint32_t best = kGroups;
+    for (uint32_t slot = 1u; slot < kSlots; ++slot) { /* the first is the desktop's */
+        const uint32_t index = g->slot[slot] - 1u;
+        if (g->slot[slot] == 0u || (g->stuck_slots >> slot & 1u) != 0u) continue;
+        const Group &group = g->group[index];
+        if ((busy || group_idle(group)) && (best == kGroups || group.used < g->group[best].used))
+            best = index;
+    }
+    return best;
+}
+
+/* A hardware address space for a Vm: a free one, or that of the one used least recently, whose groups are parked. */
+bool vm_on(uint32_t vm) noexcept {
+    g->vm[vm].used = ++g->clock;
+    if (g->vm[vm].as != 0u) return true;
+    const uint32_t present = g_gpu.rd32(kAsPresent);
+    uint32_t space = 0u;
+    for (uint32_t as = 1u; as < kSpaces && space == 0u; ++as)
+        if (g->space[as] == 0u && (present >> as & 1u) != 0u) space = as;
+    if (space == 0u) {
+        uint32_t victim = 0u;
+        for (uint32_t as = 1u; as < kSpaces; ++as) {
+            const uint32_t other = g->space[as];
+            bool keep = other == 0u || g->vm[other].owner == kKernelOwner;
+            for (const Group &group : g->group)
+                keep |= group.owner != 0u && group.vm == other && group.slot != 0u &&
+                        (group.privileged || !group_idle(group));
+            if (!keep && (victim == 0u || g->vm[other].used < g->vm[victim].used)) victim = other;
+        }
+        if (victim == 0u) return false;
+        for (uint32_t i = 0u; i < kGroups; ++i)
+            if (g->group[i].owner != 0u && g->group[i].vm == victim && !group_off(i, true)) return false;
+        space = g->vm[victim].as;
+        if (!vm_off(victim)) return false;
+    }
+    if (!as_enable(space, vm)) return false;
+    g->space[space] = vm;
+    g->vm[vm].as = space;
+    return true;
+}
+
+/* A slot and an address space for a group that has a job. False when all are busy: the client asks again. */
+bool group_on(uint32_t index) noexcept {
+    Group &group = g->group[index];
+    group.used = ++g->clock;
+    g->vm[group.vm].used = g->clock;
+    if (group.slot != 0u) return true;
+    const uint32_t slots = shared<GlobalControl>(kSharedVa)->groups;
+    const auto free_slot = [&]() noexcept {
+        for (uint32_t slot = group.privileged ? 0u : 1u; slot < kSlots && slot < slots; ++slot)
+            if (g->slot[slot] == 0u && (g->stuck_slots >> slot & 1u) == 0u) return slot;
+        return kSlots;
+    };
+    if (free_slot() == kSlots) {
+        uint32_t other = group_to_park(false);
+        /* All are at work. After a while one of them has to pause. */
+        for (uint32_t ms = 0u; other == kGroups && ms < 20u; ++ms) {
+            kpi_IOSleep(1u);
+            other = group_to_park(false);
+        }
+        if (other == kGroups) other = group_to_park(true);
+        if (other == kGroups || !group_off(other, true)) return false;
+    }
+    const uint32_t slot = free_slot();
+    if (slot == kSlots || !vm_on(group.vm)) return false;
+    g->slot[slot] = index + 1u;
+    group.slot = slot + 1u;
+    if (group_start(index, slot)) return true;
+    report("a group did not start");
+    (void)group_off(index, false);
+    group.fatal = (1u << group.queues) - 1u;
+    return false;
+}
+
 void group_free(uint32_t index) noexcept {
     Group &group = g->group[index];
-    const bool stopped = group_stop(index);
     const uint64_t span = kUserPage + MALI_MAX_QUEUES * (uint64_t{kUserPage} + kMaxRing);
-    if (!stopped || !map_range(group.vm, group.sync_va, span, 0u, 0u) || !as_flush(group.vm)) {
-        report("a group did not stop; its slot stays closed");
-        g->slot[index].stuck = true;
-    } else {
-        give(group.sync);
+    if (group_off(index, false) && map_range(group.vm, group.sync_va, span, 0u, 0u) && vm_flush(group.vm)) {
         for (Queue &queue : group.queue)
             give(queue.ring);
+    } else {
+        g->place[index].stuck = true;
     }
     group = {};
 }
 
 /* The GPU waits at a page fault until its address space is off. The groups in it are lost, as with Panthor; the
  * address space itself can go on. */
-void answer_page_fault(uint32_t as) noexcept {
-    if ((g_gpu.rd32(kMmuIrqRaw) & 1u << as) == 0u) return;
+void answer_page_fault(uint32_t vm) noexcept {
+    const uint32_t as = g->vm[vm].as;
+    if (as == 0u || (g_gpu.rd32(kMmuIrqRaw) & 1u << as) == 0u) return;
     klog("[MALUM-MALI] address space %u: page fault 0x%x at 0x%x%08x\n", as, g_gpu.rd32(as_reg(as, kAsFault)),
          g_gpu.rd32(as_reg(as, kAsFaultAddress) + 4u), g_gpu.rd32(as_reg(as, kAsFaultAddress)));
     bool stopped = as_set(as, 0u, 0u, 1u);
     for (uint32_t i = 0u; i < kGroups; ++i)
-        if (g->group[i].owner != 0u && g->group[i].vm == as) {
+        if (g->group[i].owner != 0u && g->group[i].vm == vm) {
             g->group[i].fatal = (1u << g->group[i].queues) - 1u;
-            stopped = group_stop(i) && stopped;
+            stopped = group_off(i, false) && stopped;
         }
     g_gpu.wr32(kMmuIrqClear, 1u << as);
-    if (!stopped || !as_enable(as)) report("no recovery from a page fault");
+    if (!stopped || !as_enable(as, vm)) report("no recovery from a page fault");
 }
 
 /* Nobody grows the tiler heap: tell the firmware to go on without, by the client's exception handler. */
@@ -514,7 +418,7 @@ void answer_events(uint32_t index) noexcept {
     SlotView view{};
     uint32_t answered = 0u;
     if (group.fatal == 0u) answer_page_fault(group.vm);
-    if (group.fatal != 0u || !slot_view(index, view)) return;
+    if (group.fatal != 0u || group.slot == 0u || !slot_view(group.slot - 1u, view)) return;
     for (uint32_t q = 0u; q < group.queues; ++q) {
         StreamView stream{};
         if (!stream_view(view, q, stream)) continue;
@@ -535,7 +439,7 @@ void answer_events(uint32_t index) noexcept {
     }
     if (answered != 0u) {
         view.in->doorbell_req = view.in->doorbell_req ^ answered;
-        ring_slot(index);
+        ring_slot(group.slot - 1u);
     }
 }
 
@@ -548,27 +452,27 @@ template <typename T, uint32_t N> T *entry_for(T (&table)[N], uintptr_t owner, u
 
 /* The addresses are about to be unmapped or mapped anew. False when that would cut an imported buffer: its pages are not
  * in the pool's list, so how much of them is mapped is only known for all or nothing. */
-bool forget_imports(uint32_t as, uint64_t va, uint64_t size) noexcept {
+bool forget_imports(uint32_t vm, uint64_t va, uint64_t size) noexcept {
     constexpr bool kCheckThenDo[] = {true, false};
     for (bool check : kCheckThenDo)
-        for (Bo &bo : g->bo) {
-            if (bo.import == 0u || bo.mapped == 0u) continue;
-            const Import &import = g->import[bo.import - 1u];
-            if (import.vm != as || import.va >= va + size || import.va + bo.size <= va) continue;
+        for (const Import &import : g->import) {
+            if (import.bo == 0u || import.vm != vm) continue;
+            Bo &bo = g->bo[import.bo - 1u];
+            if (bo.mapped == 0u || import.va >= va + size || import.va + bo.size <= va) continue;
             if (check && (import.va < va || import.va + bo.size > va + size)) return false;
             if (!check) bo.mapped = 0u;
         }
     return true;
 }
 
-bool map_import(uint32_t as, uint64_t va, Bo &bo, uint64_t leaf) noexcept {
+bool map_import(uint32_t vm, uint64_t va, Bo &bo, uint64_t leaf) noexcept {
     Import &import = g->import[bo.import - 1u];
-    import.vm = as;
+    import.vm = vm;
     import.va = va;
     bo.mapped = bo.size;
     uint64_t offset = 0u, pa = 0u, size = 0u;
     while (offset < bo.size) {
-        if (!surface_piece(import.surface, offset, pa, size) || !map_range(as, va + offset, size, pa, leaf))
+        if (!surface_piece(import.surface, offset, pa, size) || !map_range(vm, va + offset, size, pa, leaf))
             return false;
         offset += size;
     }
@@ -576,9 +480,10 @@ bool map_import(uint32_t as, uint64_t va, Bo &bo, uint64_t leaf) noexcept {
 }
 
 void bo_close(Bo &bo) noexcept {
-    if (bo.mapped == 0u) {
+    if (bo.mapped == 0u && !client_maps(bo)) {
         bo_free(bo);
     } else {
+        if (!bo.closed) ++g->closed;
         bo.closed = true;
         bo.owner = kKernelOwner;
     }
@@ -588,6 +493,7 @@ void heap_free(Heap &heap) noexcept {
     Vm &vm = g->vm[heap.vm];
     for (uint32_t i = 0u; i < heap.chunk_count; ++i) {
         Bo &bo = g->bo[heap.chunks[i] - 1u];
+        if (!bo.closed) ++g->closed;
         bo.closed = true;
         (void)map_range(heap.vm, heap.first_va + i * heap.chunk_stride, bo.size, 0u, 0u);
     }
@@ -597,14 +503,14 @@ void heap_free(Heap &heap) noexcept {
 }
 
 /* Its groups are gone. */
-void vm_free(uint32_t as) noexcept {
-    Vm &vm = g->vm[as];
+void vm_free(uint32_t index) noexcept {
+    Vm &vm = g->vm[index];
     for (Heap &heap : g->heap)
-        if (heap.owner != 0u && heap.vm == as) heap_free(heap);
-    (void)forget_imports(as, 0u, 1ULL << 48);
-    (void)map_range(as, 0u, 1ULL << 48, 0u, 0u);
+        if (heap.owner != 0u && heap.vm == index) heap_free(heap);
+    (void)forget_imports(index, 0u, 1ULL << 48);
+    (void)map_range(index, 0u, 1ULL << 48, 0u, 0u);
     /* Without its address space switched off the GPU might still walk the tables. */
-    if (flush_and_sweep(as) && as_set(as, 0u, 0u, 1u)) {
+    if (flush_and_sweep(index) && vm_off(index)) {
         give(vm.heap_contexts);
         free_tables(vm.root);
         vm = {};
@@ -612,6 +518,23 @@ void vm_free(uint32_t as) noexcept {
         report("an address space did not stop");
         vm.owner = kKernelOwner;
     }
+}
+
+/* A buffer in memory that is not the pool's */
+IOReturn import_memory(uintptr_t owner, Surface &surface, mali_bo &out) noexcept {
+    const platform::ScopedIoLock lock(g_lock);
+    uint32_t import = 0u;
+    while (import < kImports && g->import[import].bo != 0u)
+        ++import;
+    const uint32_t i = import < kImports ? bo_free_entry() : kBos;
+    if (i == kBos) {
+        surface_close(surface);
+        return kIOReturnNoMemory;
+    }
+    g->import[import] = {surface, i + 1u, 0u, 0u};
+    g->bo[i] = {owner, 0u, surface.size, 0u, surface.memory, false, import + 1u};
+    out = {i + 1u, 0u, surface.size};
+    return kIOReturnSuccess;
 }
 
 } // namespace
@@ -657,28 +580,26 @@ IOReturn vm_create(uintptr_t owner, mali_vm &args) noexcept {
     const platform::ScopedIoLock lock(g_lock);
     if (args.user_va_range == 0u) args.user_va_range = kMaxUserRange;
     if (args.user_va_range > kMaxUserRange || args.user_va_range % kPage != 0u) return kIOReturnBadArgument;
-    for (uint32_t as = 1u; as < kVms; ++as) {
-        Vm &vm = g->vm[as];
-        if (vm.owner != 0u || (g_gpu.rd32(kAsPresent) >> as & 1u) == 0u) continue;
-        if (!take(vm.root, kPage)) return kIOReturnNoMemory;
-        if (!take(vm.heap_contexts, kPage) || !as_enable(as)) {
-            give(vm.heap_contexts);
-            give(vm.root);
-            return kIOReturnNoMemory;
-        }
-        vm.owner = owner;
-        vm.user_range = args.user_va_range;
-        vm.heap_contexts_va = round_up(vm.user_range, kBlock);
-        vm.next_va = vm.heap_contexts_va + kBlock;
-        if (!map_range(as, vm.heap_contexts_va, kPage, vm.heap_contexts.pa, kLeafGpuCached) ||
-            !as_flush(as)) {
-            vm_free(as);
-            return kIOReturnNoMemory;
-        }
-        args.handle = as;
-        return kIOReturnSuccess;
+    uint32_t index = 1u;
+    while (index < kVms && g->vm[index].owner != 0u)
+        ++index;
+    if (index == kVms) return kIOReturnNoMemory;
+    Vm &vm = g->vm[index];
+    if (!take(vm.root, kPage)) return kIOReturnNoMemory;
+    if (!take(vm.heap_contexts, kPage)) {
+        give(vm.root);
+        return kIOReturnNoMemory;
     }
-    return kIOReturnNoMemory;
+    vm.owner = owner;
+    vm.user_range = args.user_va_range;
+    vm.heap_contexts_va = round_up(vm.user_range, kBlock);
+    vm.next_va = vm.heap_contexts_va + kBlock;
+    if (!map_range(index, vm.heap_contexts_va, kPage, vm.heap_contexts.pa, kLeafGpuCached)) {
+        vm_free(index);
+        return kIOReturnNoMemory;
+    }
+    args.handle = index;
+    return kIOReturnSuccess;
 }
 
 IOReturn vm_destroy(uintptr_t owner, uint32_t handle) noexcept {
@@ -693,6 +614,10 @@ IOReturn vm_destroy(uintptr_t owner, uint32_t handle) noexcept {
 IOReturn bo_create(uintptr_t owner, mali_bo &args) noexcept {
     const platform::ScopedIoLock lock(g_lock);
     args.handle = bo_alloc(owner, args.size, 0u);
+    if (args.handle == 0u) {
+        sweep();
+        args.handle = bo_alloc(owner, args.size, 0u);
+    }
     if (args.handle == 0u) return kIOReturnNoMemory;
     args.size = g->bo[args.handle - 1u].size;
     return kIOReturnSuccess;
@@ -701,22 +626,13 @@ IOReturn bo_create(uintptr_t owner, mali_bo &args) noexcept {
 IOReturn bo_import(uintptr_t owner, const mali_bo_import &args, mali_bo &out) noexcept {
     Surface surface{};
     if (!surface_open(args.surface, args.pid, surface)) return kIOReturnNotFound;
-    const platform::ScopedIoLock lock(g_lock);
-    uint64_t used = 0u;
-    for (const Bo &bo : g->bo)
-        if (bo.import != 0u) used |= 1ULL << (bo.import - 1u);
-    uint32_t import = 0u;
-    while (import < kImports && (used >> import & 1u) != 0u)
-        ++import;
-    const uint32_t i = bo_free_entry();
-    if (import == kImports || i == kBos) {
-        surface_close(surface);
-        return kIOReturnNoMemory;
-    }
-    g->import[import] = {surface, 0u, 0u};
-    g->bo[i] = {owner, 0u, surface.size, 0u, surface.memory, false, import + 1u};
-    out = {i + 1u, 0u, surface.size};
-    return kIOReturnSuccess;
+    return import_memory(owner, surface, out);
+}
+
+IOReturn bo_import_user(uintptr_t owner, const mali_bo_user &args, mali_bo &out) noexcept {
+    Surface surface{};
+    if (!memory_open(args.address, args.size, args.read_only != 0u, surface)) return kIOReturnBadArgument;
+    return import_memory(owner, surface, out);
 }
 
 IOReturn bo_destroy(uintptr_t owner, uint32_t handle) noexcept {
@@ -760,7 +676,8 @@ IOReturn vm_bind(uintptr_t owner, const mali_vm_bind &args) noexcept {
     return mapped ? kIOReturnSuccess : kIOReturnNoMemory;
 }
 
-IOReturn group_create(uintptr_t owner, const mali_group_create &args, uint32_t &handle) noexcept {
+IOReturn group_create(uintptr_t owner, const mali_group_create &args, bool privileged,
+                      uint32_t &handle) noexcept {
     const platform::ScopedIoLock lock(g_lock);
     Vm *vm = vm_for(owner, args.vm);
     if (!vm) return kIOReturnNotFound;
@@ -769,29 +686,34 @@ IOReturn group_create(uintptr_t owner, const mali_group_create &args, uint32_t &
         if (args.ring_size[q] < kPage || args.ring_size[q] > kMaxRing ||
             (args.ring_size[q] & (args.ring_size[q] - 1u)) != 0u)
             return kIOReturnBadArgument;
-    const uint32_t slots = shared<GlobalControl>(kSharedVa)->groups;
     uint32_t index = 0u;
-    while (index < kGroups && index < slots && (g->group[index].owner != 0u || g->slot[index].stuck))
+    while (index < kGroups && (g->group[index].owner != 0u || g->place[index].stuck))
         ++index;
-    if (index == kGroups || index >= slots) return kIOReturnNoMemory;
+    SlotView view{};
+    if (index == kGroups || !slot_view(0u, view) || !place_prepare(index, view)) return kIOReturnNoMemory;
     Group &group = g->group[index];
     group.owner = owner;
     group.vm = args.vm;
     group.queues = args.queue_count;
+    group.privileged = privileged;
+    group.args = args;
     group.sync_va = vm->next_va;
     vm->next_va += kUserPage + MALI_MAX_QUEUES * (uint64_t{kUserPage} + kMaxRing);
-    bool ok = take(group.sync, kUserPage, kUserPage) &&
-              map_range(args.vm, group.sync_va, kUserPage, group.sync.pa, kLeafData);
+    /* The counters stay the entry's for ever, because programs may still map them after the group is gone. */
+    Block &sync = g->place[index].sync;
+    bool ok = sync.va || take(sync, kUserPage, kUserPage);
+    if (ok) mem_zero(sync.va, sync.size);
+    group.sync = sync;
+    ok = ok && map_range(args.vm, group.sync_va, kUserPage, group.sync.pa, kLeafData);
     for (uint32_t q = 0u; ok && q < group.queues; ++q)
         ok = take(group.queue[q].ring, args.ring_size[q]) &&
              map_range(args.vm, group.sync_va + kUserPage * (q + 1u) + q * kMaxRing, args.ring_size[q],
                        group.queue[q].ring.pa, kLeafData);
-    if (!ok || !as_flush(args.vm) || !group_start(index, args)) {
-        report("a group did not start");
+    if (!ok || !vm_flush(args.vm)) {
         group_free(index);
         return kIOReturnNoMemory;
     }
-    handle = index + 1u;
+    handle = index + 1u; /* it starts with its first job */
     return kIOReturnSuccess;
 }
 
@@ -822,10 +744,11 @@ IOReturn group_submit(uintptr_t owner, const mali_group_submit &args, uint64_t &
     const uint32_t index = args.group - 1u;
     SlotView view{};
     StreamView stream{};
-    if (!slot_view(index, view) || !stream_view(view, args.queue, stream)) return kIOReturnIOError;
+    if (!group_on(index)) return group->fatal != 0u ? kIOReturnAborted : kIOReturnBusy;
+    if (!slot_view(group->slot - 1u, view) || !stream_view(view, args.queue, stream)) return kIOReturnIOError;
     Queue &queue = group->queue[args.queue];
-    auto *input = reinterpret_cast<volatile uint64_t *>(g->slot[index].pointers.va + 2u * args.queue * kPage);
-    const auto *extract = input + kPage / 8u;
+    volatile uint64_t *input = queue_input(index, args.queue);
+    const volatile uint64_t *extract = queue_output(index, args.queue);
     constexpr uint32_t kWords = 16u; /* a job is padded to two cache lines */
     /* The firmware may read the new insert with the extract of the job before. It takes more than a full ring
      * between them for a configuration fault, so a job's space stays free. */
@@ -856,7 +779,7 @@ IOReturn group_submit(uintptr_t owner, const mali_group_submit &args, uint64_t &
     dsb_sy();
     input[0] = queue.insert;
     dsb_sy();
-    g_gpu.wr32(doorbell(index + 1u), 1u);
+    g_gpu.wr32(doorbell(group->slot), 1u);
     return kIOReturnSuccess;
 }
 
@@ -895,7 +818,7 @@ IOReturn heap_create(uintptr_t owner, const mali_heap_create &args, mali_heap &o
         }
     }
     mem_zero(vm->heap_contexts.va + slot * kHeapContextSize, kHeapContextSize);
-    if (!as_flush(args.vm)) {
+    if (!vm_flush(args.vm)) {
         heap_free(heap);
         return kIOReturnIOError;
     }
@@ -955,7 +878,7 @@ bool start(uint64_t memory, uint64_t pool, uint64_t pool_size, uint32_t mhz) noe
         klog("[MALUM-MALI] the GPU did not come on\n");
         return false;
     }
-    if (!load_firmware(const_cast<const uint8_t *>(g_kernel.raw())) || !as_enable(0u) || !start_mcu()) {
+    if (!load_firmware(const_cast<const uint8_t *>(g_kernel.raw())) || !as_enable(0u, 0u) || !start_mcu()) {
         report("the firmware did not start");
         return false;
     }

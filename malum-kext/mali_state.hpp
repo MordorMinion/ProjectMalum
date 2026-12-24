@@ -24,11 +24,14 @@ struct Bo {
 };
 struct Import {
     Surface surface;
+    uint32_t bo; /* 1 + its index, 0: free entry */
     uint32_t vm; /* where it is mapped, while Bo::mapped is not 0 */
     uint64_t va;
 };
 struct Vm {
     uintptr_t owner;
+    uint32_t as;   /* the hardware address space it has now, 0 for none (and for the MCU's, vm[0]) */
+    uint64_t used; /* State::clock at its last use */
     Block root, heap_contexts;
     uint64_t user_range, next_va, heap_contexts_va;
     uint64_t heaps; /* used slots of heap_contexts */
@@ -46,25 +49,39 @@ struct Group {
     uintptr_t owner;
     uint32_t vm, queues;
     uint32_t fatal; /* queues that will not run again */
+    uint32_t slot;  /* 1 + the firmware's slot it has now, 0: parked, or not started yet */
+    bool parked, privileged;
+    uint64_t used;
+    mali_group_create args;
     Block sync;
     uint64_t sync_va;
     Queue queue[MALI_MAX_QUEUES];
 };
-/* What a firmware slot keeps in the MCU's address space, made at its first use */
-struct Slot {
+/* What the entry of a group keeps in the MCU's address space, made at its first use */
+struct Place {
     Block pointers, suspend, protect;
+    Block sync; /* the job counters of its groups */
     bool ready, stuck;
 };
 
-constexpr uint32_t kBos = 4096u, kVms = 8u, kGroups = 8u, kHeaps = 16u, kImports = 64u;
+/* The hardware has 8 address spaces, of which the MCU has one, and the firmware 8 slots for groups. Programs may have more:
+ * who needs one takes that of a group that is idle, whose state the firmware saves. */
+constexpr uint32_t kBos = 16384u, kVms = 40u, kGroups = 32u, kHeaps = 64u, kImports = 512u;
+constexpr uint32_t kSpaces = 8u, kSlots = 8u;
 
 struct State {
     Bo bo[kBos];
     Import import[kImports];
-    Vm vm[kVms]; /* the index is the hardware address space; 0 is the MCU's */
+    Vm vm[kVms]; /* 0 is the MCU's */
     Heap heap[kHeaps];
     Group group[kGroups];
-    Slot slot[kGroups];
+    Place place[kGroups];    /* by the group's index */
+    uint32_t space[kSpaces]; /* the Vm that has it, 0: free */
+    uint32_t slot[kSlots];   /* 1 + the Group that has it, 0: free */
+    uint32_t stuck_slots;    /* the firmware did not give these back */
+    uint32_t closed;         /* how many buffers wait for sweep() */
+    uint32_t next_bo;        /* where to look for a free entry first */
+    uint64_t clock;
 };
 
 } // namespace malum::mali

@@ -394,6 +394,7 @@ uint32_t kpi_kauth_getuid(void);
 void *kpi_proc_find(int32_t pid); /* with a reference, which kpi_proc_rele() gives back */
 malum::task_t kpi_proc_task(void *proc);
 int32_t kpi_proc_rele(void *proc);
+int32_t kpi_proc_selfpid(void);
 void *kpi_kauth_cred_get(void);
 uint32_t kpi_kauth_cred_getuid(void *cred);
 bool kpi_IOUserClient_initWithTask4(void *self, malum::task_t task, void *securityID, uint32_t type,
@@ -464,6 +465,9 @@ const void *kpi_OSData_getBytesNoCopy(const malum::OSObject *data);
 unsigned int kpi_OSData_getLength(const malum::OSObject *data);
 
 /* IOMemoryDescriptor / IOBufferMemoryDescriptor / IOMemoryMap */
+malum::IOMemoryDescriptor *kpi_IOMemoryDescriptor_withAddressRange(uint64_t address, uint64_t length,
+                                                                   uint32_t options, malum::task_t task);
+malum::task_t kpi_current_task(void);
 malum::IOMemoryDescriptor *kpi_IOMemoryDescriptor_withPhysicalAddress(malum::addr64_t address,
                                                                       malum::IOByteCount withLength,
                                                                       malum::IODirection withDirection);

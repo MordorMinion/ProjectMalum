@@ -1,5 +1,6 @@
-/* The service "MalumMali" and its user client: mali_uapi.h's calls for the driver in mali_rk3588.cpp. Only root may open it,
- * because the GPU's memory is not separated from a client that keeps a buffer mapped after destroying it. */
+/* The service "MalumMali" and its user client: mali_uapi.h's calls for the driver in mali_rk3588.cpp. Programs get the same
+ * client from the accelerator service (open_client). Everyone may have one: it reaches only the buffers and the address space
+ * that it made itself, and surfaces of its own process. */
 
 #include "mali_rk3588.hpp"
 
@@ -95,7 +96,16 @@ IOReturn client_method(void *self, uint32_t selector, IOExternalMethodArguments 
         mali_bo_import import{};
         mali_bo bo{};
         if (!input(args, import) || !has_output<mali_bo>(args)) return kIOReturnBadArgument;
+        if (kpi_kauth_getuid() != 0u && import.pid != static_cast<uint32_t>(kpi_proc_selfpid()))
+            return kIOReturnNotPrivileged;
         const IOReturn result = bo_import(owner, import, bo);
+        return output(args, bo, result);
+    }
+    case MALI_BO_USER: {
+        mali_bo_user user{};
+        mali_bo bo{};
+        if (!input(args, user) || !has_output<mali_bo>(args)) return kIOReturnBadArgument;
+        const IOReturn result = bo_import_user(owner, user, bo);
         return output(args, bo, result);
     }
     case MALI_BO_DESTROY:
@@ -107,7 +117,7 @@ IOReturn client_method(void *self, uint32_t selector, IOExternalMethodArguments 
     case MALI_GROUP_CREATE: {
         mali_group_create group{};
         if (!input(args, group) || !has_output<mali_handle>(args)) return kIOReturnBadArgument;
-        const IOReturn result = group_create(owner, group, handle.handle);
+        const IOReturn result = group_create(owner, group, kpi_kauth_getuid() == 0u, handle.handle);
         return output(args, handle, result);
     }
     case MALI_GROUP_DESTROY:
@@ -139,10 +149,17 @@ IOReturn client_method(void *self, uint32_t selector, IOExternalMethodArguments 
     }
 }
 
-IOReturn new_client5(void *self, task_t task, void *security, uint32_t type, OSDictionary *properties,
+IOReturn new_client4(void *self, task_t task, void *security, uint32_t type,
+                     IOUserClient **handler) noexcept {
+    return open_client(self, task, security, type, nullptr, handler);
+}
+
+} // namespace
+
+IOReturn open_client(void *self, task_t task, void *security, uint32_t type, OSDictionary *properties,
                      IOUserClient **handler) noexcept {
     if (!handler) return kIOReturnBadArgument;
-    if (kpi_kauth_getuid() != 0u) return kIOReturnNotPrivileged;
+    if (!g_client_vptr) return kIOReturnUnsupported;
     void *memory = kpi_IOMallocData(kClientSize);
     if (!memory) return kIOReturnNoMemory;
     mem_zero(memory, kClientSize);
@@ -159,17 +176,10 @@ IOReturn new_client5(void *self, task_t task, void *security, uint32_t type, OSD
     *handler = static_cast<IOUserClient *>(memory);
     return kIOReturnSuccess;
 }
-IOReturn new_client4(void *self, task_t task, void *security, uint32_t type,
-                     IOUserClient **handler) noexcept {
-    return new_client5(self, task, security, type, nullptr, handler);
-}
-
-} // namespace
-
 bool register_service() noexcept {
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
     const bool ok =
-        g_client_meta.init("MalumMaliUserClient", &kpi_gMetaClass_IOUserClient, kClientSize, no_alloc) &&
+        g_client_meta.init(MALI_CLIENT_CLASS, &kpi_gMetaClass_IOUserClient, kClientSize, no_alloc) &&
         g_service_meta.init(MALI_SERVICE, &kpi_gMetaClass_IOService, kServiceSize, no_alloc);
     if (mod) kpi_OSMetaClass_postModLoad(mod);
     g_client_vptr = clone_vtable(kpi_vtable_IOUserClient, kpi::kVtableSlotsIOUserClient);
@@ -186,7 +196,7 @@ bool register_service() noexcept {
     set_vslot(vptr, kpi::kSlotDtorD1, no_dtor);
     set_vslot(vptr, kpi::kSlotDtorD0, no_dtor);
     set_vslot(vptr, kpi::kSlotGetMetaClass, service_meta);
-    set_vslot(vptr, kpi::kSlotNewUserClient5, new_client5);
+    set_vslot(vptr, kpi::kSlotNewUserClient5, open_client);
     set_vslot(vptr, kpi::kSlotNewUserClient4, new_client4);
 
     mem_zero(object, kServiceSize);
@@ -197,7 +207,7 @@ bool register_service() noexcept {
     if (!kpi_IOService_init(service, nullptr)) return false;
     kpi_IORegistryEntry_setName(service, MALI_SERVICE, nullptr);
     kpi_IORegistryEntry_setPropStr(service, "IOClass", MALI_SERVICE);
-    kpi_IORegistryEntry_setPropStr(service, "IOUserClientClass", "MalumMaliUserClient");
+    kpi_IORegistryEntry_setPropStr(service, "IOUserClientClass", MALI_CLIENT_CLASS);
     kpi_IORegistryEntry_setPropStr(service, "model", "Arm Mali-G610 (RK3588)");
     IOService *resources = kpi_IOService_getResourceService();
     if (!resources || !kpi_IOService_attach(service, resources)) return false;

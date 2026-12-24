@@ -2,9 +2,11 @@
  *
  * Metal's MTLIOAccelDevice creates one device for each IOAccelerator in the I/O Registry and loads the bundle
  * that "MetalPluginName" names from /Library/GPUBundles. The device opens a user client, so there has to be
- * one, but nothing is behind it: IOUserClient's own externalMethod() refuses every call. */
+ * one, but nothing is behind it: IOUserClient's own externalMethod() refuses every call. With MALI_CLIENT_TYPE it is the
+ * Mali's. */
 
 #include "accel_rk3588.hpp"
+#include "mali_rk3588.hpp"
 #include "v3d_service_class.hpp"
 
 namespace malum::accel {
@@ -40,6 +42,8 @@ IOReturn client_close(void *self) noexcept {
 
 IOReturn new_client5(void *self, task_t task, void *security_id, uint32_t type, OSDictionary *properties,
                      IOUserClient **handler) noexcept {
+    if (type == MALI_CLIENT_TYPE)
+        return mali::open_client(self, task, security_id, type, properties, handler);
     return g_client.open(static_cast<IOService *>(self), handler, [&](IOService *client) {
         return kpi_IOUserClient_initWithTask4(client, task, security_id, type, properties);
     });

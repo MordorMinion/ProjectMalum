@@ -91,6 +91,7 @@ SOURCES = [
     "accel_rk3588.cpp",
     "mali_pool.cpp",
     "mali_surface.cpp",
+    "mali_memory.cpp",
     "mali_rk3588.cpp",
     "mali_service.cpp",
     "mali_supply_rk3588.cpp",

@@ -13,6 +13,11 @@
 #include <stdint.h>
 
 #define MALI_SERVICE "MalumMali"
+/* Sandboxed programs may open clients of IOAccelerator services, and by class names like this one: they ask the service
+ * that Metal has found, with this type. */
+#define MALI_ACCELERATOR "MalumAccelerator"
+#define MALI_CLIENT_CLASS "IOAccelMaliUserClient"
+#define MALI_CLIENT_TYPE 0x4d616c69u /* 'Mali' */
 #define MALI_MAP_SYNC 0x80000000u
 #define MALI_MAX_QUEUES 4
 
@@ -30,6 +35,7 @@ enum mali_selector {
     MALI_HEAP_CREATE,   /* in: mali_heap_create, out: mali_heap */
     MALI_HEAP_DESTROY,  /* in: mali_handle */
     MALI_BO_IMPORT,     /* in: mali_bo_import, out: mali_bo; mapped once and as a whole */
+    MALI_BO_USER,       /* in: mali_bo_user, out: mali_bo; likewise */
     MALI_SELECTOR_COUNT
 };
 
@@ -62,6 +68,13 @@ struct mali_bo {
 /* An IOSurface that the process `pid` made or uses, by its number (IOSurfaceGetID) */
 struct mali_bo_import {
     uint32_t surface, pid;
+};
+
+/* Whole pages of the caller's own memory. They stay in place while the buffer exists. The GPU does not see the CPU's caches:
+ * clean and invalidate them before and after its jobs. */
+struct mali_bo_user {
+    uint64_t address, size;
+    uint32_t read_only, pad; /* the caller cannot write them; bind them with MALI_BIND_READONLY */
 };
 
 enum {

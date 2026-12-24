@@ -42,7 +42,7 @@ bool surface_open(uint32_t id, uint32_t pid, Surface &out) noexcept {
     IOSurface *surface = kpi_IOSurfaceRoot_lookupSurface(root, id, kpi_proc_task(process));
     (void)kpi_proc_rele(process);
     if (!surface) return false;
-    out = {surface, kpi_IOSurface_getMemoryDescriptor(surface), 0u};
+    out = {surface, kpi_IOSurface_getMemoryDescriptor(surface), 0u, false};
     if (out.memory) out.size = kpi_IOMemoryDescriptor_getLength(out.memory);
     if (out.size == 0u || out.size % kPage != 0u || out.size > kMaxSize ||
         kpi_IOGeneralMemoryDescriptor_prepare(out.memory, kIODirectionInOut) != kIOReturnSuccess) {
@@ -57,9 +57,32 @@ bool surface_open(uint32_t id, uint32_t pid, Surface &out) noexcept {
     return false;
 }
 
+bool memory_open(uint64_t address, uint64_t size, bool read_only, Surface &out) noexcept {
+    constexpr uint64_t kProgramPage = 0x4000u;
+    const IODirection direction = read_only ? kIODirectionOut : kIODirectionInOut;
+    if (size == 0u || size > kMaxSize || (address | size) % kProgramPage != 0u || address + size < address)
+        return false;
+    out = {nullptr, kpi_IOMemoryDescriptor_withAddressRange(address, size, direction, kpi_current_task()),
+           size, read_only};
+    if (!out.memory) return false;
+    if (kpi_IOGeneralMemoryDescriptor_prepare(out.memory, direction) != kIOReturnSuccess) {
+        kpi_OSObject_release(reinterpret_cast<const OSObject *>(out.memory));
+        return false;
+    }
+    uint64_t offset = 0u, pa = 0u, piece = 0u;
+    while (offset < size && surface_piece(out, offset, pa, piece))
+        offset += piece;
+    if (offset == size) return true;
+    surface_close(out);
+    return false;
+}
+
 void surface_close(Surface &surface) noexcept {
-    (void)kpi_IOGeneralMemoryDescriptor_complete(surface.memory, kIODirectionInOut);
-    kpi_OSObject_release(reinterpret_cast<const OSObject *>(surface.surface));
+    (void)kpi_IOGeneralMemoryDescriptor_complete(surface.memory,
+                                                 surface.read_only ? kIODirectionOut : kIODirectionInOut);
+    /* The descriptor of program memory is ours, that of a surface belongs to it. */
+    kpi_OSObject_release(surface.surface ? reinterpret_cast<const OSObject *>(surface.surface)
+                                         : reinterpret_cast<const OSObject *>(surface.memory));
     surface = {};
 }
 

@@ -3,8 +3,8 @@
 
 namespace malum::accel {
 
-/* Publishes "MalumAccelerator", an IOAccelerator that names the Metal plug-in MalumGpudMetal. It has no user client: the plug-in hands its
- * drawing to malum_gpud, which uses the Mali or the CPU. gpu: the Mali runs; only the reported model depends on it. */
+/* Publishes "MalumAccelerator", an IOAccelerator that names the Metal plug-in MalumGpudMetal. In WindowServer the
+ * plug-in hands its drawing to malum_gpud, which uses the Mali or the CPU; other programs open the Mali themselves. gpu: the Mali runs; only the reported model depends on it. */
 bool register_accelerator(bool gpu) noexcept;
 
 } // namespace malum::accel
