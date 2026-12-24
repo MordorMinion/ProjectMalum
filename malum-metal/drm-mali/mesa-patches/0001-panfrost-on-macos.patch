@@ -2,7 +2,8 @@ Patch to Mesa dba445e0f6bb2e3c8b271dbe20f0bb782d1b920c (MIT) for ../../rwa/build
 `patch -p1` in the Mesa source.
 
 Why: builds panfrost for macOS. libdrm is ../malum_drm_mali.c, which also maps the buffers; the backend for Linux' older
-"panfrost" driver is left out, as it needs eventfd; a global label in inline assembly is not valid in Mach-O.
+"panfrost" driver is left out, as it needs eventfd; a global label in inline assembly is not valid in Mach-O; and macOS
+programs may not read CTR_EL0.
 
 --- a/meson.build
 +++ b/meson.build
@@ -64,6 +65,25 @@ Why: builds panfrost for macOS. libdrm is ../malum_drm_mali.c, which also maps t
     {
        "panthor",
        &panthor_kmod_ops,
+--- a/src/util/cache_ops_aarch64.c
++++ b/src/util/cache_ops_aarch64.c
+@@ -29,9 +29,16 @@
+ static uint32_t
+ get_ctr_el0(void)
+ {
++#ifdef __APPLE__
++   /* Project Malum: reading it is an illegal instruction for macOS programs.
++    * CWG and DminLine of 64 bytes, as on the RK3588's Cortex-A55 and A76.
++    */
++   return 4u << 24 | 4u << 16;
++#else
+    uint32_t ctr_el0;
+    __asm("mrs\t%x0, ctr_el0" : "=r"(ctr_el0));
+    return ctr_el0;
++#endif
+ }
+ 
+ static uint32_t
 --- a/src/util/os_mman.h
 +++ b/src/util/os_mman.h
 @@ -51,7 +51,23 @@ extern "C" {

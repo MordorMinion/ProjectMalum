@@ -22,7 +22,7 @@ kern_return_t IOConnectMapMemory64(io_connect_t connect, uint32_t type, task_por
 kern_return_t IOConnectUnmapMemory64(io_connect_t connect, uint32_t type, task_port_t task,
                                      mach_vm_address_t address);
 
-enum { kIOMapAnywhere = 1 };
+enum { kIOMapAnywhere = 1, kIOMapCopybackCache = 0x300, kIOMapWriteCombineCache = 0x400 };
 #define kIOReturnNoMemory ((kern_return_t)0xe00002bd)
 #define kIOReturnNotPrivileged ((kern_return_t)0xe00002c1)
 #define kIOReturnBadArgument ((kern_return_t)0xe00002c2)

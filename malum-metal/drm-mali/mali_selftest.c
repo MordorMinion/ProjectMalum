@@ -35,11 +35,15 @@ static io_connect_t open_service(void) {
     return c;
 }
 
-static void *map(io_connect_t c, uint32_t type) {
+static void *map_as(io_connect_t c, uint32_t type, uint32_t cache_mode) {
     mach_vm_address_t at = 0;
     mach_vm_size_t size = 0;
-    const kern_return_t kr = IOConnectMapMemory64(c, type, mach_task_self(), &at, &size, kIOMapAnywhere);
+    const kern_return_t kr =
+        IOConnectMapMemory64(c, type, mach_task_self(), &at, &size, kIOMapAnywhere | cache_mode);
     return kr == KERN_SUCCESS ? (void *)(uintptr_t)at : NULL;
+}
+static void *map(io_connect_t c, uint32_t type) {
+    return map_as(c, type, kIOMapWriteCombineCache);
 }
 
 static uint32_t create_bo(io_connect_t c, uint64_t size) {
@@ -263,6 +267,21 @@ int main(int argc, char **argv) {
     memcpy((char *)(uintptr_t)a.data + 3, text, sizeof text);
     memset((char *)(uintptr_t)a.data + 2048, 0, 4096);
     check(memcmp((char *)(uintptr_t)a.data + 3, text, sizeof text) == 0, "unaligned copies");
+
+    /* The CPU keeps an old copy of the line until it is told to drop it. */
+    const uint64_t cached_va = 0x200000000ull;
+    const uint32_t cached_bo = create_bo(c, BO_SIZE);
+    volatile uint32_t *cached = cached_bo ? map_as(c, cached_bo, kIOMapCopybackCache) : NULL;
+    ok = cached && bind(c, a.vm, cached_bo, cached_va, BO_SIZE, MALI_BIND_NOEXEC) == KERN_SUCCESS;
+    for (unsigned i = 1; i <= 100 && ok; ++i) {
+        ok = store_job(&a, i, cached_va);
+        __asm__ volatile("dc civac, %0\n\tdsb sy" ::"r"(cached) : "memory");
+        ok = ok && cached[0] == i;
+    }
+    check(ok, "a cached mapping");
+    check(bind(c, a.vm, 0, cached_va, BO_SIZE, 0) == KERN_SUCCESS &&
+              drop(c, MALI_BO_DESTROY, cached_bo) == KERN_SUCCESS,
+          "drop it");
 
     context_drop(&b);
     began = seconds();

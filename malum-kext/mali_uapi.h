@@ -4,7 +4,9 @@
  * mali_uapi.h of https://github.com/Ken-u/Mali at 7167b67. Every call is an IOConnectCallStructMethod.
  *
  * IOConnectMapMemory64 types: a buffer's handle maps the buffer; MALI_MAP_SYNC | group maps that group's job counters,
- * read-only: queue q's job n is done when the 64-bit word 2 * q is at least n. All mappings are write-combined. */
+ * read-only: queue q's job n is done when the 64-bit word 2 * q is at least n.
+ * IOKit takes the cache mode from the caller's options and drops the driver's: ask for kIOMapWriteCombineCache, or for
+ * kIOMapCopybackCache and clean and invalidate the CPU's caches yourself. */
 #ifndef MALUM_MALI_UAPI_H
 #define MALUM_MALI_UAPI_H
 

@@ -499,6 +499,10 @@ static struct mapping {
 } *g_mappings;
 static unsigned g_mapping_count;
 
+#define MAX_BUFFERS 4097          /* mali_rk3588.cpp has 4096 */
+#define CACHED_OFFSET 0x40000000u /* beside the handle in a buffer's mmap offset: map it cached */
+static _Atomic uint8_t g_cached[MAX_BUFFERS];
+
 static int mapping_add(void *address, uint32_t handle) {
     unsigned i = 0;
     while (i < g_mapping_count && g_mappings[i].address)
@@ -522,10 +526,11 @@ void *malum_drm_mmap(void *address, size_t length, int prot, int flags, int fd, 
         return mmap(NULL, length, PROT_READ, MAP_PRIVATE | MAP_ANON, -1, 0);
     mach_vm_address_t at = 0;
     mach_vm_size_t size = 0;
-    const uint32_t handle = (uint32_t)(offset >> 12);
+    const uint32_t handle = (uint32_t)(offset >> 12) & ~CACHED_OFFSET;
+    const uint32_t mode = (offset >> 12) & CACHED_OFFSET ? kIOMapCopybackCache : kIOMapWriteCombineCache;
     kern_return_t kr = flags & MAP_FIXED ? kIOReturnBadArgument
                                          : IOConnectMapMemory64(g_conn, handle, mach_task_self(), &at, &size,
-                                                                kIOMapAnywhere);
+                                                                kIOMapAnywhere | mode);
     if (kr == KERN_SUCCESS) {
         pthread_mutex_lock(&g_lock);
         const int ok = size >= length && mapping_add((void *)(uintptr_t)at, handle);
@@ -693,7 +698,7 @@ static int group_create(struct drm_panthor_group_create *gc) {
     mach_vm_address_t at = 0;
     mach_vm_size_t size = 0;
     ret = -to_errno(IOConnectMapMemory64(g_conn, MALI_MAP_SYNC | out.handle, mach_task_self(), &at, &size,
-                                         kIOMapAnywhere));
+                                         kIOMapAnywhere | kIOMapWriteCombineCache));
     if (!ret) {
         static uint32_t generation;
         pthread_mutex_lock(&g_lock);
@@ -805,13 +810,22 @@ static int ioctl_panthor(unsigned long request, void *arg) {
         const int ret = call(MALI_BO_CREATE, &bo, sizeof bo, &bo, sizeof bo);
         a->handle = bo.handle;
         a->size = bo.size;
+        if (!ret && bo.handle < MAX_BUFFERS)
+            atomic_store(&g_cached[bo.handle], (a->flags & DRM_PANTHOR_BO_WB_MMAP) != 0);
         return ret;
     }
     case DRM_IOCTL_PANTHOR_BO_MMAP_OFFSET: {
         struct drm_panthor_bo_mmap_offset *a = arg;
-        a->offset = (uint64_t)a->handle << 12;
+        const int cached = a->handle < MAX_BUFFERS && atomic_load(&g_cached[a->handle]);
+        a->offset = (uint64_t)(a->handle | (cached ? CACHED_OFFSET : 0)) << 12;
         return 0;
     }
+    case DRM_IOCTL_PANTHOR_BO_SET_LABEL: /* a name for debugfs, which macOS does not have */
+        return 0;
+    case DRM_IOCTL_PANTHOR_SET_USER_MMIO_OFFSET:
+        return ((struct drm_panthor_set_user_mmio_offset *)arg)->offset == DRM_PANTHOR_USER_MMIO_OFFSET
+                   ? 0
+                   : -EINVAL;
     case DRM_IOCTL_PANTHOR_GROUP_CREATE:
         return group_create(arg);
     case DRM_IOCTL_PANTHOR_GROUP_DESTROY:
@@ -853,12 +867,12 @@ int drmGetCap(int fd, uint64_t capability, uint64_t *value) {
     return 0;
 }
 
-/* Panthor 1.4 would add buffer labels, for which there is no use here, and 1.7 cached CPU mappings. */
+/* 1.7 has cached CPU mappings. Mesa keeps them coherent itself; DRM_IOCTL_PANTHOR_BO_SYNC is not there. */
 drmVersionPtr drmGetVersion(int fd) {
     drmVersionPtr v = is_drm_fd(fd) ? calloc(1, sizeof *v) : NULL;
     if (!v) return NULL;
     v->version_major = 1;
-    v->version_minor = 3;
+    v->version_minor = 7;
     v->name = strdup("panthor");
     v->date = strdup("0");
     v->desc = strdup("MalumMali");

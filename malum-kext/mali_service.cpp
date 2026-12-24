@@ -8,7 +8,7 @@ namespace ravyn::mali {
 namespace {
 
 constexpr uint32_t kServiceSize = 0x180u, kClientSize = 0x200u;
-constexpr uint32_t kMapWriteCombined = 0x400u, kMapReadOnly = 0x1000u;
+constexpr uint32_t kMapReadOnly = 0x1000u;
 
 CustomMetaClass g_service_meta{}, g_client_meta{};
 uint64_t *g_client_vptr = nullptr;
@@ -48,7 +48,7 @@ IOReturn client_memory(void *self, uint32_t type, IOOptionBits *options,
     if (!options || !memory) return kIOReturnBadArgument;
     *memory = retain_memory(owner_of(self), type);
     if (!*memory) return kIOReturnNotFound;
-    *options = kMapWriteCombined | ((type & MALI_MAP_SYNC) != 0u ? kMapReadOnly : 0u);
+    *options = (type & MALI_MAP_SYNC) != 0u ? kMapReadOnly : 0u; /* the cache mode is the caller's */
     return kIOReturnSuccess;
 }
 
