@@ -69,9 +69,12 @@ the board above, with 130 pipelines, the daemon is ready 6.7 s after its start i
 more than 200 ms during a login went from 76 (47 s in all) to 12 (16 s).
 
 Tested on an Orange Pi 5 Plus with macOS 27.2.1: login window, menu bar, Dock, widgets and one application window, with
-no refusals. Known faults: the glass of the login clock is grey, and the default (video) wallpaper stays black (a still
-picture works). Not
-tested: longer use, video, applications that use Metal themselves.
+no refusals. Known faults: the default (video) wallpaper stays black (a still picture works); levels above 0 of textures
+that CoreAnimation uploads are dropped, so strongly reduced pictures are sampled from level 0. Not tested: longer use, video,
+applications that use Metal themselves.
+
+`MALUM_GPUD_RECORD=FILE` in the daemon's environment appends every message to that file, for finding a drawing fault
+later on another machine. It grows by hundreds of megabytes during a login and holds what was on the screen.
 
 ## Hardware Pipeline Features
 

@@ -203,7 +203,7 @@ static struct rwa_device *dev;
 struct tex {
     uint64_t id;
     struct rwa_texture *t;
-    unsigned w, h, fmt, bpp;
+    unsigned w, h, fmt, bpp, levels;
     int rt;
     uint64_t last_use;
     unsigned dx0, dy0, dx1, dy1;
@@ -272,7 +272,8 @@ static void tex_drop(struct tex *e) {
     *e = texs[--ntex];
 }
 
-static struct tex *tex_make(uint64_t id, unsigned w, unsigned h, unsigned fmt, int rt, char *why, size_t ws) {
+static struct tex *tex_make(uint64_t id, unsigned w, unsigned h, unsigned fmt, unsigned levels, int rt,
+                            char *why, size_t ws) {
     if (ntex >= 1024) {
         snprintf(why, ws, "texture table full");
         return NULL;
@@ -284,7 +285,7 @@ static struct tex *tex_make(uint64_t id, unsigned w, unsigned h, unsigned fmt, i
         .height = h,
         .depth = 1,
         .array_length = 1,
-        .mip_levels = 1,
+        .mip_levels = levels,
         .sample_count = 1,
         .usage = 1 | 4}; /* read + render target: a texture CoreAnimation sent may be drawn into later */
     struct rwa_texture *t = rwa_texture_create(dev, &sh, why, ws);
@@ -296,6 +297,7 @@ static struct tex *tex_make(uint64_t id, unsigned w, unsigned h, unsigned fmt, i
     e->h = h;
     e->fmt = fmt;
     e->bpp = fmt_bpp(fmt);
+    e->levels = levels;
     e->rt = rt;
     e->last_use = frame_no;
     return e;
@@ -439,28 +441,38 @@ static void on_pass(const struct mg_pass *m, const uint8_t *init) {
     char why[600] = "";
     struct tex *e = tex_find(m->id);
     int fresh = 0;
-    if (e && (e->w != m->w || e->h != m->h || e->fmt != m->fmt)) {
+    const unsigned levels = m->levels ? m->levels : 1, level = m->level;
+    if (level >= levels) {
+        printf("pass target with level %u of %u\n", level, levels);
+        return;
+    }
+    if (e && (e->w != m->w || e->h != m->h || e->fmt != m->fmt || e->levels < levels)) {
         tex_drop(e);
         e = NULL;
     }
     if (!e) {
-        e = tex_make(m->id, m->w, m->h, m->fmt, 1, why, sizeof why);
+        e = tex_make(m->id, m->w, m->h, m->fmt, levels, 1, why, sizeof why);
         fresh = 1;
         if (!e) {
-            printf("pass target %ux%u fmt %u: %s\n", m->w, m->h, m->fmt, why);
+            printf("pass target %ux%u fmt %u, %u levels: %s\n", m->w, m->h, m->fmt, levels, why);
             return;
         }
     }
     e->rt = 1;
     e->last_use = frame_no;
-    if (fresh || m->load != 1) dirty_full(e);
-    struct rwa_texture *const col[1] = {e->t};
-    float c4[1][4] = {{m->clear[0], m->clear[1], m->clear[2], m->clear[3]}};
-    if (m->load == 2 || (fresh && !(m->load == 1 && m->init_len))) {
-        if (m->load != 2) memset(c4, 0, sizeof c4);
-        if (rwa_clear_pass(col, 1, 1, c4, NULL, NULL, NULL, why, sizeof why)) printf("pass clear: %s\n", why);
+    if (fresh || (m->load != 1 && !level)) dirty_full(e);
+    const int has_init = init && m->init_len >= (size_t)m->pitch * m->h;
+    for (unsigned l = 0; l < e->levels; l++) {
+        const int clear = l == level && m->load == 2;
+        if (!clear && (!fresh || (l == 0 && has_init))) continue;
+        struct rwa_texture *const col[1] = {e->t};
+        float c4[1][4] = {{0}};
+        if (clear) memcpy(c4[0], m->clear, sizeof c4[0]);
+        if (rwa_clear_pass_levels(col, &l, NULL, 1, 1, c4, NULL, NULL, NULL, why, sizeof why))
+            printf("pass clear: %s\n", why);
         dirty_since_finish = 1;
-    } else if (init && m->init_len >= (size_t)m->pitch * m->h) {
+    }
+    if (has_init && !(level == 0 && m->load == 2)) {
         unsigned o3[3] = {0, 0, 0}, s3[3] = {m->w, m->h, 1};
         if (rwa_texture_write(e->t, 0, 0, o3, s3, init, m->pitch, why, sizeof why))
             printf("pass init: %s\n", why);
@@ -488,7 +500,7 @@ static void on_tex(const struct mg_tex *m, const uint8_t *bytes) {
     if (e) finish(); /* queued draws must not see the new contents */
     if (!e) {
         evict();
-        e = tex_make(m->id, m->w, m->h, fmt, 0, why, sizeof why);
+        e = tex_make(m->id, m->w, m->h, fmt, 1, 0, why, sizeof why);
     }
     if (!e) {
         note("texture create", why);
@@ -508,7 +520,7 @@ static struct rwa_sampler *dflt_sampler(void) {
         struct rwa_sampler_state ss = {.address = {0, 0, 0},
                                        .min_filter = 1,
                                        .mag_filter = 1,
-                                       .mip_filter = 0,
+                                       .mip_filter = 2,
                                        .compare_function = 0,
                                        .max_anisotropy = 1,
                                        .normalized_coordinates = 1,
@@ -517,6 +529,39 @@ static struct rwa_sampler *dflt_sampler(void) {
         s = rwa_sampler_create(dev, &ss, why, sizeof why);
     }
     return s;
+}
+
+static struct mg_samplers samplers; /* of the next draw */
+
+static struct rwa_sampler *sampler_for(const struct mg_sampler *m) {
+    static struct {
+        struct mg_sampler key;
+        struct rwa_sampler *s;
+    } cache[64];
+    static unsigned n;
+    if (!m->set) return dflt_sampler();
+    for (unsigned i = 0; i < n; i++)
+        if (!memcmp(&cache[i].key, m, sizeof *m)) return cache[i].s;
+    if (n == 64) {
+        note("sampler", "more than 64 kinds");
+        return dflt_sampler();
+    }
+    char why[300] = "";
+    const struct rwa_sampler_state state = {
+        .address = {m->address[0], m->address[1], m->address[2]},
+        .min_filter = m->min_filter,
+        .mag_filter = m->mag_filter,
+        .mip_filter = m->mip_filter,
+        .max_anisotropy = 1,
+        .normalized_coordinates = m->normalized,
+        .lod_min = m->lod_min,
+        .lod_max = m->lod_max,
+    };
+    struct rwa_sampler *s = rwa_sampler_create(dev, &state, why, sizeof why);
+    if (!s) note("sampler", why);
+    cache[n].key = *m;
+    cache[n].s = s ? s : dflt_sampler();
+    return cache[n++].s;
 }
 
 static double now_ms(void) {
@@ -783,12 +828,13 @@ static void draw_ready(const struct mg_draw *m, const uint8_t *data, struct tex 
     struct rwa_sampler *fsmp[16] = {0};
     unsigned ns = rc->info.fragment_samplers > 16 ? 16 : rc->info.fragment_samplers;
     for (unsigned i = 0; i < ns; i++)
-        fsmp[i] = dflt_sampler();
+        fsmp[i] = sampler_for(&samplers.fragment[i]);
 
     struct rwa_texture *const col[1] = {rt->t};
     struct rwa_draw d;
     memset(&d, 0, sizeof d);
     d.color = col;
+    d.color_level = &m->rt_level;
     d.color_count = 1;
     d.primitive = m->prim;
     d.vertex_start = m->indexed ? 0 : m->start;
@@ -826,6 +872,7 @@ static void draw_ready(const struct mg_draw *m, const uint8_t *data, struct tex 
     if (td > 200) printf("slow draw %s fmt %u: %.0f ms\n", m->label, rt->fmt, td);
     dirty_since_finish = 1;
     n_ok++;
+    if (m->rt_level) return; /* only level 0 is ever shown */
     if (m->has_sc)
         dirty_add(rt, m->sc[0], m->sc[1], m->sc[2], m->sc[3]);
     else if (m->has_vp)
@@ -964,6 +1011,7 @@ static void reset_state(void) {
         rwa_texture_destroy(texs[--ntex].t);
     }
     pool_reset();
+    memset(&samplers, 0, sizeof samplers);
     textures_released = 0;
     n_draws = n_ok = n_refused = 0;
     logged_drawn = 0;
@@ -1092,10 +1140,11 @@ static int dispatch(const struct mg_hdr *h, uint8_t *buf, struct mg_reply *rep) 
         if (h->len != 0 && h->len != sizeof client_caps) return -1;
         client_caps = 0;
         if (h->len) memcpy(&client_caps, buf, sizeof client_caps);
-        client_caps &= MG_CAP_TEX_RELEASE | MG_CAP_COPY | (ring ? MG_CAP_RING : 0u);
-        printf("client hello (texture release %s, copies %s, %s)\n",
+        client_caps &= MG_CAP_TEX_RELEASE | MG_CAP_COPY | MG_CAP_SAMPLERS | (ring ? MG_CAP_RING : 0u);
+        printf("client hello (texture release %s, copies %s, samplers %s, %s)\n",
                client_caps & MG_CAP_TEX_RELEASE ? "enabled" : "disabled",
                client_caps & MG_CAP_COPY ? "enabled" : "disabled",
+               client_caps & MG_CAP_SAMPLERS ? "enabled" : "disabled",
                client_caps & MG_CAP_RING ? "ring" : "pipe");
         if (client_caps & MG_CAP_RING) ring_reset();
         memset(rep, 0, sizeof *rep);
@@ -1146,6 +1195,10 @@ static int dispatch(const struct mg_hdr *h, uint8_t *buf, struct mg_reply *rep) 
         on_copy(&copy);
         break;
     }
+    case MG_SAMPLERS:
+        if (!(client_caps & MG_CAP_SAMPLERS) || h->len != sizeof samplers) return -1;
+        memcpy(&samplers, buf, sizeof samplers);
+        break;
     case MG_PRESENT:
         if (h->len >= sizeof(struct mg_present)) {
             struct mg_present present;
@@ -1158,6 +1211,21 @@ static int dispatch(const struct mg_hdr *h, uint8_t *buf, struct mg_reply *rep) 
         break;
     }
     return reply;
+}
+
+/* With MALUM_GPUD_RECORD=FILE in the environment every message is appended to that file, to be played back later. */
+static void record(const struct mg_hdr *h, const uint8_t *message) {
+    static int fd = -2;
+    if (fd == -2) {
+        const char *path = getenv("MALUM_GPUD_RECORD");
+        fd = path ? open(path, O_WRONLY | O_CREAT | O_APPEND, 0600) : -1;
+        if (path && fd < 0) perror(path);
+    }
+    if (fd >= 0 && (write_full(fd, h, sizeof *h) || write_full(fd, message, h->len))) {
+        perror("recording stopped");
+        close(fd);
+        fd = -1;
+    }
 }
 
 /* Keep MG_REQ open for nonblocking client opens until the first request has bytes.
@@ -1199,6 +1267,7 @@ static int serve(int rfd, int fd, int keeper) {
             printf("bad request header (magic %08x type %u len %u)\n", h.magic, h.type, h.len);
             return 1;
         }
+        record(&h, message);
         struct mg_reply rep;
         int reply;
         if (h.type == MG_HELLO) {

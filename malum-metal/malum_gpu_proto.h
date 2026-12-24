@@ -36,11 +36,13 @@ enum {
     MG_REPLY = 6,
     MG_TEX_RELEASE = 7, /* uint64_t texture ID, when MG_CAP_TEX_RELEASE was accepted */
     MG_COPY = 8,        /* pixels from one texture to another, when MG_CAP_COPY was accepted */
+    MG_SAMPLERS = 9,    /* the samplers of the draws that follow, when MG_CAP_SAMPLERS was accepted */
 };
 
 #define MG_CAP_TEX_RELEASE (1u << 0)
 #define MG_CAP_COPY (1u << 1)
 #define MG_CAP_RING (1u << 2)
+#define MG_CAP_SAMPLERS (1u << 3)
 
 /* macOS wakes both ends of a FIFO late and often: with the messages in it, plug-in and daemon spent most of a frame asleep
  * at the same time. When MG_CAP_RING was accepted, everything after MG_HELLO goes through a ring buffer in this file
@@ -68,8 +70,9 @@ struct mg_pass {
     uint32_t load; /* MTLLoadAction: 0 dont care, 1 load, 2 clear */
     float clear[4];
     uint32_t
-        init_len; /* bytes of initial contents that follow: only when the daemon has no such target and load == 1 */
-    uint32_t pad;
+        init_len; /* bytes of initial contents of level 0 that follow, when the daemon has no such target */
+    /* The mip level drawn into (w, h: of level 0) and how many the target has, 0 for one: older clients send 0. */
+    uint16_t level, levels;
 };
 
 struct mg_tex {
@@ -85,6 +88,19 @@ struct mg_copy {
     uint32_t sx, sy, dx, dy, w, h;
 };
 
+/* MTLSamplerDescriptor's properties */
+struct mg_sampler {
+    uint8_t set; /* 0: none bound, the daemon takes a linear one */
+    uint8_t min_filter, mag_filter, mip_filter;
+    uint8_t address[3]; /* s, t, r */
+    uint8_t normalized;
+    float lod_min, lod_max;
+};
+
+struct mg_samplers {
+    struct mg_sampler fragment[16];
+};
+
 struct mg_draw {
     char label[160];
     uint32_t prim, start, count, indexed, itype, inst;
@@ -97,7 +113,7 @@ struct mg_draw {
     uint64_t ft_id[32];
     uint64_t rt_id; /* the render target the draw is for */
     uint32_t ib_len;
-    uint32_t pad;
+    uint32_t rt_level;
 };
 
 struct mg_present {
@@ -111,5 +127,8 @@ struct mg_reply {
     uint32_t x, y, w, h; /* what was written to MG_FB */
     uint32_t draws, drawn, refused;
 };
+
+/* What older peers and recordings have */
+_Static_assert(sizeof(struct mg_pass) == 56 && sizeof(struct mg_draw) == 768, "message layout");
 
 #endif

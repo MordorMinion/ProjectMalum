@@ -61,6 +61,7 @@ exports:
       - _calloc
       - _free
       - _memcpy
+      - _memcmp
       - _memset
       - _strcmp
       - _strncmp
