@@ -2,6 +2,7 @@
 
 #include "rk3588_entry.hpp"
 #include "accel_rk3588.hpp"
+#include "apple_usb.hpp"
 #include "display_rk3588.hpp"
 #include "eth_rtl8125.hpp"
 #include "hdmi_audio_bcm2712.hpp"
@@ -37,7 +38,8 @@ void start_drivers() noexcept {
         if (const uint64_t bar = arg(kEthBars[unit])) (void)rtl8125::register_ethernet_at(bar, unit);
 
     const uint64_t usb0 = arg("malum_xhci_bar"), usb1 = arg("malum_xhci_bar2");
-    if (usb0 != 0u || usb1 != 0u) (void)xhci::register_usb_at(usb0, usb1, arg("malum_usb_dma"));
+    if (!apple_usb::selected() && (usb0 != 0u || usb1 != 0u))
+        (void)xhci::register_usb_at(usb0, usb1, arg("malum_usb_dma"));
 
     if (const uint64_t vop = arg("malum_vop"))
         (void)display::register_rk3588_display(vop, arg("malum_vop_fb"));

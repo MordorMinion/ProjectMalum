@@ -36,6 +36,8 @@ import console_16550  # noqa: E402
 import el1_fatal_report  # noqa: E402
 import gicv3_affinity  # noqa: E402
 import gicv3_timer_irq  # noqa: E402
+import apple_usb  # noqa: E402
+import apple_usb_dt  # noqa: E402
 import low_memory  # noqa: E402
 import surface_cache  # noqa: E402
 import system_root  # noqa: E402
@@ -309,6 +311,9 @@ def main(argv: list[str] | None = None) -> int:
                          f"{rk.HIGH_MEM_SIZE / 2**30:.1f} instead of {rk.MEM_SIZE / 2**30:.1f} GiB of memory")
     ap.add_argument("--gpu-memory", type=lambda s: int(s, 0), default=0, metavar="BYTES",
                     help="with --high-memory: this much of the DRAM below 4 GiB for the Mali's buffers")
+    ap.add_argument("--apple-usb", type=Path, metavar="FILE",
+                    help="apple_usb.json of build_malum_kext.py --apple-usb: the USB 3 controllers of malum_xhci_bar and "
+                         "malum_xhci_bar2 go to Apple's USB stack (sets malum_usb=apple; needs malum_usb_dma)")
     ap.add_argument("--reserved", type=rk.parse_region, action="append", default=[],
                     help="firmware region BASE:SIZE from the M1 report; repeatable")
     ap.add_argument("--boot-uuid", type=uuid.UUID, help="with --system-root: UUID of the APFS volume group to start "
@@ -349,6 +354,8 @@ def main(argv: list[str] | None = None) -> int:
             if not args.high_memory:
                 raise rk.LayoutError("--gpu-memory needs --high-memory")
             args.extra_args += " " + rk.gpu_pool_args(args.gpu_memory)
+        if args.apple_usb:
+            args.extra_args += " malum_usb=apple"
         tc_blob = (system_root.build_trustcache(args.system_root, args.trust_tool) if args.system_root
                    else harness.build_trustcache())
         kernel = surface_cache.patch_image(gicv3_timer_irq.patch_image(args.kernel.read_bytes()))
@@ -363,6 +370,10 @@ def main(argv: list[str] | None = None) -> int:
                                        root_matching=system_root.ROOT_MATCH_SYSTEM if args.system_root else None,
                                        pa_shift=shift, boot_uuid=args.boot_uuid,
                                        display=any(a.startswith("malum_vop=") for a in args.extra_args.split()))
+        if args.apple_usb:
+            frame_pa = apple_usb_dt.frame_phys(apple_usb_dt.layout_frame_va(args.apple_usb), rk.VIRT_BASE,
+                                               rk.PHYS_BASE + shift)
+            dt_blob = apple_usb.add_nodes(dt_blob, frame_pa, apple_usb.controllers(args.extra_args))
         boot_args = rk.build_boot_args(len(dt_blob), args.mem_size, rd_len, args.extra_args, shift)
         target = a76(RK3588) if args.a76 else RK3588
         stage1, plan_offset, bss_end = build_stage1(target, work)
@@ -377,7 +388,7 @@ def main(argv: list[str] | None = None) -> int:
                 payloads.append(monitor_payload())
         image = pack(stage1, plan_offset, bss_end, shift_payloads(payloads, shift), EL2_PA + shift,
                      protected_region(args.mem_size, shift))
-    except (rk.LayoutError, console_16550.PatchError, gicv3_timer_irq.PatchError, gicv3_affinity.PatchError,
+    except (rk.LayoutError, apple_usb.LayoutError, console_16550.PatchError, gicv3_timer_irq.PatchError, gicv3_affinity.PatchError,
             surface_cache.PatchError, el1_fatal_report.PatchError, PackError) as e:
         raise SystemExit(f"pack_rk3588: {e}") from None
     write_atomically(args.out, image)

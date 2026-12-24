@@ -1,4 +1,5 @@
-"""Kernelcache patches that hand the RP1 xHCI controllers to Apple's USB stack (docs/APPLE-USB-STACK.md).
+"""Kernelcache patches that hand xHCI controllers without PCI to Apple's USB stack (docs/APPLE-USB-STACK.md): RP1's on the
+Pi 5, and those of the RK3588.
 
 Every site is found by symbol in the reference kernelcache and checked against the instruction or pointer it
 must hold before it is rewritten. Re-applying to an already patched kernelcache is accepted.
@@ -12,6 +13,7 @@ from dataclasses import dataclass
 VIRT_BASE = 0xfffffe0007004000
 LC_SEGMENT_64 = 0x19
 LC_FILESET_ENTRY = 0x80000035
+GOT_OFFSET_MASK = 0x3FFFFFFF
 
 BTI_C = 0xD503245F
 PACIBSP = 0xD503237F
@@ -19,6 +21,8 @@ LDR_W8_X0_104 = 0xB9406808  # first instruction of IODMACommand::complete (fActi
 STR_X1_X19_80 = 0xF9002A61  # setSpecification: fOutSeg = outSegFunc
 LDR_X9_X0_80 = 0xF9402809  # prepare: reads fOutSeg
 LDR_W8_X19_168 = 0xB940AA68  # resolveLegacyInterrupts: reads IOPCIDevice::space
+LDR_X19_X0_96, LDR_W24_X0_32, TBZ_W24_8 = 0xF9403013, 0xB9402018, 0x36400018
+LDR_X0_X0_96, LDRB_W8_X19_56, LDR_X8_X20_144 = 0xF9403000, 0x3940E268, 0xF9404A88
 PERFORM_OPERATION = "__ZN18IOMemoryDescriptor16performOperationEjyy"
 # performOperation's kIOMemoryIncoherentIOFlush/Store path: `cmp w1, #2; b.ne; dsb sy; mov w0, #0`.
 PERFOP_NOOP = [0x7100083F, 0x540000A1, 0xD5033F9F, 0x52800000]
@@ -57,7 +61,7 @@ class GotPatch:
     wrapper: str
 
 
-BRANCH_PATCHES = (
+SHARED_BRANCH_PATCHES = (
     BranchPatch("__ZN24AppleVirtualPlatformPCIE12configRead32E17IOPCIAddressSpaceh", (BTI_C,),
                 "malum_apple_usb_cfg_read32"),
     BranchPatch("__ZN24AppleVirtualPlatformPCIE13configWrite32E17IOPCIAddressSpacehj", (BTI_C,),
@@ -76,10 +80,14 @@ BRANCH_PATCHES = (
     BranchPatch("__ZN12IODMACommand7prepareEyybb", (PACIBSP,), "malum_apple_usb_prepare_hook"),
     BranchPatch("__ZN12IODMACommand8completeEbb", (LDR_W8_X0_104,), "malum_apple_usb_complete_hook"),
     BranchPatch("__ZN15AppleUSBXHCIPCI5startEP9IOService", (BTI_C, PACIBSP), "malum_apple_usb_xhcipci_start_hook"),
-    BranchPatch("__ZN12AppleUSBXHCI17interruptOccurredEP22IOInterruptEventSourcei", (BTI_C, PACIBSP),
-                "malum_apple_usb_interrupt_hook"),
     # Ops 1/2 (incoherent IO flush/store) are a bare dsb on this kernel; the hook does real maintenance.
     BranchPatch(PERFORM_OPERATION, (PACIBSP,), "malum_apple_usb_perfop_hook"),
+)
+
+BRANCH_PATCHES = (
+    *SHARED_BRANCH_PATCHES,
+    BranchPatch("__ZN12AppleUSBXHCI17interruptOccurredEP22IOInterruptEventSourcei", (BTI_C, PACIBSP),
+                "malum_apple_usb_interrupt_hook"),
     # Virtual, so no GOT slot: AppleUSBXHCITDPool::getTD takes TRB addresses from it.
     BranchPatch("__ZN37AppleUSBHostDMABufferMemoryDescriptor18getPhysicalSegmentEyPyj", (BTI_C,),
                 "malum_apple_usb_dmabuf_segment_hook"),
@@ -92,6 +100,74 @@ GOT_PATCHES = (
     GotPatch(XHCI_PCI, GET_PHYSICAL_ADDRESS, "malum_apple_usb_get_physical_address"),
     GotPatch(XHCI_PCI, DMA_BUFFER_IN_TASK, "malum_apple_usb_dma_buffer"),
     GotPatch(HOST_FAMILY, OUTPUT_HOST64, "malum_apple_usb_output_host64"),
+)
+
+
+@dataclass(frozen=True)
+class WordPatch:
+    function: str
+    old: tuple[int, ...]
+    new: tuple[int, ...]
+    count: int = 1  # how often `old` occurs in the function
+
+
+@dataclass(frozen=True)
+class Board:
+    branches: tuple[BranchPatch, ...]
+    gots: tuple[GotPatch, ...]
+    words: tuple[WordPatch, ...] = ()
+
+
+RP1 = Board(BRANCH_PATCHES, GOT_PATCHES)
+
+ALLOCATE_COMMAND = "__ZN23AppleUSBXHCIRequestPool18allocateDMACommandEv"
+XHCI_START = "__ZN12AppleUSBXHCI5startEP9IOService"
+REQUEST_PREPARE = "__ZN19AppleUSBXHCIRequest7prepareEv"
+ISOCHRONOUS_PREPARE = "__ZN30AppleUSBXHCIIsochronousRequest7prepareEv"
+SPARSE_PREPARE = "__ZN25AppleUSBXHCISparseRequest7prepareEv"
+
+
+def _target_word(register: int, target: int) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """mov wN, #(target << 22) -> mov wN, #0: the interrupter target of a transfer TRB"""
+    return (0x52A00000 | target << 11 | register,), (0x52800000 | register,)
+
+
+# The RK3588's controllers take 32-bit addresses, and macOS has no memory below 4 GiB there. Apple's code for such
+# controllers copies each transfer, so only the copy has to be low (apple_usb_rk3588.cpp).
+#
+# They also have one interrupter, and AppleUSBXHCI wants three: 0 for commands and ports, 1 for transfers and 2 for
+# isochronous ones. It skips interrupters that were not made, and primaryInterrupt() handles transfer events as well, so it
+# is enough to let start() go on with one and to have all transfers report to it.
+RK3588 = Board(
+    branches=(
+        *SHARED_BRANCH_PATCHES,
+        BranchPatch(ALLOCATE_COMMAND, (BTI_C,), "malum_apple_usb_command"),
+        BranchPatch("__ZN32AppleUSBHostControllerDMACommand16createCopyBufferEjy", (BTI_C,),
+                    "malum_apple_usb_copy_buffer"),
+        BranchPatch("__ZN32AppleUSBHostControllerDMACommand11synchronizeEj", (BTI_C,), "malum_apple_usb_synchronize"),
+    ),
+    gots=(
+        GotPatch(XHCI, OUTPUT_HOST64, "malum_apple_usb_output_host64"),
+        GotPatch(XHCI, DMA_BUFFER_IN_TASK, "malum_apple_usb_dma_buffer"),
+        GotPatch(XHCI_PCI, DMA_BUFFER_IN_TASK, "malum_apple_usb_dma_buffer"),
+        GotPatch(HOST_FAMILY, OUTPUT_HOST64, "malum_apple_usb_output_host64"),
+    ),
+    words=(
+        # The drivers' own transfer buffers: only the alignment, not the controller's address limit, in the physical mask.
+        # and x5, x9, x8 -> mov x5, x8
+        WordPatch("__ZN34AppleUSBHostBufferMemoryDescriptor34initForControllerInTaskWithOptionsEP22"
+                  "AppleUSBHostControllerP4taskjm", (0x8A080125,), (0xAA0803E5,)),
+        # ubfx w20, w8, #8, #11 (HCSPARAMS1.MaxIntrs); cmp w20, #2; b.hi go_on -> b go_on
+        WordPatch(XHCI_START, (0x53084914, 0x71000A9F, 0x54000508), (0x53084914, 0x71000A9F, 0x14000028)),
+        WordPatch(REQUEST_PREPARE, (0x320A0108,), (0x2A0803E8,)),  # orr w8, w8, #0x400000 -> mov w8, w8
+        WordPatch(REQUEST_PREPARE, *_target_word(8, 1), count=2),
+        WordPatch(REQUEST_PREPARE, *_target_word(9, 1)),
+        WordPatch(REQUEST_PREPARE, *_target_word(10, 1)),
+        WordPatch(ISOCHRONOUS_PREPARE, (0x32090129,), (0x2A0903E9,)),  # orr w9, w9, #0x800000 -> mov w9, w9
+        WordPatch(ISOCHRONOUS_PREPARE, *_target_word(9, 2)),
+        WordPatch(ISOCHRONOUS_PREPARE, *_target_word(11, 2)),
+        WordPatch(SPARSE_PREPARE, *_target_word(11, 1)),
+    ),
 )
 
 
@@ -113,14 +189,16 @@ BARRIER_PATCHES = (
 )
 
 
+def function_end(syms: dict[str, int], start: int) -> int:
+    nxt = min((a for a in syms.values() if a > start), default=start + 0x1000)
+    return min(nxt, start + 0x4000)
+
+
 def widen_barriers(kc: bytearray, syms: dict[str, int]) -> list[str]:
-    starts = sorted(set(syms.values()))
     log: list[str] = []
     for name, count in BARRIER_PATCHES:
         start = syms[name]
-        nxt = next((a for a in starts if a > start), start + 0x1000)
-        end = min(nxt, start + 0x4000)
-        sites = [va for va in range(start, end, 4) if u32(kc, va) in (DMB_ISH, DMB_SY)]
+        sites = [va for va in range(start, function_end(syms, start), 4) if u32(kc, va) in (DMB_ISH, DMB_SY)]
         if len(sites) != count:
             raise RuntimeError(f"{name}: expected {count} dmb ish, found {len(sites)}")
         for va in sites:
@@ -182,6 +260,22 @@ def _segment_got_slots(kc: bytes | bytearray, header: int) -> list[int]:
     return slots
 
 
+def got_target(word: int) -> int:
+    """The address in a GOT slot: a plain pointer, or a chained fixup, which has its offset from the kernelcache's start in
+    the low 30 bits (dyld_chained_ptr_64_kernel_cache_rebase) and is resolved by the kernel when it starts."""
+    return word if word >= VIRT_BASE else VIRT_BASE + (word & GOT_OFFSET_MASK)
+
+
+def got_word(word: int, target: int) -> int:
+    """`word` with another address in the same form."""
+    if word >= VIRT_BASE:
+        return target
+    offset = target - VIRT_BASE
+    if not 0 <= offset <= GOT_OFFSET_MASK:
+        raise ValueError(f"{target:#x} does not fit a chained fixup")
+    return word & ~GOT_OFFSET_MASK | offset
+
+
 def check_iodmacommand_layout(kc: bytes, set_spec: int, prepare: int) -> None:
     """The prepare/complete hooks read fOutSeg at +80; prove this kernelcache stores and reads it there."""
     spec_words = {u32(kc, set_spec + i) for i in range(0, 0x400, 4)}
@@ -210,15 +304,36 @@ def check_perfop_noop(kc: bytes, perform_operation: int) -> None:
         raise RuntimeError("IOMemoryDescriptor::performOperation incoherent-IO ops are no longer a bare dsb")
 
 
+def check_descriptor_layout(kc: bytes, md_free: int) -> None:
+    """apple_usb_rk3588.cpp's retarget() uses IOMemoryDescriptor::_ranges at +96. IOBufferMemoryDescriptor::free reads
+    _flags (+32) and _ranges, and frees the latter when kIOMemoryAsReference (bit 8) is set."""
+    words = [u32(kc, md_free + i) for i in range(0, 0x180, 4)]
+    if LDR_X19_X0_96 not in words or LDR_W24_X0_32 not in words or not any(w & 0xFFF8001F == TBZ_W24_8 for w in words):
+        raise RuntimeError("IOBufferMemoryDescriptor's layout is not the expected one")
+
+
+def check_command_layout(kc: bytes, syms: dict[str, int]) -> None:
+    """malum_apple_usb_command() replaces AppleUSBXHCIRequestPool::allocateDMACommand: the controller is at +96, and bit 0 of
+    the byte at +56 says that the pool's requests have no data. malum_apple_usb_synchronize() reads the copy at +144 of
+    AppleUSBHostControllerDMACommand, where setMemoryDescriptor puts what createCopyBuffer returned."""
+    pool = [u32(kc, syms[ALLOCATE_COMMAND] + i) for i in range(0, 0x80, 4)]
+    synchronize = [u32(kc, syms["__ZN32AppleUSBHostControllerDMACommand11synchronizeEj"] + i) for i in range(0, 0x40, 4)]
+    if LDR_X0_X0_96 not in pool or LDRB_W8_X19_56 not in pool or LDR_X8_X20_144 not in synchronize:
+        raise RuntimeError("AppleUSBXHCIRequestPool's or AppleUSBHostControllerDMACommand's layout is not the expected one")
+
+
 def apply(kc: bytearray, ref: bytes, syms: dict[str, int], set_spec: int, kext_syms: dict[str, int],
-          rx_lo: int, rx_hi: int) -> list[str]:
+          rx_lo: int, rx_hi: int, board: Board = RP1) -> list[str]:
     """Patch kc in place. ref is the unmodified reference kernelcache, used for the layout check."""
     check_iodmacommand_layout(ref, set_spec, syms["__ZN12IODMACommand7prepareEyybb"])
     check_pcidevice_layout(ref, syms[RESOLVE_LEGACY], syms[SET_DEVICE_INTERRUPTS])
     check_perfop_noop(ref, syms[PERFORM_OPERATION])
+    if board.words:
+        check_descriptor_layout(ref, syms["__ZN24IOBufferMemoryDescriptor4freeEv"])
+        check_command_layout(ref, syms)
     log: list[str] = []
 
-    for p in BRANCH_PATCHES:
+    for p in board.branches:
         site = set_spec if p.target == SET_SPECIFICATION else syms[p.target]
         hook = kext_syms[p.hook]
         cur = u32(kc, site)
@@ -228,13 +343,27 @@ def apply(kc: bytearray, ref: bytes, syms: dict[str, int], set_spec: int, kext_s
         struct.pack_into("<I", kc, site - VIRT_BASE, enc_b(site, hook))
         log.append(f"b  {site:#x} -> {p.hook}")
 
-    for p in GOT_PATCHES:
+    for p in board.gots:
         want, wrapper = syms[p.imported], kext_syms[p.wrapper]
         hits = [s for s in got_slots(kc, p.bundle)
-                if struct.unpack_from("<Q", kc, s - VIRT_BASE)[0] in (want, wrapper)]
+                if got_target(struct.unpack_from("<Q", kc, s - VIRT_BASE)[0]) in (want, wrapper)]
         if len(hits) != 1:
             raise RuntimeError(f"{p.bundle}: expected one GOT slot for {p.imported}, found {len(hits)}")
-        struct.pack_into("<Q", kc, hits[0] - VIRT_BASE, wrapper)
+        at = hits[0] - VIRT_BASE
+        struct.pack_into("<Q", kc, at, got_word(struct.unpack_from("<Q", kc, at)[0], wrapper))
         log.append(f"got {hits[0]:#x} {p.bundle} -> {p.wrapper}")
+
+    for p in board.words:
+        start, form = syms[p.function], f"<{len(p.old)}I"
+        # Found in the unmodified kernelcache, so that it can be applied again.
+        sites = [va for va in range(start, function_end(syms, start), 4)
+                 if struct.unpack_from(form, ref, va - VIRT_BASE) == p.old]
+        if len(sites) != p.count:
+            raise RuntimeError(f"{p.function}: expected {p.count} of {p.old[0]:#010x}, found {len(sites)}")
+        for va in sites:
+            if struct.unpack_from(form, kc, va - VIRT_BASE) not in (p.old, p.new):
+                raise RuntimeError(f"unexpected instructions at {va:#x}")
+            struct.pack_into(form, kc, va - VIRT_BASE, *p.new)
+            log.append(f"{p.new[-1]:#010x} at {va:#x}")
     log.extend(widen_barriers(kc, syms))
     return log

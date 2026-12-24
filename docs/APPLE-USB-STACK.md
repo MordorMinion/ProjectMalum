@@ -3,8 +3,9 @@
 Status: **works on hardware for full-speed HID.** On a Pi 5 an A4Tech keyboard/mouse receiver (`09da:7296`,
 12 Mb/s) enumerates through `AppleUSBXHCIPCI`. `AppleUSBHostCompositeDevice` selects its configuration, and the
 DriverKit `AppleUserUSBHostHIDDevice` binds all three interfaces, which show up as two keyboards and a mouse.
-Not yet tried on Malum: high-speed and SuperSpeed devices, hubs, storage, audio and video. The code lives in
-`malum-kext/apple_usb.cpp`, `apple_usb_bridge.hpp`, `xhci_handoff.hpp`, `rp1_msi.cpp`, `apple_usb_patches.py`
+Not yet tried on the Pi with Malum: high-speed and SuperSpeed devices, hubs, storage, audio and video; the first four work
+on an [RK3588](#rk3588-orange-pi-5-plus). The code lives in
+`malum-kext/apple_usb.cpp`, `apple_usb_rp1.cpp`, `apple_usb_bridge.hpp`, `xhci_handoff.hpp`, `rp1_msi.cpp`, `apple_usb_patches.py`
 and `apple_usb_dt.py`.
 
 Pectin adapted this design in its PR #19 (Cosmo, `0fdb947`) and replaced its own USB host stack with it; Pectin
@@ -243,6 +244,38 @@ patches to an already patched kernelcache is accepted.
 | GOT slots in the table above | the import's address | the wrapper's address |
 
 `bti` and `pacibsp` are hints and do nothing on the Cortex-A76, so skipping them is safe.
+
+## RK3588 (Orange Pi 5 Plus)
+
+The same bridge and hooks drive the RK3588's USB 3 controllers. Works on hardware with a NanoKVM behind the board's two hubs:
+USB 2 and SuperSpeed hubs, high-speed keyboard, mice and disk (reading, writing, plugging out and in). Not tried: isochronous
+transfers (audio, cameras), SuperSpeed devices other than the hub, USB networking, low and full speed.
+
+```
+build_malum_kext.py --nvme-only --apple-usb ... --build-dir B
+pack_rk3588.py --high-memory --apple-usb B/apple_usb.json --extra-args "malum_xhci_bar=0xfc400000 malum_usb_dma=0x52000000 ..."
+```
+
+The code is split: `apple_usb.cpp` for both boards, `apple_usb_rp1.cpp` and `apple_usb_rk3588.cpp` for what differs
+(`apple_usb_port.hpp`). `boards/rk3588-common/apple_usb.py` adds the device tree nodes. The differences:
+
+- **Interrupts** are lines of the GIC (SPI 220 to 222, level), so there is no MSI routing and no watchdog.
+- **32-bit DMA addresses.** `HCCPARAMS1.AC64` is 0 and macOS's memory begins at 4 GiB. AppleUSBXHCI has two classes for the
+  commands that map a transfer. Plain `IODMACommand`, which it takes without an IOMMU, does not work: its own double buffer
+  comes from `vm_page_alloc_list(KMA_LOMEM)`, which returns high pages here, and it copies the capacity of Apple's buffers, not
+  their length, so `readBytes` refuses. `AppleUSBHostControllerDMACommand` does it right when it gets a function that says
+  which segments the controller can use. `allocateDMACommand` is replaced so that it always gets both.
+- **The copies** come from the 64 MiB at `malum_usb_dma`: `createCopyBuffer` returns an `IOBufferMemoryDescriptor` that was
+  pointed to that memory (`initWithOptions` with a physical range, and a cloned vtable for `getBytesNoCopy`). Apple's
+  `synchronize` copies but does no cache maintenance, so a hook does it before and after.
+- **Rings and contexts** come from the same area, write-combined, by the same trick with
+  `AppleUSBHostDMABufferMemoryDescriptor`. Nothing has to be added to addresses, so `getPhysicalAddress` stays as it is.
+- **One interrupter.** AppleUSBXHCI wants three (commands and ports, transfers, isochronous). It skips those that do not
+  exist, and `primaryInterrupt` handles transfer events too. The check in `start` is passed over, and the interrupter target
+  in the TRBs that the three `prepare` functions build is 0.
+
+The USB-C port's controller (`0xfc000000`) is left alone: as a host it would have to supply 5 V, which needs the CC detection
+of the FUSB302 first. The two USB 2 ports have EHCI and OHCI controllers. AppleUSBEHCI is not in the vma2 kernelcache.
 
 ## Reading a boot log
 

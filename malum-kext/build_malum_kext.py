@@ -132,6 +132,8 @@ SOURCES = [
     "hdmi_audio_rk3588.cpp",
     "hdmi_audio_engine.cpp",
     "apple_usb.cpp",
+    "apple_usb_rp1.cpp",
+    "apple_usb_rk3588.cpp",
     "rp1_bus.cpp",
     "rp1_msi.cpp",
     "serial_pl011.cpp",
@@ -145,8 +147,8 @@ SOURCES = [
 ]
 
 # Two files with the same functions, each for one kind of kernel: with and without --nvme-only.
-NVME_ONLY_SOURCES = {"hdmi_audio_rk3588.cpp"}
-PI5_ONLY_SOURCES = {"hdmi_audio_hw.cpp"}
+NVME_ONLY_SOURCES = {"hdmi_audio_rk3588.cpp", "apple_usb_rk3588.cpp"}
+PI5_ONLY_SOURCES = {"hdmi_audio_hw.cpp", "apple_usb_rp1.cpp"}
 
 # Per-file optimisation policy (all units also pass -fno-unroll-loops):
 # - -O2 for hot-path block I/O, Ethernet, xHCI, and SDHCI.
@@ -160,6 +162,8 @@ SPEED_OPT_SOURCES: frozenset[str] = frozenset({
     "usb_storage_rp1.cpp",
     "xhci_rp1.cpp",
     "apple_usb.cpp",
+    "apple_usb_rp1.cpp",
+    "apple_usb_rk3588.cpp",
 })
 
 COMPACT_OPT_SOURCES: frozenset[str] = frozenset({
@@ -819,7 +823,8 @@ def main() -> None:
         import apple_usb_patches
         set_spec = gen_vma2_kpi.find_iodmacommand_set_specification(ref, kc_syms)
         for line in apple_usb_patches.apply(kc, ref, kc_syms, set_spec, syms,
-                                            KEXT_RX_VA, KEXT_RX_VA + KEXT_RX_MAX):
+                                            KEXT_RX_VA, KEXT_RX_VA + KEXT_RX_MAX,
+                                            apple_usb_patches.RK3588 if args.nvme_only else apple_usb_patches.RP1):
             print(f"[PI5-KEXT] apple-usb {line}")
         layout = {"msi_frame_va": hex(syms["malum_apple_usb_msi_frame"])}
         (build / "apple_usb.json").write_text(json.dumps(layout, indent=2) + "\n")

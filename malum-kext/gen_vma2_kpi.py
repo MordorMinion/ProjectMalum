@@ -298,6 +298,15 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_AppleVirtualPlatformPCIEInterruptResolver_setDeviceInterrupts",
      "__ZN41AppleVirtualPlatformPCIEInterruptResolver19setDeviceInterruptsEP9IOServicePjj"),
     ("kpi_IOSetProcessorCacheMode", "_IOSetProcessorCacheMode"),
+    # ... and on the RK3588 (apple_usb_rk3588.cpp)
+    ("kpi_IOGeneralMemoryDescriptor_initWithOptions",
+     "__ZN25IOGeneralMemoryDescriptor15initWithOptionsEPvjjP4taskjP8IOMapper"),
+    ("kpi_AppleUSBHostControllerDMACommand_withService",
+     "__ZN32AppleUSBHostControllerDMACommand11withServiceEPFbP12IODMACommandNS0_9Segment64EPvjEPFbP8OSObjectS2_jbE"
+     "P22AppleUSBHostControllerNS0_14MappingOptionsES3_"),
+    ("kpi_AppleUSBHostControllerDMACommand_synchronize", "__ZN32AppleUSBHostControllerDMACommand11synchronizeEj"),
+    ("kpi_vtable_IOBufferMemoryDescriptor", "__ZTV24IOBufferMemoryDescriptor"),
+    ("kpi_vtable_AppleUSBHostDMABufferMemoryDescriptor", "__ZTV37AppleUSBHostDMABufferMemoryDescriptor"),
     ("kpi_ml_static_ptovirt", "_ml_static_ptovirt"),
     ("kpi_IOMemoryDescriptor_performOperation", "__ZN18IOMemoryDescriptor16performOperationEjyy"),
     ("kpi_kernel_task", "_kernel_task"),
@@ -1018,6 +1027,8 @@ def main() -> None:
             ("kSlotMfbSetDigitalOutMode", 291),
             ("kSlotMfbHotPlugNotify", 382),
             ("kSlotMdGetPhysicalSegment", 43), ("kSlotMdGetLength", 62),
+            ("kSlotMdGetBytes", 97), ("kSlotMdGetBytesRange", 98),
+            ("kVtableSlotsIOBufferMemoryDescriptor", 100), ("kVtableSlotsAppleUSBHostDMABuffer", 101),
         ]
         hpp_lines = [
             "#pragma once",
@@ -1099,6 +1110,8 @@ def main() -> None:
     vt_apd = vtable_slots(raw, syms["__ZTV20AppleParavirtDisplay"])
     vt_avt = vtable_slots(raw, syms["__ZTV22IOAVVideoTimingElement"])
     vt_gmd = vtable_slots(raw, syms["__ZTV25IOGeneralMemoryDescriptor"])
+    vt_bmd = vtable_slots(raw, syms["__ZTV24IOBufferMemoryDescriptor"])
+    vt_dmabuf = vtable_slots(raw, syms["__ZTV37AppleUSBHostDMABufferMemoryDescriptor"])
 
     slot_constants: list[tuple[str, int]] = [
         # Vtable slot counts (excluding the 2 header words)
@@ -1363,6 +1376,11 @@ def main() -> None:
         # IOMemoryDescriptor (apple_usb.cpp incoherent-IO walk)
         ("kSlotMdGetPhysicalSegment", find_slot(vt_gmd, addr2sym, "18getPhysicalSegmentEyPyj")),
         ("kSlotMdGetLength", find_slot(vt_gmd, addr2sym, "18IOMemoryDescriptor9getLengthEv")),
+        # IOBufferMemoryDescriptor and AppleUSBHostDMABufferMemoryDescriptor (apple_usb_rk3588.cpp)
+        ("kSlotMdGetBytes", find_slot_exact(vt_bmd, addr2sym, "__ZN24IOBufferMemoryDescriptor14getBytesNoCopyEv")),
+        ("kSlotMdGetBytesRange", find_slot_exact(vt_bmd, addr2sym, "__ZN24IOBufferMemoryDescriptor14getBytesNoCopyEmm")),
+        ("kVtableSlotsIOBufferMemoryDescriptor", len(vt_bmd)),
+        ("kVtableSlotsAppleUSBHostDMABuffer", len(vt_dmabuf)),
     ]
 
     hpp_lines = [
