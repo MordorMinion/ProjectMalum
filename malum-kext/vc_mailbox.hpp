@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::fan {
+namespace malum::fan {
 /* Pi 5 fan header: RP1 PWM1 channel 3 on GPIO45 (needs RP1 BAR1, i.e. after Ethernet). Picks the
  * mode from the malum_fan= boot-arg (frosty|quiet|pios|max), else frosty when overclocked, else pios. */
 bool init() noexcept;
@@ -26,9 +26,9 @@ struct Telemetry {
 /* Called by the thermal watchdog every fanctl::kPollMs; temp_ok is false when the read failed. */
 Sample update(bool temp_ok, uint32_t temp_millic, uint32_t now_ms, bool throttled) noexcept;
 void query_telemetry(Telemetry &out) noexcept;
-} // namespace ravyn::fan
+} // namespace malum::fan
 
-namespace ravyn::mbox {
+namespace malum::mbox {
 
 /* Clock IDs defined by Raspberry Pi firmware Property Mailbox protocol */
 inline constexpr uint32_t kClkArm = 3u;
@@ -144,4 +144,4 @@ struct CpuDvfsStatus {
 void cpu_dvfs_start() noexcept;
 void cpu_dvfs_status(CpuDvfsStatus &out) noexcept;
 
-} // namespace ravyn::mbox
+} // namespace malum::mbox

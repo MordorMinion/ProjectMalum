@@ -810,7 +810,7 @@ void emit_prog_c(std::ostream &os, const CompiledProg &p) {
         os << (i ? "," : "") << buf;
     }
     os << "};\n";
-    os << "static const RavynV3dShaderBlob kSh_" << p.name << " = {\n"
+    os << "static const MalumV3dShaderBlob kSh_" << p.name << " = {\n"
        << "    kQpu_" << p.name << ", " << p.qpu.size() << "u,\n"
        << "    kUCont_" << p.name << ", kUData_" << p.name << ", " << p.u_contents.size() << "u,\n"
        << "    " << (int)p.threads << "u, " << (p.single_seg ? 1 : 0) << "u,\n"
@@ -1049,7 +1049,7 @@ int main(int argc, char **argv) {
        << "    uint32_t vpm_in, vpm_out, As, Ve;\n"
        << "    uint8_t num_inputs, writes_z, disable_ez, uses_center_w, lock_sb, impl_pl;\n"
        << "    uint8_t vattr_sizes[4];\n"
-       << "} RavynV3dShaderBlob;\n\n";
+       << "} MalumV3dShaderBlob;\n\n";
     /* Also emit the exact QUNIFORM enum constants used in our shaders! */
     os << "enum {\n"
        << "    RV_QUNIFORM_CONSTANT = " << (int)QUNIFORM_CONSTANT << ",\n"

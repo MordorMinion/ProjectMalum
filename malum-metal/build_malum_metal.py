@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds the Universal (arm64 + arm64e USERLAND24) RavynV3DMetal.bundle Metal plugin."""
+"""Builds the Universal (arm64 + arm64e USERLAND24) MalumV3DMetal.bundle Metal plugin."""
 import glob
 import os
 import hashlib
@@ -13,7 +13,7 @@ SCRATCH = Path(os.environ.get("MALUM_OUT_DIR", "build/malum-metal"))
 WORK = Path("/tmp/m27_metal_v3")
 INC = WORK / "inc"
 TBD = WORK / "tbd"
-BUNDLE = SCRATCH / "RavynV3DMetal.bundle"
+BUNDLE = SCRATCH / "MalumV3DMetal.bundle"
 # Debian/Pi OS ship ld64.lld only under /usr/lib/llvm-N/bin
 LD64 = shutil.which("ld64.lld") or next(iter(sorted(glob.glob("/usr/lib/llvm-*/bin/ld64.lld"), reverse=True)), "ld64.lld")
 INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
@@ -23,13 +23,13 @@ INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleExecutable</key>
-    <string>RavynV3DMetal</string>
+    <string>MalumV3DMetal</string>
     <key>CFBundleIdentifier</key>
-    <string>com.ravynos.RavynV3DMetal</string>
+    <string>com.malum.MalumV3DMetal</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>RavynV3DMetal</string>
+    <string>MalumV3DMetal</string>
     <key>CFBundlePackageType</key>
     <string>BNDL</string>
     <key>CFBundleShortVersionString</key>
@@ -37,7 +37,7 @@ INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
     <key>CFBundleVersion</key>
     <string>27</string>
     <key>NSPrincipalClass</key>
-    <string>RavynV3DMTLDevice</string>
+    <string>MalumV3DMTLDevice</string>
 </dict>
 </plist>
 """
@@ -346,16 +346,16 @@ size_t strlen(const char *s);
     res_inc = f"{res_dir}/include"
 
     src = SRC_M.read_text()
-    old_guard = 'if (prog && strcmp(prog, "WindowServer") == 0 && !getenv("RAVYN_METAL_WS")) {'
-    new_guard = 'if (prog && strcmp(prog, "WindowServer") == 0 && getenv("RAVYN_NO_METAL_WS")) {'
+    old_guard = 'if (prog && strcmp(prog, "WindowServer") == 0 && !getenv("MALUM_METAL_WS")) {'
+    new_guard = 'if (prog && strcmp(prog, "WindowServer") == 0 && getenv("MALUM_NO_METAL_WS")) {'
     if old_guard in src:
         src = src.replace(old_guard, new_guard, 1)
-    patched_m = WORK / "RavynV3DMetal_m27.m"
+    patched_m = WORK / "MalumV3DMetal_m27.m"
     patched_m.write_text(src)
 
-    obj = WORK / "RavynV3DMetal.arm64.o"
-    arm64_bin = WORK / "RavynV3DMetal.arm64"
-    arm64e_bin = WORK / "RavynV3DMetal.arm64e"
+    obj = WORK / "MalumV3DMetal.arm64.o"
+    arm64_bin = WORK / "MalumV3DMetal.arm64"
+    arm64e_bin = WORK / "MalumV3DMetal.arm64e"
 
     subprocess.run([
         "clang", "-target", "arm64-apple-macos15.0", "-x", "objective-c",
@@ -386,7 +386,7 @@ size_t strlen(const char *s);
         shutil.rmtree(BUNDLE)
     (BUNDLE / "Contents/MacOS").mkdir(parents=True)
     (BUNDLE / "Contents/Info.plist").write_text(INFO_PLIST)
-    binary = BUNDLE / "Contents/MacOS/RavynV3DMetal"
+    binary = BUNDLE / "Contents/MacOS/MalumV3DMetal"
     make_universal(arm64_bin, arm64e_bin, binary)
     binary.chmod(0o755)
 

@@ -3,9 +3,9 @@
 
 #include <stdint.h>
 
-namespace ravyn::rtc {
+namespace malum::rtc {
 
 /* epoch: seconds since 1970 at about the time of boot, from the loader. */
 bool register_boot_clock(uint64_t epoch) noexcept;
 
-} // namespace ravyn::rtc
+} // namespace malum::rtc

@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-namespace ravyn::sdio {
+namespace malum::sdio {
 
 struct CardInfo {
     uint16_t vendor_id;
@@ -44,4 +44,4 @@ bool set_func_block_size(uint8_t func, uint16_t block_size) noexcept;
 // Read SDIO card interrupt pending state (SDHCI Normal Interrupt Status bit 8).
 bool card_irq_pending() noexcept;
 
-} // namespace ravyn::sdio
+} // namespace malum::sdio

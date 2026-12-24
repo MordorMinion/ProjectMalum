@@ -1,11 +1,11 @@
 /* Apple's own USB stack on the RP1 xHCI controllers: the kext side of docs/APPLE-USB-STACK.md.
  *
  * build_malum_kext.py --apple-usb redirects these kernelcache sites here:
- *   - AppleVirtualPlatformPCIE config accessors   -> ravyn_apple_usb_cfg_*      (emulated config space)
- *   - ...InterruptResolver::resolvePCIInterrupt     -> ravyn_apple_usb_resolve_irq
- *   - AppleUSBXHCIPCI::start                        -> ravyn_apple_usb_xhcipci_start_hook
- *   - IODMACommand setSpecification/prepare/complete -> ravyn_apple_usb_{setspec,prepare,complete}_hook
- *   - IOMemoryDescriptor::performOperation          -> ravyn_apple_usb_perfop_hook (real incoherent-IO ops)
+ *   - AppleVirtualPlatformPCIE config accessors   -> malum_apple_usb_cfg_*      (emulated config space)
+ *   - ...InterruptResolver::resolvePCIInterrupt     -> malum_apple_usb_resolve_irq
+ *   - AppleUSBXHCIPCI::start                        -> malum_apple_usb_xhcipci_start_hook
+ *   - IODMACommand setSpecification/prepare/complete -> malum_apple_usb_{setspec,prepare,complete}_hook
+ *   - IOMemoryDescriptor::performOperation          -> malum_apple_usb_perfop_hook (real incoherent-IO ops)
  *   - USB kexts' GOT imports of OutputHost64, getPhysicalAddress and the DMA buffer allocator
  * apple_usb_dt.py adds the /arm-io/pcie node that makes AppleVirtualPlatformPCIE match at all; without
  * it none of this code runs. */
@@ -22,18 +22,18 @@ uint64_t kpi_IOMemoryDescriptor_getPhysicalAddress(void *md);
 void *kpi_AppleUSBHostDMABufferMemoryDescriptor_inTaskWithOptions(void *task, uint32_t options,
                                                                   size_t capacity, size_t alignment,
                                                                   uint32_t address_bits, void *mapper);
-ravyn::IOReturn kpi_IOSetProcessorCacheMode(ravyn::task_t task, uintptr_t address, uint64_t length,
+malum::IOReturn kpi_IOSetProcessorCacheMode(malum::task_t task, uintptr_t address, uint64_t length,
                                             uint32_t cache_mode);
-extern ravyn::task_t kpi_kernel_task;
+extern malum::task_t kpi_kernel_task;
 uintptr_t kpi_ml_static_ptovirt(uint64_t paddr);
 uint64_t kpi_AppleUSBHostDMABufferMemoryDescriptor_getPhysicalSegment(void *md, uint64_t offset,
                                                                       uint64_t *length, uint32_t options);
-ravyn::IOReturn kpi_AppleVirtualPlatformPCIEInterruptResolver_setDeviceInterrupts(void *resolver, void *nub,
+malum::IOReturn kpi_AppleVirtualPlatformPCIEInterruptResolver_setDeviceInterrupts(void *resolver, void *nub,
                                                                                   uint32_t *vectors,
                                                                                   uint32_t count);
 }
 
-namespace ravyn::apple_usb {
+namespace malum::apple_usb {
 namespace {
 
 constexpr uint16_t kVendorRaspberryPi = 0x1de4u;
@@ -166,7 +166,7 @@ void cfg_write(uint32_t space, uint32_t offset, uint32_t width, uint32_t value) 
     const uint32_t cmd = cfg_get(*c, 0x04u, 2u);
     const uint32_t bar = cfg_get(*c, 0x10u, 4u);
     if (cmd != old_cmd || (bar != old_bar && bar != 0xFFF00000u)) {
-        klog("[RAVYN-AUSB] 00:%02x.0 cmd %#06x bar0 %#010x\n", a.dev, cmd, bar);
+        klog("[MALUM-AUSB] 00:%02x.0 cmd %#06x bar0 %#010x\n", a.dev, cmd, bar);
     }
 }
 
@@ -190,7 +190,7 @@ void dump_state(uint32_t c, uint32_t ms) {
     const Controller &hc = g_hc[c];
     const MmioRegion &m = hc.mmio;
     const uint32_t ir0 = hc.rt_off + 0x20u;
-    klog("[RAVYN-AUSB] t=%ums xHCI%u cmd %#x sts %#x dcbaap %#llx iman %#x erdp %#llx portsc %#x %#x %#x "
+    klog("[MALUM-AUSB] t=%ums xHCI%u cmd %#x sts %#x dcbaap %#llx iman %#x erdp %#llx portsc %#x %#x %#x "
          "pends %u\n",
          ms, c, m.rd32(hc.op_off), m.rd32(hc.op_off + 4u),
          static_cast<unsigned long long>(rd64(m, hc.op_off + 0x30u)), m.rd32(ir0),
@@ -232,7 +232,7 @@ void bring_up() {
         (rc.rd32(platform::kPcieMiscPcieStatus) & 0x30u) == 0x30u) {
         platform::configure_bcm2712_inbound_dma(rc);
     } else {
-        klog("[RAVYN-AUSB] PCIe2 link to RP1 is down; controllers cannot DMA\n");
+        klog("[MALUM-AUSB] PCIe2 link to RP1 is down; controllers cannot DMA\n");
     }
 
     for (uint32_t c = 0; c < kFunctions; ++c) {
@@ -241,7 +241,7 @@ void bring_up() {
         const uint32_t cap0 = hc.mmio.rd32(0x00u);
         const uint32_t caplen = cap0 & 0xFFu;
         if (caplen < 0x20u || caplen > 0x80u || (cap0 >> 16) == 0u || (cap0 >> 16) == 0xFFFFu) {
-            klog("[RAVYN-AUSB] xHCI%u @ %#llx not responding (cap0 %#010x)\n", c,
+            klog("[MALUM-AUSB] xHCI%u @ %#llx not responding (cap0 %#010x)\n", c,
                  static_cast<unsigned long long>(kControllers[c].phys), cap0);
             continue;
         }
@@ -269,14 +269,14 @@ void bring_up() {
             kpi_IOSleep(1u);
         }
         hc.online = true;
-        klog("[RAVYN-AUSB] xHCI%u @ %#llx DWC3 %#010x xHCI %#06x -> INTID %u (polled); USBSTS %#x -> "
+        klog("[MALUM-AUSB] xHCI%u @ %#llx DWC3 %#010x xHCI %#06x -> INTID %u (polled); USBSTS %#x -> "
              "%#x after reset (%u ms)\n",
              c, static_cast<unsigned long long>(kControllers[c].phys), snpsid, cap0 >> 16,
              kControllers[c].intid, sts0, hc.mmio.rd32(caplen + 0x04u), ms);
     }
 
     if (!g_gicd.map(kGicdPhys, 0x1000u)) {
-        klog("[RAVYN-AUSB] cannot map GICD; no USB interrupts\n");
+        klog("[MALUM-AUSB] cannot map GICD; no USB interrupts\n");
         return;
     }
     kpi_IOCreateThread(poll_irqs, nullptr);
@@ -325,7 +325,7 @@ void make_uncached(void *md, size_t capacity) {
     const uint64_t len =
         (static_cast<uint64_t>(capacity) + kHostPageSize - 1u) & ~(static_cast<uint64_t>(kHostPageSize) - 1u);
     if (!va || (addr & (kHostPageSize - 1u)) != 0u || len == 0u) {
-        klog("[RAVYN-AUSB] DMA buffer %p (%#llx B) not page-granular; left cacheable\n", va,
+        klog("[MALUM-AUSB] DMA buffer %p (%#llx B) not page-granular; left cacheable\n", va,
              static_cast<unsigned long long>(capacity));
         return;
     }
@@ -339,7 +339,7 @@ void make_uncached(void *md, size_t capacity) {
     const IOReturn ret = kpi_IOSetProcessorCacheMode(kpi_kernel_task, addr, len, kIOWriteCombineCache);
     dcache_clean_invalidate(addr, len);
     if (ret != kIOReturnSuccess) {
-        klog("[RAVYN-AUSB] DMA buffer %p pa %#llx +%#llx -> write-combine: %#x\n", va,
+        klog("[MALUM-AUSB] DMA buffer %p pa %#llx +%#llx -> write-combine: %#x\n", va,
              static_cast<unsigned long long>(kpi_IOMemoryDescriptor_getPhysicalAddress(md)),
              static_cast<unsigned long long>(len), static_cast<uint32_t>(ret));
     }
@@ -357,46 +357,46 @@ bool selected() noexcept {
     return true;
 }
 
-} // namespace ravyn::apple_usb
+} // namespace malum::apple_usb
 
-using namespace ravyn;
-using namespace ravyn::apple_usb;
+using namespace malum;
+using namespace malum::apple_usb;
 
 /* Referenced only by address: the DT points the GIC's reg[2] and the bridge's ECAM reg at this page. */
 extern "C" __attribute__((section(".rodata.malum_msi_frame"), aligned(4096), used))
-const uint32_t ravyn_apple_usb_msi_frame[1024] = {0u, 0u, kMsiTyper};
+const uint32_t malum_apple_usb_msi_frame[1024] = {0u, 0u, kMsiTyper};
 
 #define MALUM_HOOK __attribute__((section(".text.malum_hooks"), used))
 
 /* AppleVirtualPlatformPCIE::configRead{32,16,8} and configWrite{32,16,8}
  * (this, IOPCIAddressSpace, UInt8 offset[, value]). Narrow results are returned zero-extended to 32 bits. */
-extern "C" MALUM_HOOK uint32_t ravyn_apple_usb_cfg_read32(void *, uint32_t space, uint32_t offset) {
+extern "C" MALUM_HOOK uint32_t malum_apple_usb_cfg_read32(void *, uint32_t space, uint32_t offset) {
     return cfg_read(space, offset & 0xFCu, 4u);
 }
-extern "C" MALUM_HOOK uint32_t ravyn_apple_usb_cfg_read16(void *, uint32_t space, uint32_t offset) {
+extern "C" MALUM_HOOK uint32_t malum_apple_usb_cfg_read16(void *, uint32_t space, uint32_t offset) {
     return cfg_read(space, offset & 0xFEu, 2u);
 }
-extern "C" MALUM_HOOK uint32_t ravyn_apple_usb_cfg_read8(void *, uint32_t space, uint32_t offset) {
+extern "C" MALUM_HOOK uint32_t malum_apple_usb_cfg_read8(void *, uint32_t space, uint32_t offset) {
     return cfg_read(space, offset & 0xFFu, 1u);
 }
-extern "C" MALUM_HOOK void ravyn_apple_usb_cfg_write32(void *, uint32_t space, uint32_t offset, uint32_t v) {
+extern "C" MALUM_HOOK void malum_apple_usb_cfg_write32(void *, uint32_t space, uint32_t offset, uint32_t v) {
     cfg_write(space, offset & 0xFCu, 4u, v);
 }
-extern "C" MALUM_HOOK void ravyn_apple_usb_cfg_write16(void *, uint32_t space, uint32_t offset, uint32_t v) {
+extern "C" MALUM_HOOK void malum_apple_usb_cfg_write16(void *, uint32_t space, uint32_t offset, uint32_t v) {
     cfg_write(space, offset & 0xFEu, 2u, v & 0xFFFFu);
 }
-extern "C" MALUM_HOOK void ravyn_apple_usb_cfg_write8(void *, uint32_t space, uint32_t offset, uint32_t v) {
+extern "C" MALUM_HOOK void malum_apple_usb_cfg_write8(void *, uint32_t space, uint32_t offset, uint32_t v) {
     cfg_write(space, offset & 0xFFu, 1u, v & 0xFFu);
 }
 
 /* IOPCIBridge::resolveLegacyInterrupts calls resolvePCIInterrupt(provider, deviceNum, pin, &irq). */
-extern "C" MALUM_HOOK IOReturn ravyn_apple_usb_resolve_irq(void *, void *, uint32_t device, uint32_t pin,
+extern "C" MALUM_HOOK IOReturn malum_apple_usb_resolve_irq(void *, void *, uint32_t device, uint32_t pin,
                                                            uint32_t *irq) {
     if (!irq) return kIOReturnBadArgument;
     const int c = pin == 0u ? controller_of(device) : -1;
     if (c < 0) return kIOReturnUnsupported;
     *irq = kControllers[c].intid;
-    klog("[RAVYN-AUSB] 00:%02x.0 INTA -> xHCI%d INTID %u\n", device, c, *irq);
+    klog("[MALUM-AUSB] 00:%02x.0 INTA -> xHCI%d INTID %u\n", device, c, *irq);
     return kIOReturnSuccess;
 }
 
@@ -412,22 +412,22 @@ static void publish_legacy_interrupt(void *nub) {
     const uint32_t device = (space >> 11) & 0x1fu;
     const int c = controller_of(device);
     if (c < 0) {
-        klog("[RAVYN-AUSB] 00:%02x.0 has no controller behind its BAR\n", device);
+        klog("[MALUM-AUSB] 00:%02x.0 has no controller behind its BAR\n", device);
         return;
     }
     uint32_t vector = kControllers[c].intid;
     const IOReturn r =
         kpi_AppleVirtualPlatformPCIEInterruptResolver_setDeviceInterrupts(nullptr, nub, &vector, 1u);
-    klog("[RAVYN-AUSB] 00:%02x.0 INTA -> xHCI%d INTID %u: %#x\n", device, c, vector, r);
+    klog("[MALUM-AUSB] 00:%02x.0 INTA -> xHCI%d INTID %u: %#x\n", device, c, vector, r);
 }
 
-extern "C" MALUM_HOOK void ravyn_apple_usb_prestart(void *, void *provider) {
+extern "C" MALUM_HOOK void malum_apple_usb_prestart(void *, void *provider) {
     if (__atomic_load_n(&g_init_state, __ATOMIC_ACQUIRE) != 2u) {
         uint32_t idle = 0u;
         if (__atomic_compare_exchange_n(&g_init_state, &idle, 1u, false, __ATOMIC_ACQ_REL,
                                         __ATOMIC_ACQUIRE)) {
-            klog("[RAVYN-AUSB] Apple USB stack on RP1 (msi frame %p)\n",
-                 static_cast<const void *>(ravyn_apple_usb_msi_frame));
+            klog("[MALUM-AUSB] Apple USB stack on RP1 (msi frame %p)\n",
+                 static_cast<const void *>(malum_apple_usb_msi_frame));
             bring_up();
             __atomic_store_n(&g_init_state, 2u, __ATOMIC_RELEASE);
         } else {
@@ -442,7 +442,7 @@ extern "C" MALUM_HOOK void ravyn_apple_usb_prestart(void *, void *provider) {
  * This runs for every segment prepare() generates. IODMACommand's own synchronize goes through cache
  * routines that are no-ops on this coherent-platform kernel, so clean+invalidate the segment here, through
  * the physical aperture, before the controller sees it. */
-extern "C" MALUM_HOOK bool ravyn_apple_usb_output_host64(void *target, uint64_t address, uint64_t length,
+extern "C" MALUM_HOOK bool malum_apple_usb_output_host64(void *target, uint64_t address, uint64_t length,
                                                          void *segments, uint32_t index) {
     dcache_maintain_phys(address & ~platform::kRp1DmaWindowBase, length, true);
     return kpi_IODMACommand_OutputHost64(target, address | platform::kRp1DmaWindowBase, length, segments,
@@ -450,11 +450,11 @@ extern "C" MALUM_HOOK bool ravyn_apple_usb_output_host64(void *target, uint64_t 
 }
 
 /* IOMemoryDescriptor::performOperation for kIOMemoryIncoherentIOFlush (1) and kIOMemoryIncoherentIOStore
- * (2), reached from ravyn_apple_usb_perfop_hook. This kernel implements both as a bare `dsb sy`, so
+ * (2), reached from malum_apple_usb_perfop_hook. This kernel implements both as a bare `dsb sy`, so
  * IODMACommand's kNonCoherent prepare (store) and complete (flush) never touched the caches, and nothing
  * invalidated an IN buffer after the device wrote it. Do what xnu does on a non-coherent platform: walk the
  * CPU-physical segments and clean (store) or clean+invalidate (flush) each one. */
-extern "C" MALUM_HOOK IOReturn ravyn_apple_usb_incoherent_io(void *md, uint32_t op, uint64_t offset,
+extern "C" MALUM_HOOK IOReturn malum_apple_usb_incoherent_io(void *md, uint32_t op, uint64_t offset,
                                                              uint64_t length) {
     using GetLength = uint64_t (*)(void *);
     using GetSegment = uint64_t (*)(void *, uint64_t, uint64_t *, uint32_t);
@@ -476,12 +476,12 @@ extern "C" MALUM_HOOK IOReturn ravyn_apple_usb_incoherent_io(void *md, uint32_t 
     return kIOReturnSuccess;
 }
 
-extern "C" MALUM_HOOK uint64_t ravyn_apple_usb_get_physical_address(void *md) {
+extern "C" MALUM_HOOK uint64_t malum_apple_usb_get_physical_address(void *md) {
     const uint64_t pa = kpi_IOMemoryDescriptor_getPhysicalAddress(md);
     return pa != 0u ? (pa | platform::kRp1DmaWindowBase) : 0u;
 }
 
-extern "C" MALUM_HOOK void *ravyn_apple_usb_dma_buffer(void *task, uint32_t options, size_t capacity,
+extern "C" MALUM_HOOK void *malum_apple_usb_dma_buffer(void *task, uint32_t options, size_t capacity,
                                                        size_t alignment, uint32_t address_bits,
                                                        void *mapper) {
     void *md = kpi_AppleUSBHostDMABufferMemoryDescriptor_inTaskWithOptions(task, options, capacity, alignment,
@@ -501,10 +501,10 @@ extern "C" MALUM_HOOK void *ravyn_apple_usb_dma_buffer(void *task, uint32_t opti
 __asm__(
     ".pushsection .text.malum_hooks,\"ax\"\n"
     ".p2align 2\n"
-    ".globl ravyn_apple_usb_setspec_hook\n"
-    "ravyn_apple_usb_setspec_hook:\n"
-    "  adrp x16, ravyn_apple_usb_output_host64\n"
-    "  add  x16, x16, :lo12:ravyn_apple_usb_output_host64\n"
+    ".globl malum_apple_usb_setspec_hook\n"
+    "malum_apple_usb_setspec_hook:\n"
+    "  adrp x16, malum_apple_usb_output_host64\n"
+    "  add  x16, x16, :lo12:malum_apple_usb_output_host64\n"
     "  cmp  x1, x16\n"
     "  b.ne 1f\n"
     "  and  w3, w3, #0xfffffff0\n"
@@ -512,22 +512,22 @@ __asm__(
     "1:\n"
     "  b    kpi_IODMACommand_setSpecification + 4\n"
     "\n"
-    ".globl ravyn_apple_usb_prepare_hook\n"
-    "ravyn_apple_usb_prepare_hook:\n"
+    ".globl malum_apple_usb_prepare_hook\n"
+    "malum_apple_usb_prepare_hook:\n"
     "  ldr  x16, [x0, #80]\n"
-    "  adrp x17, ravyn_apple_usb_output_host64\n"
-    "  add  x17, x17, :lo12:ravyn_apple_usb_output_host64\n"
+    "  adrp x17, malum_apple_usb_output_host64\n"
+    "  add  x17, x17, :lo12:malum_apple_usb_output_host64\n"
     "  cmp  x16, x17\n"
     "  b.ne 1f\n"
     "  mov  w3, #1\n"
     "1:\n"
     "  b    kpi_IODMACommand_prepare + 4\n"
     "\n"
-    ".globl ravyn_apple_usb_complete_hook\n"
-    "ravyn_apple_usb_complete_hook:\n"
+    ".globl malum_apple_usb_complete_hook\n"
+    "malum_apple_usb_complete_hook:\n"
     "  ldr  x16, [x0, #80]\n"
-    "  adrp x17, ravyn_apple_usb_output_host64\n"
-    "  add  x17, x17, :lo12:ravyn_apple_usb_output_host64\n"
+    "  adrp x17, malum_apple_usb_output_host64\n"
+    "  add  x17, x17, :lo12:malum_apple_usb_output_host64\n"
     "  cmp  x16, x17\n"
     "  b.ne 1f\n"
     "  mov  w1, #1\n"
@@ -537,19 +537,19 @@ __asm__(
     "\n"
     /* IOMemoryDescriptor::performOperation(options, offset, length): ops 1 and 2 go to the C routine above,
      * everything else to the original past its pacibsp. */
-    ".globl ravyn_apple_usb_perfop_hook\n"
-    "ravyn_apple_usb_perfop_hook:\n"
+    ".globl malum_apple_usb_perfop_hook\n"
+    "malum_apple_usb_perfop_hook:\n"
     "  sub  w16, w1, #1\n"
     "  cmp  w16, #1\n"
-    "  b.ls ravyn_apple_usb_incoherent_io\n"
+    "  b.ls malum_apple_usb_incoherent_io\n"
     "  b    kpi_IOMemoryDescriptor_performOperation + 4\n"
     "\n"
-    ".globl ravyn_apple_usb_xhcipci_start_hook\n"
-    "ravyn_apple_usb_xhcipci_start_hook:\n"
+    ".globl malum_apple_usb_xhcipci_start_hook\n"
+    "malum_apple_usb_xhcipci_start_hook:\n"
     "  stp  x29, x30, [sp, #-32]!\n"
     "  mov  x29, sp\n"
     "  stp  x0, x1, [sp, #16]\n"
-    "  bl   ravyn_apple_usb_prestart\n"
+    "  bl   malum_apple_usb_prestart\n"
     "  ldp  x0, x1, [sp, #16]\n"
     "  ldp  x29, x30, [sp], #32\n"
     "  b    kpi_AppleUSBXHCIPCI_start + 4\n"
@@ -558,8 +558,8 @@ __asm__(
          * returns the CPU physical address; plain lookups (options without kIOMemoryMapperNone 0x800 or
          * _kIOMemorySourceSegment 0x2000) feed TRB pointers, so move RAM addresses into the RP1 DMA window.
          * performOperation's cache maintenance passes those bits and must keep the real address. */
-    ".globl ravyn_apple_usb_dmabuf_segment_hook\n"
-    "ravyn_apple_usb_dmabuf_segment_hook:\n"
+    ".globl malum_apple_usb_dmabuf_segment_hook\n"
+    "malum_apple_usb_dmabuf_segment_hook:\n"
     "  stp  x29, x30, [sp, #-32]!\n"
     "  mov  x29, sp\n"
     "  str  w3, [sp, #16]\n"

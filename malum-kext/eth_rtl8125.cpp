@@ -11,7 +11,7 @@
 #include "malum_platform.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::rtl8125 {
+namespace malum::rtl8125 {
 namespace {
 
 using platform::ScopedIoLock;
@@ -622,4 +622,4 @@ bool register_ethernet_at(uint64_t bar, uint32_t unit) noexcept {
     return true;
 }
 
-} // namespace ravyn::rtl8125
+} // namespace malum::rtl8125

@@ -3,7 +3,7 @@
 #include "board_info.hpp"
 #include "vc_mailbox.hpp"
 
-namespace ravyn::status {
+namespace malum::status {
 
 struct Stages {
     bool mailbox, rtc, sd, led, nvme, v3d, accelerator, display, ethernet, fan, apple_usb, usb, wifi,
@@ -15,4 +15,4 @@ void update(bool temp_ok, uint32_t millic, bool throttle_ok, const board::Thrott
             const fan::Sample &fan) noexcept;
 bool update_pmic(const char *pmic_text) noexcept;
 
-} // namespace ravyn::status
+} // namespace malum::status

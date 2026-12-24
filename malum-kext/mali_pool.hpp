@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::mali {
+namespace malum::mali {
 
 struct Extent {
     uint64_t pa, size;
@@ -26,4 +26,4 @@ uint64_t pool_take(Pool &pool, uint64_t size, uint64_t align, uint32_t tag) noex
 Extent *pool_find(Pool &pool, uint64_t pa) noexcept;
 void pool_give(Pool &pool, uint64_t pa) noexcept;
 
-} // namespace ravyn::mali
+} // namespace malum::mali

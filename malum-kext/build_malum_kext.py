@@ -7,7 +7,7 @@ Memory placement inside dead FairPlayIOKit cipher regions (zero live symbol over
   - RW (.data + .bss)   : 0xfffffe000ad1e000 .. 0xfffffe000ad24000 ( 24 KiB max)
 
 Single-instruction hook in bsd_init:
-  - 0xfffffe000a474e8c: `bl _IOFindBSDRoot` -> `bl ravyn_pi5_before_find_bsd_root`
+  - 0xfffffe000a474e8c: `bl _IOFindBSDRoot` -> `bl malum_pi5_before_find_bsd_root`
 """
 
 from __future__ import annotations
@@ -202,7 +202,7 @@ def main() -> None:
     ld_path = build / "pi5_kext.ld"
     ld_path.write_text(f"""
 INCLUDE "{build / 'vma2_kpi_addrs.ld'}"
-ENTRY(ravyn_pi5_before_find_bsd_root)
+ENTRY(malum_pi5_before_find_bsd_root)
 SECTIONS {{
   . = {KEXT_RX_VA:#x};
   .text : ALIGN(16) {{
@@ -234,7 +234,7 @@ SECTIONS {{
     elf_path = build / elf_name
     subprocess.run(
         ["ld.lld", "-T", str(ld_path), "--gc-sections", "-z", "max-page-size=16384",
-         "-u", "ravyn_hv_vmm_present_hook",
+         "-u", "malum_hv_vmm_present_hook",
          *[str(o) for o in objs], "-o", str(elf_path)],
         check=True,
     )
@@ -268,8 +268,8 @@ SECTIONS {{
         rw_bin.unlink(missing_ok=True)
     rx_span = syms["_rx_end"] - KEXT_RX_VA
     rw_span = syms["_rw_end"] - KEXT_RW_VA
-    entry_va = syms["ravyn_pi5_before_find_bsd_root"]
-    vmm_hook_va = syms["ravyn_hv_vmm_present_hook"]
+    entry_va = syms["malum_pi5_before_find_bsd_root"]
+    vmm_hook_va = syms["malum_hv_vmm_present_hook"]
 
     assert 0 < len(rx_bytes) <= KEXT_RX_MAX and rx_span <= KEXT_RX_MAX, (
         f"RX overflow: {rx_span:#x} > {KEXT_RX_MAX:#x}"
@@ -314,7 +314,7 @@ SECTIONS {{
     ref = args.kc_ref.read_bytes()
     kc_syms, _ = gen_vma2_kpi.load_symbols(args.kc_ref)
 
-    # Patch sysctl_hv_vmm_present -> ravyn_hv_vmm_present_hook (no-op unless malum_bt=1)
+    # Patch sysctl_hv_vmm_present -> malum_hv_vmm_present_hook (no-op unless malum_bt=1)
     vmm_target_va = gen_vma2_kpi.find_sysctl_hv_vmm_present(ref, kc_syms)
     vmm_off = vmm_target_va - VIRT_BASE
     cur_vmm = struct.unpack_from("<I", kc, vmm_off)[0]
@@ -336,7 +336,7 @@ SECTIONS {{
         for line in apple_usb_patches.apply(kc, ref, kc_syms, set_spec, syms,
                                             KEXT_RX_VA, KEXT_RX_VA + KEXT_RX_MAX):
             print(f"[PI5-KEXT] apple-usb {line}")
-        layout = {"msi_frame_va": hex(syms["ravyn_apple_usb_msi_frame"])}
+        layout = {"msi_frame_va": hex(syms["malum_apple_usb_msi_frame"])}
         (build / "apple_usb.json").write_text(json.dumps(layout, indent=2) + "\n")
         print(f"[PI5-KEXT] apple-usb MSI frame @ {layout['msi_frame_va']} -> {build / 'apple_usb.json'}")
 

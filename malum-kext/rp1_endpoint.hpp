@@ -2,7 +2,7 @@
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 #include <stdint.h>
 
-namespace ravyn::rp1 {
+namespace malum::rp1 {
 
 inline constexpr uint32_t kPcieMiscPcieStatus = 0x4068u;
 inline constexpr uint32_t kPcieExtCfgIndex = 0x9000u;
@@ -67,4 +67,4 @@ template <class Registers> Endpoint discover(Registers &host) {
             uint16_t(host.rd32(0xbc) >> 16)};
 }
 
-} // namespace ravyn::rp1
+} // namespace malum::rp1

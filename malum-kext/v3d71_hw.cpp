@@ -4,7 +4,7 @@
 #include "malum_platform.hpp"
 #include "vc_mailbox.hpp"
 
-namespace ravyn::v3d {
+namespace malum::v3d {
 
 namespace {
 
@@ -211,13 +211,13 @@ bool wait_core_clear(uint32_t reg, uint32_t mask, uint32_t timeout_us) noexcept 
 bool mmu_flush_all() noexcept {
     g.hub.wr32(kMmucControl, kMmucFlush | kMmucEnable);
     if (!wait_hub_clear(kMmucControl, kMmucFlushing, 50000u)) {
-        klog("[RAVYN-V3D] MMUC flush timeout (ctrl=0x%08x)\n", g.hub.rd32(kMmucControl));
+        klog("[MALUM-V3D] MMUC flush timeout (ctrl=0x%08x)\n", g.hub.rd32(kMmucControl));
         return false;
     }
     const uint32_t ctl = g.hub.rd32(kMmuCtl);
     g.hub.wr32(kMmuCtl, ctl | kMmuCtlTlbClear);
     if (!wait_hub_clear(kMmuCtl, kMmuCtlTlbClearing, 50000u)) {
-        klog("[RAVYN-V3D] MMU TLB clear timeout (ctl=0x%08x)\n", g.hub.rd32(kMmuCtl));
+        klog("[MALUM-V3D] MMU TLB clear timeout (ctl=0x%08x)\n", g.hub.rd32(kMmuCtl));
         return false;
     }
     return true;
@@ -267,7 +267,7 @@ bool reset_after_fault_locked() noexcept {
         udelay(1u);
     }
     const bool ok = settled && program_mmu_and_irqs();
-    klog("[RAVYN-V3D] reset after fault: %s\n", ok ? "ok" : "FAILED");
+    klog("[MALUM-V3D] reset after fault: %s\n", ok ? "ok" : "FAILED");
     return ok;
 }
 
@@ -583,7 +583,7 @@ bool submit_tfu_locked(const TfuJobReq &req, uint64_t *elapsed_us) noexcept {
     g.hub.wr32(kHubIntClr, sts);
 
     if (!done || (sts & kHubIntMmuErr) != 0u) {
-        klog("[RAVYN-V3D] TFU FAIL done=%d sts=0x%08x vio=0x%08x cs=0x%08x\n",
+        klog("[MALUM-V3D] TFU FAIL done=%d sts=0x%08x vio=0x%08x cs=0x%08x\n",
                   done ? 1 : 0, sts, g.hub.rd32(kMmuVioAddr), g.hub.rd32(kTfuCs));
         return false;
     }
@@ -622,7 +622,7 @@ bool submit_csd_locked(const CsdJobReq &req, uint64_t *elapsed_us) noexcept {
     g.hub.wr32(kHubIntClr, hsts);
 
     if (!done || (csts & kIntCsdDoneV7) == 0u || (hsts & kHubIntMmuErr) != 0u) {
-        klog("[RAVYN-V3D] CSD FAIL done=%d csts=0x%08x hsts=0x%08x vio=0x%08x csd=0x%08x\n",
+        klog("[MALUM-V3D] CSD FAIL done=%d csts=0x%08x hsts=0x%08x vio=0x%08x csd=0x%08x\n",
                   done ? 1 : 0, csts, hsts, g.hub.rd32(kMmuVioAddr), g.core0.rd32(kCsdStatus));
         return false;
     }
@@ -660,7 +660,7 @@ bool submit_cl_locked(const ClJobReq &req, uint64_t *elapsed_us) noexcept {
             const uint32_t hsts = g.hub.rd32(kHubIntSts);
             if ((hsts & kHubIntMmuErr) != 0u) {
                 g.hub.wr32(kHubIntClr, hsts);
-                klog("[RAVYN-V3D] BCL MMU FAULT hsts=0x%08x vio=0x%08x ct0cs=0x%08x\n",
+                klog("[MALUM-V3D] BCL MMU FAULT hsts=0x%08x vio=0x%08x ct0cs=0x%08x\n",
                      hsts, g.hub.rd32(kMmuVioAddr), g.core0.rd32(kCleCt0Cs));
                 ok = false;
                 break;
@@ -677,7 +677,7 @@ bool submit_cl_locked(const ClJobReq &req, uint64_t *elapsed_us) noexcept {
                     if (!oom_bo) {
                         /* The binner is stalled until it gets memory; waiting out the
                          * timeout would only hide that. */
-                        klog("[RAVYN-V3D] BCL out of overflow memory (oom_count=%u)\n", oom_count);
+                        klog("[MALUM-V3D] BCL out of overflow memory (oom_count=%u)\n", oom_count);
                         ok = false;
                         break;
                     }
@@ -694,7 +694,7 @@ bool submit_cl_locked(const ClJobReq &req, uint64_t *elapsed_us) noexcept {
             udelay(1u);
         }
         if (ok && !bdone) {
-            klog("[RAVYN-V3D] BCL timeout ct0cs=0x%08x sts=0x%08x\n",
+            klog("[MALUM-V3D] BCL timeout ct0cs=0x%08x sts=0x%08x\n",
                       g.core0.rd32(kCleCt0Cs), g.core0.rd32(kCtlIntSts));
             ok = false;
         }
@@ -712,7 +712,7 @@ bool submit_cl_locked(const ClJobReq &req, uint64_t *elapsed_us) noexcept {
             const uint32_t hsts = g.hub.rd32(kHubIntSts);
             if ((hsts & kHubIntMmuErr) != 0u) {
                 g.hub.wr32(kHubIntClr, hsts);
-                klog("[RAVYN-V3D] RCL MMU FAULT hsts=0x%08x vio=0x%08x ct1cs=0x%08x\n",
+                klog("[MALUM-V3D] RCL MMU FAULT hsts=0x%08x vio=0x%08x ct1cs=0x%08x\n",
                      hsts, g.hub.rd32(kMmuVioAddr), g.core0.rd32(kCleCt1Cs));
                 ok = false;
                 break;
@@ -727,7 +727,7 @@ bool submit_cl_locked(const ClJobReq &req, uint64_t *elapsed_us) noexcept {
         }
         clean_gpu_caches();
         if (ok && !rdone) {
-            klog("[RAVYN-V3D] RCL timeout ct1cs=0x%08x sts=0x%08x\n",
+            klog("[MALUM-V3D] RCL timeout ct1cs=0x%08x sts=0x%08x\n",
                       g.core0.rd32(kCleCt1Cs), g.core0.rd32(kCtlIntSts));
             ok = false;
         }
@@ -740,7 +740,7 @@ bool submit_cl_locked(const ClJobReq &req, uint64_t *elapsed_us) noexcept {
         for (uint32_t k = 0; k < oom_count; ++k)
             destroy_bo_locked(oom_handles[k]);
     } else if (oom_count) {
-        klog("[RAVYN-V3D] leaking %u overflow BO(s): V3D did not reset\n", oom_count);
+        klog("[MALUM-V3D] leaking %u overflow BO(s): V3D did not reset\n", oom_count);
     }
     if (!ok) return false;
 
@@ -791,7 +791,7 @@ void run_boot_selftests_locked() noexcept {
             const uint32_t mbps = (dt8 > 0u) ? static_cast<uint32_t>((8ULL * kBytes * 2ULL) / dt8) : 0u;
             g.self_test_pass = (ok && mismatches == 0u) ? 1u : 0u;
             g.self_test_mbps = mbps;
-            klog("[RAVYN-V3D] TFU 1024x768 BGRA8 HW BLIT %s! err=%u 1f=%lluus 8f=%lluus (~%u MB/s)\n",
+            klog("[MALUM-V3D] TFU 1024x768 BGRA8 HW BLIT %s! err=%u 1f=%lluus 8f=%lluus (~%u MB/s)\n",
                       g.self_test_pass ? "PASS" : "FAIL", mismatches,
                       static_cast<unsigned long long>(dt_us),
                       static_cast<unsigned long long>(dt8), mbps);
@@ -856,7 +856,7 @@ void run_boot_selftests_locked() noexcept {
             const bool plausible = peak_x10 == 0u || gflops_x10 <= peak_x10;
             g.csd_self_test_pass = (ok && plausible) ? 1u : 0u;
             g.csd_gflops_x10 = plausible ? gflops_x10 : 0u;
-            klog("[RAVYN-V3D] CSD QPU FP32 self-test %s: 1d=%lluus 8d=%lluus %u.%u GFLOPS "
+            klog("[MALUM-V3D] CSD QPU FP32 self-test %s: 1d=%lluus 8d=%lluus %u.%u GFLOPS "
                  "(peak %llu.%llu @ %u MHz)%s\n",
                  g.csd_self_test_pass ? "PASS" : "FAIL", static_cast<unsigned long long>(dt_us),
                  static_cast<unsigned long long>(dt8), gflops_x10 / 10u, gflops_x10 % 10u,
@@ -920,13 +920,13 @@ bool init() noexcept {
         udelay(1u);
     }
     if (!sms_up) {
-        klog("[RAVYN-V3D] SMS power-on timeout\n");
+        klog("[MALUM-V3D] SMS power-on timeout\n");
         return false;
     }
 
     /* 4. Map HUB & CORE0 and identify silicon */
     if (!g.hub.map(kV3dHubPhys, 0x4000u) || !g.core0.map(kV3dCore0Phys, 0x6000u)) {
-        klog("[RAVYN-V3D] failed to map HUB/CORE0\n");
+        klog("[MALUM-V3D] failed to map HUB/CORE0\n");
         return false;
     }
     g.hub_ident0  = g.hub.rd32(kHubIdent0);
@@ -949,7 +949,7 @@ bool init() noexcept {
     g.va_width   = 30u + ((g.mmu_debug >> 4) & 0xfu);
     g.pa_width   = 30u + ((g.mmu_debug >> 8) & 0xfu);
 
-    klog("[RAVYN-V3D] SILICON ONLINE! HUB_ID0=0x%08x (V3D %u.%u.%u) cores=%u slices=%u "
+    klog("[MALUM-V3D] SILICON ONLINE! HUB_ID0=0x%08x (V3D %u.%u.%u) cores=%u slices=%u "
               "qpus=%u (SIMD16=%u) VA=%ub PA=%ub clk=%uMHz\n",
               g.hub_ident0, tver, rev, g.iprev, g.ncores, g.nslc, g.total_qpus,
               g.total_qpus * 16u, g.va_width, g.pa_width, v3d_actual / 1000000u);
@@ -958,7 +958,7 @@ bool init() noexcept {
 
     /* 5. Map 4 MiB flat 1-level MMU page table + 4 KiB scratch page */
     if (!g.pt_map.map(kV3dPtPhys, kV3dPtBytes) || !g.scratch_map.map(kV3dScratchPhys, 0x1000u)) {
-        klog("[RAVYN-V3D] failed to map MMU page table / scratch\n");
+        klog("[MALUM-V3D] failed to map MMU page table / scratch\n");
         return false;
     }
     g.pt = reinterpret_cast<volatile uint32_t *>(g.pt_map.raw());
@@ -968,7 +968,7 @@ bool init() noexcept {
     if (!program_mmu_and_irqs()) return false;
 
     g.online = true;
-    klog("[RAVYN-V3D] 4 MiB MMU active (pt=0x%llx scratch=0x%llx)\n",
+    klog("[MALUM-V3D] 4 MiB MMU active (pt=0x%llx scratch=0x%llx)\n",
               static_cast<unsigned long long>(kV3dPtPhys),
               static_cast<unsigned long long>(kV3dScratchPhys));
 
@@ -1240,4 +1240,4 @@ bool submit_csd(const CsdJobReq &req, uintptr_t owner, uint64_t *elapsed_us) noe
     return ok;
 }
 
-}  // namespace ravyn::v3d
+}  // namespace malum::v3d

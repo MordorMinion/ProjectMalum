@@ -10,7 +10,7 @@
 #include "pixel_rows.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::display::iomfb {
+namespace malum::display::iomfb {
 
 namespace {
 
@@ -1360,4 +1360,4 @@ void set_connected(bool connected) noexcept {
     }
 }
 
-} // namespace ravyn::display::iomfb
+} // namespace malum::display::iomfb

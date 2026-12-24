@@ -1,6 +1,6 @@
 /* en0 in the I/O Registry, for the drivers that attach their network interface with ifnet_attach().
  *
- * `RavynPi5EthernetStub` is a minimal IOEthernetInterface subclass with the board's MAC address.
+ * `MalumPi5EthernetStub` is a minimal IOEthernetInterface subclass with the board's MAC address.
  * `IOTimeSyncClockManager` derives its PTP clock identity from it and registers, which unblocks
  * `clocksyncd` -> `CAWindowServer`. Moved here from display_bcm2712.cpp. */
 
@@ -8,7 +8,7 @@
 #include "link_state.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::ethreg {
+namespace malum::ethreg {
 
 namespace {
 
@@ -64,14 +64,14 @@ bool register_en0(const uint8_t *mac, IfnetFn ifnet) noexcept {
         (krc == 0) &&
         (*reinterpret_cast<const volatile uint64_t *>(&kpi_gMetaClass_IOEthernetInterface) != 0ULL);
     if (!has_eth) {
-        klog("[RAVYN-ETH] IONetworkingFamily load rc=0x%x (skipping stub)\n", krc);
+        klog("[MALUM-ETH] IONetworkingFamily load rc=0x%x (skipping stub)\n", krc);
         return false;
     }
 
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
     const bool ok =
-        g_eth_ctrl_meta.init("RavynPi5EtherCtrl", &kpi_gMetaClass_IOService, kCtrlInstanceSize, alloc_null) &&
-        g_eth_if_meta.init("RavynPi5EthernetStub", &kpi_gMetaClass_IOEthernetInterface, kEthInstanceSize,
+        g_eth_ctrl_meta.init("MalumPi5EtherCtrl", &kpi_gMetaClass_IOService, kCtrlInstanceSize, alloc_null) &&
+        g_eth_if_meta.init("MalumPi5EthernetStub", &kpi_gMetaClass_IOEthernetInterface, kEthInstanceSize,
                            alloc_null);
     if (mod) kpi_OSMetaClass_postModLoad(mod);
     if (!ok) return false;
@@ -94,7 +94,7 @@ bool register_en0(const uint8_t *mac, IfnetFn ifnet) noexcept {
     kpi_OSMetaClass_instanceConstructed(g_eth_ctrl_meta.as_meta());
     if (!kpi_IOService_init(ctrl, nullptr)) return false;
     kpi_IORegistryEntry_setName(ctrl, "ethernet", nullptr);
-    kpi_IORegistryEntry_setPropStr(ctrl, "IOClass", "RavynPi5EtherCtrl");
+    kpi_IORegistryEntry_setPropStr(ctrl, "IOClass", "MalumPi5EtherCtrl");
     if (mac_data)
         kpi_IORegistryEntry_setPropObj(ctrl, "IOMACAddress", reinterpret_cast<OSObject *>(mac_data));
     kpi_IORegistryEntry_setPropBool(ctrl, "IOBuiltin", true);
@@ -124,7 +124,7 @@ bool register_en0(const uint8_t *mac, IfnetFn ifnet) noexcept {
     kpi_OSMetaClass_instanceConstructed(g_eth_if_meta.as_meta());
     if (!kpi_IOService_init(eth, nullptr)) return false;
     kpi_IORegistryEntry_setName(eth, "en0", nullptr);
-    kpi_IORegistryEntry_setPropStr(eth, "IOClass", "RavynPi5EthernetStub");
+    kpi_IORegistryEntry_setPropStr(eth, "IOClass", "MalumPi5EthernetStub");
     kpi_IORegistryEntry_setPropStr(eth, "BSD Name", "en0");
     kpi_IORegistryEntry_setPropU64(eth, "IOInterfaceUnit", 0ULL, 32u);
     kpi_IORegistryEntry_setPropU64(eth, "IOInterfaceType", 6ULL, 32u);
@@ -137,7 +137,7 @@ bool register_en0(const uint8_t *mac, IfnetFn ifnet) noexcept {
     if (!kpi_IOService_attach(eth, ctrl)) return false;
     kpi_IOService_start(eth, ctrl);
     kpi_IOService_registerService(eth, 0u);
-    klog("[RAVYN-ETH] en0 is in the I/O Registry (%s MAC address), for IOTimeSyncClockManager\n",
+    klog("[MALUM-ETH] en0 is in the I/O Registry (%s MAC address), for IOTimeSyncClockManager\n",
          mac ? "with its" : "without a");
     return true;
 }
@@ -150,4 +150,4 @@ void update_en0_link(bool up, uint32_t speed_mbps) noexcept {
     kpi_IORegistryEntry_setPropU64(ctrl, "IOLinkSpeed", p.speed_bps, 64u);
 }
 
-} // namespace ravyn::ethreg
+} // namespace malum::ethreg

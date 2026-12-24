@@ -1,7 +1,7 @@
 #include "mali_pool.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::mali {
+namespace malum::mali {
 
 namespace {
 constexpr uint32_t kExtents = 8192u;
@@ -48,4 +48,4 @@ void pool_give(Pool &pool, uint64_t pa) noexcept {
         pool.used[i] = pool.used[i + 1u];
 }
 
-} // namespace ravyn::mali
+} // namespace malum::mali

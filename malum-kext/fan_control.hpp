@@ -6,7 +6,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::fanctl {
+namespace malum::fanctl {
 
 enum class Mode : uint8_t { Frosty, Quiet, Pios, Max };
 
@@ -255,4 +255,4 @@ class Controller {
     uint32_t last_log_ms_ = 0;
 };
 
-} // namespace ravyn::fanctl
+} // namespace malum::fanctl

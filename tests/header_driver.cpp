@@ -122,7 +122,7 @@ struct FdtBuilder {
 };
 
 void test_serial_line() {
-    using namespace ravyn::serial;
+    using namespace malum::serial;
     // 115200 baud (rate in half-units = 230400): 50MHz / (16 * 115200) = 27.1267 -> 27*64 + 8 = 1736
     Line l{115200u * 2u, 16u, 1u, 2u, false};
     CHECK(l.valid());
@@ -166,7 +166,7 @@ void test_serial_line() {
 }
 
 void test_header_pins_and_requests() {
-    using namespace ravyn::header;
+    using namespace malum::header;
 
     CHECK(bit(0) == 1u);
     CHECK(bit(27) == (1u << 27));
@@ -287,7 +287,7 @@ void test_header_pins_and_requests() {
 }
 
 void test_i2c_transaction() {
-    using namespace ravyn::i2c;
+    using namespace malum::i2c;
 
     struct MockI2C {
         bool enabled = false;
@@ -378,7 +378,7 @@ void test_i2c_transaction() {
 }
 
 void test_spi_ssi() {
-    using namespace ravyn::spi;
+    using namespace malum::spi;
 
     CHECK(divisor(200000000u, 1000000u) == 200u);
     CHECK(divisor(200000000u, 200000000u) == 2u);
@@ -444,7 +444,7 @@ void test_spi_ssi() {
 }
 
 void test_rp1_endpoint() {
-    using namespace ravyn::rp1;
+    using namespace malum::rp1;
 
     struct MockHost {
         std::map<uint32_t, uint32_t> regs;
@@ -653,8 +653,8 @@ std::vector<uint8_t> build_header_fdt(bool en_i2c, bool en_spi, bool en_uart0, b
 }
 
 void test_header_config_and_targets() {
-    using namespace ravyn::header;
-    using ravyn::firmware::Tree;
+    using namespace malum::header;
+    using malum::firmware::Tree;
 
     // 1. All enabled, no console conflict, no pin conflict, with targets & MIP0
     {

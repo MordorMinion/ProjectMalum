@@ -1,6 +1,6 @@
 #include "mali_surface.hpp"
 
-namespace ravyn::mali {
+namespace malum::mali {
 
 namespace {
 
@@ -63,4 +63,4 @@ void surface_close(Surface &surface) noexcept {
     surface = {};
 }
 
-} // namespace ravyn::mali
+} // namespace malum::mali

@@ -6,7 +6,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::link {
+namespace malum::link {
 
 struct State {
     bool up;
@@ -99,4 +99,4 @@ constexpr RegistryLinkProps registry_link_props(bool up, uint32_t speed_mbps) no
     return {3ULL, static_cast<uint64_t>(speed_mbps) * 1000000ULL};
 }
 
-} // namespace ravyn::link
+} // namespace malum::link

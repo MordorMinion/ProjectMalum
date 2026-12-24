@@ -3,7 +3,7 @@
 #include "malum_platform.hpp"
 #include "rp1_endpoint.hpp"
 
-namespace ravyn::header {
+namespace malum::header {
 bool Interrupts::prepare(uint64_t base) noexcept {
     auto *entry = kpi_IOBSDRegistryEntryForDeviceTree(const_cast<char *>("/arm-io/rp1-msi"));
     if (!entry) return false;
@@ -75,4 +75,4 @@ bool Interrupts::route(unsigned vector, IOInterruptHandlerFn handler, void *argu
     apbs.wr32(0x808 + 4 * line, 9);
     return true;
 }
-} // namespace ravyn::header
+} // namespace malum::header

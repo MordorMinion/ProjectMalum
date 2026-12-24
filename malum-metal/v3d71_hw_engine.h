@@ -22,8 +22,8 @@ static inline void __gen_emit_reloc(void *data, const uint32_t *reloc) { (void)d
 #include "v3d71_shaders_gen.h"
 
 /* Ensure math helpers are available */
-#ifndef RAVYN_V3D_HW_PACK_MACRO
-#define RAVYN_V3D_HW_PACK_MACRO 1
+#ifndef MALUM_V3D_HW_PACK_MACRO
+#define MALUM_V3D_HW_PACK_MACRO 1
 #define V3D_EMIT(buf, pkt, name)                                               \
     for (struct V3D71_##pkt name = { V3D71_##pkt##_header },                   \
          *_once = &name; _once;                                                \
@@ -36,21 +36,21 @@ typedef struct {
     uint32_t gpuVa;
     uint64_t size;
     uint8_t *cpu;
-} RavynHwBo;
+} MalumHwBo;
 
 typedef struct {
     uint8_t *base;
     uint8_t *cur;
     uint32_t gpuBase;
     uint32_t cap;
-} RavynClStream;
+} MalumClStream;
 
 /* Packed 2D vertex: 32 bytes (pos_ndc.xy, uv.xy, color.rgba) */
 typedef struct {
     float x, y;
     float u, v;
     float r, g, b, a;
-} RavynHw2DVert;
+} MalumHw2DVert;
 
 /* Packed 3D vertex: 48 bytes (pos.xyz, normal.xyz, color.rgba, uv.xy) */
 typedef struct {
@@ -58,7 +58,7 @@ typedef struct {
     float nx, ny, nz;
     float r, g, b, a;
     float u, v;
-} RavynHw3DVert;
+} MalumHw3DVert;
 
 /* Packed 3D UBO 0: 176 bytes (44 dwords, matches gen_v3d71_shaders.cpp) */
 typedef struct {
@@ -70,7 +70,7 @@ typedef struct {
     uint32_t texH;
     uint32_t texPitchU32;
     uint32_t texFlags;
-} RavynHw3DUbo;
+} MalumHw3DUbo;
 
 /* Packed 2D UBO 0: 48 bytes (12 dwords) */
 typedef struct {
@@ -89,7 +89,7 @@ typedef struct {
         };
     };
     float    extra[4];
-} RavynHw2DUbo;
+} MalumHw2DUbo;
 
 /* Kernel ABI for Selector 11 (SUBMIT_CL_BATCH) */
 typedef struct {
@@ -104,7 +104,7 @@ typedef struct {
     uint32_t post_sync_count;
     uint32_t pre_sync_handles[32];
     uint32_t post_sync_handles[4];
-} RavynClBatchReq;
+} MalumClBatchReq;
 
 /* Kernel ABI for Selector 4 (SUBMIT_TFU) */
 typedef struct {
@@ -117,13 +117,13 @@ typedef struct {
     uint32_t ios;
     uint32_t ioc;
     uint32_t coef[4];
-} RavynTfuReq;
+} MalumTfuReq;
 
 /* Kernel ABI for Selector 5/6 (SUBMIT_CSD) */
 typedef struct {
     uint32_t cfg[7];
     uint32_t cfg7;
-} RavynCsdReq;
+} MalumCsdReq;
 
 enum {
     RV_PIPE_2D_SOLID = 0,
@@ -140,27 +140,27 @@ enum {
 };
 
 typedef struct {
-    const RavynV3dShaderBlob *cs;
-    const RavynV3dShaderBlob *vs;
-    const RavynV3dShaderBlob *fs;
+    const MalumV3dShaderBlob *cs;
+    const MalumV3dShaderBlob *vs;
+    const MalumV3dShaderBlob *fs;
     uint32_t csGpuVa;
     uint32_t vsGpuVa;
     uint32_t fsGpuVa;
-} RavynHwPipelineSlot;
+} MalumHwPipelineSlot;
 
 typedef struct {
     mach_port_t conn;
     int initialized;
 
-    RavynHwBo shaderBo;     /* 64 KiB resident QPU code */
-    RavynHwBo tileAllocBo;  /* 2 MiB PTB tile alloc pool */
-    RavynHwBo tileStateBo;  /* 256 KiB PTB tile state array */
-    RavynHwBo bclBo;        /* 1 MiB Binning Command List */
-    RavynHwBo rclBo;        /* 256 KiB Rendering Command List */
-    RavynHwBo indirectBo;   /* 2 MiB SSR + Attrs + Uniform streams */
-    RavynHwBo dynVbo;       /* 4 MiB Dynamic vertex buffer */
+    MalumHwBo shaderBo;     /* 64 KiB resident QPU code */
+    MalumHwBo tileAllocBo;  /* 2 MiB PTB tile alloc pool */
+    MalumHwBo tileStateBo;  /* 256 KiB PTB tile state array */
+    MalumHwBo bclBo;        /* 1 MiB Binning Command List */
+    MalumHwBo rclBo;        /* 256 KiB Rendering Command List */
+    MalumHwBo indirectBo;   /* 2 MiB SSR + Attrs + Uniform streams */
+    MalumHwBo dynVbo;       /* 4 MiB Dynamic vertex buffer */
 
-    RavynHwPipelineSlot pipes[RV_PIPE_COUNT];
+    MalumHwPipelineSlot pipes[RV_PIPE_COUNT];
     uint32_t csSaxpyVa;
     uint32_t csFillVa;
 
@@ -176,8 +176,8 @@ typedef struct {
     float vpScaleX, vpScaleY, vpTransX, vpTransY;
     float vpScaleZ, vpTransZ;
 
-    RavynClStream bcl;
-    RavynClStream rcl;
+    MalumClStream bcl;
+    MalumClStream rcl;
     uint32_t indirectOff;
     uint32_t dynVboOff;
 
@@ -188,9 +188,9 @@ typedef struct {
     uint64_t totalHwDraws;
     uint64_t totalHwCsd;
     uint64_t totalHwUs;
-} RavynV3dHwCtx;
+} MalumV3dHwCtx;
 
-static inline int ravyn_hw_alloc_bo(mach_port_t conn, uint64_t bytes, RavynHwBo *bo) {
+static inline int malum_hw_alloc_bo(mach_port_t conn, uint64_t bytes, MalumHwBo *bo) {
     memset(bo, 0, sizeof(*bo));
     uint64_t out3[3] = {0, 0, 0};
     uint32_t oc = 3;
@@ -211,7 +211,7 @@ static inline int ravyn_hw_alloc_bo(mach_port_t conn, uint64_t bytes, RavynHwBo 
     return 1;
 }
 
-static inline int ravyn_hw_import_iosurface(mach_port_t conn, uint32_t surfaceID,
+static inline int malum_hw_import_iosurface(mach_port_t conn, uint32_t surfaceID,
                                             uint32_t *outHandle, uint32_t *outGpuVa, uint64_t *outSize) {
     if (!conn || !surfaceID) return 0;
     uint64_t in1 = surfaceID;
@@ -225,7 +225,7 @@ static inline int ravyn_hw_import_iosurface(mach_port_t conn, uint32_t surfaceID
     return 1;
 }
 
-static inline void ravyn_hw_free_bo(mach_port_t conn, RavynHwBo *bo) {
+static inline void malum_hw_free_bo(mach_port_t conn, MalumHwBo *bo) {
     if (conn && bo && bo->handle) {
         uint64_t h = bo->handle;
         IOConnectCallScalarMethod(conn, 3 /* FREE_BO */, &h, 1, NULL, NULL);
@@ -233,7 +233,7 @@ static inline void ravyn_hw_free_bo(mach_port_t conn, RavynHwBo *bo) {
     if (bo) memset(bo, 0, sizeof(*bo));
 }
 
-static inline uint32_t ravyn_hw_upload_shader(RavynV3dHwCtx *ctx, uint32_t *off, const RavynV3dShaderBlob *sh) {
+static inline uint32_t malum_hw_upload_shader(MalumV3dHwCtx *ctx, uint32_t *off, const MalumV3dShaderBlob *sh) {
     *off = (*off + 63u) & ~63u;
     uint32_t va = ctx->shaderBo.gpuVa + *off;
     volatile uint64_t *dst = (volatile uint64_t *)(ctx->shaderBo.cpu + *off);
@@ -244,20 +244,20 @@ static inline uint32_t ravyn_hw_upload_shader(RavynV3dHwCtx *ctx, uint32_t *off,
     return va;
 }
 
-static inline int ravyn_hw_ctx_init(RavynV3dHwCtx *ctx, mach_port_t conn) {
+static inline int malum_hw_ctx_init(MalumV3dHwCtx *ctx, mach_port_t conn) {
     memset(ctx, 0, sizeof(*ctx));
     ctx->conn = conn;
     if (!conn) return 0;
-    if (!ravyn_hw_alloc_bo(conn, 64u * 1024u, &ctx->shaderBo)) return 0;
-    if (!ravyn_hw_alloc_bo(conn, 2u * 1024u * 1024u, &ctx->tileAllocBo)) return 0;
-    if (!ravyn_hw_alloc_bo(conn, 256u * 1024u, &ctx->tileStateBo)) return 0;
-    if (!ravyn_hw_alloc_bo(conn, 1u * 1024u * 1024u, &ctx->bclBo)) return 0;
-    if (!ravyn_hw_alloc_bo(conn, 256u * 1024u, &ctx->rclBo)) return 0;
-    if (!ravyn_hw_alloc_bo(conn, 2u * 1024u * 1024u, &ctx->indirectBo)) return 0;
-    if (!ravyn_hw_alloc_bo(conn, 4u * 1024u * 1024u, &ctx->dynVbo)) return 0;
+    if (!malum_hw_alloc_bo(conn, 64u * 1024u, &ctx->shaderBo)) return 0;
+    if (!malum_hw_alloc_bo(conn, 2u * 1024u * 1024u, &ctx->tileAllocBo)) return 0;
+    if (!malum_hw_alloc_bo(conn, 256u * 1024u, &ctx->tileStateBo)) return 0;
+    if (!malum_hw_alloc_bo(conn, 1u * 1024u * 1024u, &ctx->bclBo)) return 0;
+    if (!malum_hw_alloc_bo(conn, 256u * 1024u, &ctx->rclBo)) return 0;
+    if (!malum_hw_alloc_bo(conn, 2u * 1024u * 1024u, &ctx->indirectBo)) return 0;
+    if (!malum_hw_alloc_bo(conn, 4u * 1024u * 1024u, &ctx->dynVbo)) return 0;
 
     uint32_t soff = 0;
-    struct { int id; const RavynV3dShaderBlob *cs, *vs, *fs; } defs[RV_PIPE_COUNT] = {
+    struct { int id; const MalumV3dShaderBlob *cs, *vs, *fs; } defs[RV_PIPE_COUNT] = {
         { RV_PIPE_2D_SOLID,       &kSh_p2d_solid_cs, &kSh_p2d_solid_vs, &kSh_p2d_solid_fs },
         { RV_PIPE_2D_TEX_BGRA,    &kSh_p2d_tex_cs,   &kSh_p2d_tex_vs,   &kSh_p2d_tex_bgra_fs },
         { RV_PIPE_2D_GLASS,       &kSh_p2d_glass_cs, &kSh_p2d_glass_vs, &kSh_p2d_glass_fs },
@@ -270,22 +270,22 @@ static inline int ravyn_hw_ctx_init(RavynV3dHwCtx *ctx, mach_port_t conn) {
         { RV_PIPE_3D_TMU,         &kSh_p3d_tmu_cs,   &kSh_p3d_tmu_vs,   &kSh_p3d_tmu_fs },
     };
     for (int i = 0; i < RV_PIPE_COUNT; ++i) {
-        RavynHwPipelineSlot *sl = &ctx->pipes[defs[i].id];
+        MalumHwPipelineSlot *sl = &ctx->pipes[defs[i].id];
         sl->cs = defs[i].cs; sl->vs = defs[i].vs; sl->fs = defs[i].fs;
-        sl->csGpuVa = ravyn_hw_upload_shader(ctx, &soff, sl->cs);
-        sl->vsGpuVa = ravyn_hw_upload_shader(ctx, &soff, sl->vs);
-        sl->fsGpuVa = ravyn_hw_upload_shader(ctx, &soff, sl->fs);
+        sl->csGpuVa = malum_hw_upload_shader(ctx, &soff, sl->cs);
+        sl->vsGpuVa = malum_hw_upload_shader(ctx, &soff, sl->vs);
+        sl->fsGpuVa = malum_hw_upload_shader(ctx, &soff, sl->fs);
     }
-    ctx->csSaxpyVa = ravyn_hw_upload_shader(ctx, &soff, &kSh_cs_saxpy_f32);
-    ctx->csFillVa  = ravyn_hw_upload_shader(ctx, &soff, &kSh_cs_fill_u32);
+    ctx->csSaxpyVa = malum_hw_upload_shader(ctx, &soff, &kSh_cs_saxpy_f32);
+    ctx->csFillVa  = malum_hw_upload_shader(ctx, &soff, &kSh_cs_fill_u32);
     uint64_t shH = ctx->shaderBo.handle;
     IOConnectCallScalarMethod(conn, 7 /* CACHE_SYNC */, &shH, 1, NULL, NULL);
     ctx->initialized = 1;
     return 1;
 }
 
-static inline uint32_t ravyn_hw_write_uniforms_ex(RavynV3dHwCtx *ctx,
-                                                  const RavynV3dShaderBlob *sh,
+static inline uint32_t malum_hw_write_uniforms_ex(MalumV3dHwCtx *ctx,
+                                                  const MalumV3dShaderBlob *sh,
                                                   const uint32_t *ubo0_dwords,
                                                   const uint32_t ssbo_vas[3]) {
     ctx->indirectOff = (ctx->indirectOff + 3u) & ~3u;
@@ -326,7 +326,7 @@ static inline uint32_t ravyn_hw_write_uniforms_ex(RavynV3dHwCtx *ctx,
     return gpuVa;
 }
 
-static inline void ravyn_hw_add_presync(RavynV3dHwCtx *ctx, uint32_t handle) {
+static inline void malum_hw_add_presync(MalumV3dHwCtx *ctx, uint32_t handle) {
     if (!handle) return;
     for (uint32_t i = 0; i < ctx->extraPreSyncCount; ++i)
         if (ctx->extraPreSync[i] == handle) return;
@@ -334,7 +334,7 @@ static inline void ravyn_hw_add_presync(RavynV3dHwCtx *ctx, uint32_t handle) {
         ctx->extraPreSync[ctx->extraPreSyncCount++] = handle;
 }
 
-static inline int ravyn_hw_begin_pass(RavynV3dHwCtx *ctx,
+static inline int malum_hw_begin_pass(MalumV3dHwCtx *ctx,
                                       uint32_t dstGpuVa, uint32_t dstHandle,
                                       uint32_t dstW, uint32_t dstH, uint32_t dstPitch,
                                       uint32_t clearBgra, int loadExisting, int enableDepth) {
@@ -416,7 +416,7 @@ static inline int ravyn_hw_begin_pass(RavynV3dHwCtx *ctx,
     return 1;
 }
 
-static inline void ravyn_hw_set_scissor(RavynV3dHwCtx *ctx, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+static inline void malum_hw_set_scissor(MalumV3dHwCtx *ctx, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
     if (!ctx || !ctx->inPass) return;
     if (x >= ctx->dstW || y >= ctx->dstH) { x = 0; y = 0; w = 0; h = 0; }
     if (x + w > ctx->dstW) w = ctx->dstW - x;
@@ -430,7 +430,7 @@ static inline void ravyn_hw_set_scissor(RavynV3dHwCtx *ctx, uint32_t x, uint32_t
 }
 
 /* Internal helper: emit CFG_BITS + BLEND + GL_SHADER_STATE_RECORD + attrs + VERTEX_ARRAY_PRIMS */
-static inline int ravyn_hw_emit_draw_ex(RavynV3dHwCtx *ctx,
+static inline int malum_hw_emit_draw_ex(MalumV3dHwCtx *ctx,
                                         int pipeId,
                                         uint32_t vboVa, uint32_t stride, uint32_t maxIndex,
                                         const uint32_t *attrOffs, const uint32_t *attrVecSizes, uint32_t numAttrs,
@@ -441,11 +441,11 @@ static inline int ravyn_hw_emit_draw_ex(RavynV3dHwCtx *ctx,
     if (!ctx || !ctx->inPass || pipeId < 0 || pipeId >= RV_PIPE_COUNT || vertexCount < 3) return 0;
     if ((uint32_t)(ctx->bcl.cur - ctx->bcl.base) + 256u > ctx->bcl.cap) return 0;
 
-    const RavynHwPipelineSlot *sl = &ctx->pipes[pipeId];
+    const MalumHwPipelineSlot *sl = &ctx->pipes[pipeId];
     const uint32_t ssbos[3] = { ssbo0Va, ssbo1Va, 0u };
-    uint32_t csUnif = ravyn_hw_write_uniforms_ex(ctx, sl->cs, ubo0, ssbos);
-    uint32_t vsUnif = ravyn_hw_write_uniforms_ex(ctx, sl->vs, ubo0, ssbos);
-    uint32_t fsUnif = ravyn_hw_write_uniforms_ex(ctx, sl->fs, ubo0, ssbos);
+    uint32_t csUnif = malum_hw_write_uniforms_ex(ctx, sl->cs, ubo0, ssbos);
+    uint32_t vsUnif = malum_hw_write_uniforms_ex(ctx, sl->vs, ubo0, ssbos);
+    uint32_t fsUnif = malum_hw_write_uniforms_ex(ctx, sl->fs, ubo0, ssbos);
     if (!csUnif || !vsUnif || !fsUnif) return 0;
 
     /* 32-byte align GL_SHADER_STATE_RECORD + N attribute records */
@@ -544,7 +544,7 @@ static inline int ravyn_hw_emit_draw_ex(RavynV3dHwCtx *ctx,
 
 /* Internal helper: emit CFG_BITS + BLEND + GL_SHADER_STATE_RECORD + attrs + INDEX_BUFFER_SETUP + INDEXED_PRIM_LIST
  * Zero-copy GPU index buffer draw with hardware VCM post-transform vertex caching! */
-static inline int ravyn_hw_emit_draw_indexed_ex(RavynV3dHwCtx *ctx,
+static inline int malum_hw_emit_draw_indexed_ex(MalumV3dHwCtx *ctx,
                                                 int pipeId,
                                                 uint32_t vboVa, uint32_t stride, uint32_t maxIndex,
                                                 const uint32_t *attrOffs, const uint32_t *attrVecSizes, uint32_t numAttrs,
@@ -554,11 +554,11 @@ static inline int ravyn_hw_emit_draw_indexed_ex(RavynV3dHwCtx *ctx,
     if (!ctx || !ctx->inPass || pipeId < 0 || pipeId >= RV_PIPE_COUNT || !idxVa || indexCount < 3) return 0;
     if ((uint32_t)(ctx->bcl.cur - ctx->bcl.base) + 256u > ctx->bcl.cap) return 0;
 
-    const RavynHwPipelineSlot *sl = &ctx->pipes[pipeId];
+    const MalumHwPipelineSlot *sl = &ctx->pipes[pipeId];
     const uint32_t ssbos[3] = { ssbo0Va, ssbo1Va, 0u };
-    uint32_t csUnif = ravyn_hw_write_uniforms_ex(ctx, sl->cs, ubo0, ssbos);
-    uint32_t vsUnif = ravyn_hw_write_uniforms_ex(ctx, sl->vs, ubo0, ssbos);
-    uint32_t fsUnif = ravyn_hw_write_uniforms_ex(ctx, sl->fs, ubo0, ssbos);
+    uint32_t csUnif = malum_hw_write_uniforms_ex(ctx, sl->cs, ubo0, ssbos);
+    uint32_t vsUnif = malum_hw_write_uniforms_ex(ctx, sl->vs, ubo0, ssbos);
+    uint32_t fsUnif = malum_hw_write_uniforms_ex(ctx, sl->fs, ubo0, ssbos);
     if (!csUnif || !vsUnif || !fsUnif) return 0;
 
     ctx->indirectOff = (ctx->indirectOff + 31u) & ~31u;
@@ -660,17 +660,17 @@ static inline int ravyn_hw_emit_draw_indexed_ex(RavynV3dHwCtx *ctx,
 }
 
 /* High-level 2D Hardware Textured / Solid / Liquid Glass / RGBA16F / XR10_2P Quad Draw */
-static inline int ravyn_hw_draw_2d_quad_ex(RavynV3dHwCtx *ctx,
+static inline int malum_hw_draw_2d_quad_ex(MalumV3dHwCtx *ctx,
                                            int pipeId,
                                            float dx, float dy, float dw, float dh,
                                            float u0, float v0, float u1, float v1,
                                            float r, float g, float b, float a,
-                                           const RavynHw2DUbo *ubo,
+                                           const MalumHw2DUbo *ubo,
                                            uint32_t ssbo0Va, uint32_t ssbo1Va, uint32_t srcHandle,
                                            int blendMode) {
     if (!ctx || !ctx->inPass) return 0;
     ctx->dynVboOff = (ctx->dynVboOff + 15u) & ~15u;
-    uint32_t vBytes = 6u * (uint32_t)sizeof(RavynHw2DVert);
+    uint32_t vBytes = 6u * (uint32_t)sizeof(MalumHw2DVert);
     if (ctx->dynVboOff + vBytes > (uint32_t)ctx->dynVbo.size) return 0;
 
     float x0 = (dx / (float)ctx->dstW) * 2.0f - 1.0f;
@@ -678,52 +678,52 @@ static inline int ravyn_hw_draw_2d_quad_ex(RavynV3dHwCtx *ctx,
     float y0 = 1.0f - (dy / (float)ctx->dstH) * 2.0f;
     float y1 = 1.0f - ((dy + dh) / (float)ctx->dstH) * 2.0f;
 
-    RavynHw2DVert *v = (RavynHw2DVert *)(ctx->dynVbo.cpu + ctx->dynVboOff);
-    v[0] = (RavynHw2DVert){ x0, y0, u0, v0, r, g, b, a };
-    v[1] = (RavynHw2DVert){ x1, y0, u1, v0, r, g, b, a };
-    v[2] = (RavynHw2DVert){ x1, y1, u1, v1, r, g, b, a };
-    v[3] = (RavynHw2DVert){ x0, y0, u0, v0, r, g, b, a };
-    v[4] = (RavynHw2DVert){ x1, y1, u1, v1, r, g, b, a };
-    v[5] = (RavynHw2DVert){ x0, y1, u0, v1, r, g, b, a };
+    MalumHw2DVert *v = (MalumHw2DVert *)(ctx->dynVbo.cpu + ctx->dynVboOff);
+    v[0] = (MalumHw2DVert){ x0, y0, u0, v0, r, g, b, a };
+    v[1] = (MalumHw2DVert){ x1, y0, u1, v0, r, g, b, a };
+    v[2] = (MalumHw2DVert){ x1, y1, u1, v1, r, g, b, a };
+    v[3] = (MalumHw2DVert){ x0, y0, u0, v0, r, g, b, a };
+    v[4] = (MalumHw2DVert){ x1, y1, u1, v1, r, g, b, a };
+    v[5] = (MalumHw2DVert){ x0, y1, u0, v1, r, g, b, a };
 
     uint32_t vboVa = ctx->dynVbo.gpuVa + ctx->dynVboOff;
     ctx->dynVboOff += vBytes;
-    if (srcHandle) ravyn_hw_add_presync(ctx, srcHandle);
+    if (srcHandle) malum_hw_add_presync(ctx, srcHandle);
 
     static const uint32_t offs[3] = { 0u, 8u, 16u };
     static const uint32_t vecs[3] = { 2u, 2u, 4u };
-    return ravyn_hw_emit_draw_ex(ctx, pipeId, vboVa, sizeof(RavynHw2DVert), 6u,
+    return malum_hw_emit_draw_ex(ctx, pipeId, vboVa, sizeof(MalumHw2DVert), 6u,
                                  offs, vecs, 3u, 0u, 6u,
                                  ubo ? (const uint32_t *)ubo : NULL, ssbo0Va, ssbo1Va,
                                  0 /* no cull */, 0 /* no depth */, 0, blendMode);
 }
 
-static inline int ravyn_hw_draw_2d_quad(RavynV3dHwCtx *ctx,
+static inline int malum_hw_draw_2d_quad(MalumV3dHwCtx *ctx,
                                         int pipeId,
                                         float dx, float dy, float dw, float dh,
                                         float u0, float v0, float u1, float v1,
                                         float r, float g, float b, float a,
-                                        const RavynHw2DUbo *ubo,
+                                        const MalumHw2DUbo *ubo,
                                         uint32_t srcGpuVa, uint32_t srcHandle,
                                         int blendMode) {
-    return ravyn_hw_draw_2d_quad_ex(ctx, pipeId, dx, dy, dw, dh, u0, v0, u1, v1,
+    return malum_hw_draw_2d_quad_ex(ctx, pipeId, dx, dy, dw, dh, u0, v0, u1, v1,
                                     r, g, b, a, ubo, srcGpuVa, 0u, srcHandle, blendMode);
 }
 
 /* High-level 3D Hardware Lit / Textured Mesh Draw */
-static inline int ravyn_hw_draw_3d_mesh(RavynV3dHwCtx *ctx,
+static inline int malum_hw_draw_3d_mesh(MalumV3dHwCtx *ctx,
                                         uint32_t vboGpuVa, uint32_t vboHandle,
                                         uint32_t vboByteOff, uint32_t firstVertex, uint32_t vertexCount,
-                                        const RavynHw3DUbo *ubo,
+                                        const MalumHw3DUbo *ubo,
                                         uint32_t texGpuVa, uint32_t texHandle,
                                         int cullBack, int depthTest, int depthWrite, int blendMode) {
     if (!ctx || !ctx->inPass || !vboGpuVa || vertexCount < 3) return 0;
-    if (vboHandle) ravyn_hw_add_presync(ctx, vboHandle);
-    if (texHandle) ravyn_hw_add_presync(ctx, texHandle);
+    if (vboHandle) malum_hw_add_presync(ctx, vboHandle);
+    if (texHandle) malum_hw_add_presync(ctx, texHandle);
     int pipeId = (texGpuVa != 0u) ? RV_PIPE_3D_TEX : RV_PIPE_3D_LIT;
     static const uint32_t offs[4] = { 0u, 12u, 24u, 40u };
     static const uint32_t vecs[4] = { 3u, 3u, 4u, 2u };
-    return ravyn_hw_emit_draw_ex(ctx, pipeId, vboGpuVa + vboByteOff, sizeof(RavynHw3DVert),
+    return malum_hw_emit_draw_ex(ctx, pipeId, vboGpuVa + vboByteOff, sizeof(MalumHw3DVert),
                                  firstVertex + vertexCount,
                                  offs, vecs, 4u, firstVertex, vertexCount,
                                  (const uint32_t *)ubo, texGpuVa, 0u,
@@ -731,7 +731,7 @@ static inline int ravyn_hw_draw_3d_mesh(RavynV3dHwCtx *ctx,
 }
 
 /* Finalize BCL + build RCL + submit CT0/CT1 to physical VideoCore VII silicon! */
-static inline int ravyn_hw_end_pass(RavynV3dHwCtx *ctx, uint64_t *outHwUs) {
+static inline int malum_hw_end_pass(MalumV3dHwCtx *ctx, uint64_t *outHwUs) {
     if (!ctx || !ctx->inPass) return 0;
     ctx->inPass = 0;
 
@@ -752,7 +752,7 @@ static inline int ravyn_hw_end_pass(RavynV3dHwCtx *ctx, uint64_t *outHwUs) {
     }
 
     /* Per-tile generic sub-list at offset 0 of rclBo */
-    RavynClStream sub = { ctx->rclBo.cpu, ctx->rclBo.cpu, ctx->rclBo.gpuVa, 512u };
+    MalumClStream sub = { ctx->rclBo.cpu, ctx->rclBo.cpu, ctx->rclBo.gpuVa, 512u };
     uint32_t subStart = sub.gpuBase;
     V3D_EMIT(&sub, TILE_COORDINATES_IMPLICIT, tci) { (void)tci; }
     if (ctx->loadExisting) {
@@ -857,7 +857,7 @@ static inline int ravyn_hw_end_pass(RavynV3dHwCtx *ctx, uint64_t *outHwUs) {
     uint32_t rclEnd   = ctx->rcl.gpuBase + (uint32_t)(ctx->rcl.cur - ctx->rcl.base);
 
     /* Submit single-syscall batch: pre-sync BOs -> CT0+CT1 -> post-sync dst */
-    RavynClBatchReq req;
+    MalumClBatchReq req;
     memset(&req, 0, sizeof(req));
     req.bcl_start = (ctx->drawCount > 0) ? bclStart : 0u;
     req.bcl_end   = (ctx->drawCount > 0) ? bclEnd : 0u;
@@ -897,7 +897,7 @@ static inline int ravyn_hw_end_pass(RavynV3dHwCtx *ctx, uint64_t *outHwUs) {
 
 /* Compute exact V3D 7.1.7 bottom-up UIF mipmap memory layout for 4Bpp (BGRA8/RGBA8) textures.
  * Matches Mesa v3d_setup_slices(): mip levels [maxLevel..1] live BEFORE level 0 (4K aligned)! */
-static inline void ravyn_hw_uif_mip_layout(uint32_t w, uint32_t h, uint32_t maxLevel,
+static inline void malum_hw_uif_mip_layout(uint32_t w, uint32_t h, uint32_t maxLevel,
                                            uint32_t *outLevel0Off, uint32_t *outTotalBytes) {
     uint32_t off = 0u;
     for (int i = (int)maxLevel; i >= 1; --i) {
@@ -930,7 +930,7 @@ static inline void ravyn_hw_uif_mip_layout(uint32_t w, uint32_t h, uint32_t maxL
 
 /* Convert linear BGRA8 texture -> V3D 7.1.7 UIF tiled layout + optional hardware mipmap chain
  * via Hardware TFU engine (Selector 4, ~3.17 GB/s). dstLevel0Va MUST point to Level 0! */
-static inline int ravyn_hw_tfu_linear_to_uif(mach_port_t conn,
+static inline int malum_hw_tfu_linear_to_uif(mach_port_t conn,
                                              uint32_t srcLinearVa, uint32_t dstLevel0Va,
                                              uint32_t w, uint32_t h, uint32_t srcStridePx,
                                              uint32_t numMips, uint64_t *outHwUs) {
@@ -939,7 +939,7 @@ static inline int ravyn_hw_tfu_linear_to_uif(mach_port_t conn,
     uint32_t paddedUbH = (h + 7u) / 8u;
     int level0Xor = ((paddedUbH % 16u) == 0u);
     uint32_t dstFmt = level0Xor ? 7u /* UIF_XOR */ : 6u /* UIF_NO_XOR */;
-    RavynTfuReq tfu;
+    MalumTfuReq tfu;
     memset(&tfu, 0, sizeof(tfu));
     tfu.iia  = srcLinearVa;
     tfu.iis  = srcStridePx & 0xffffu;
@@ -959,7 +959,7 @@ static inline int ravyn_hw_tfu_linear_to_uif(mach_port_t conn,
 
 /* Emit 32-byte aligned V3D71_TEXTURE_SHADER_STATE + V3D71_SAMPLER_STATE for hardware TMU sampling
  * with hardware trilinear mipmapping & 16x anisotropic filtering! */
-static inline int ravyn_hw_write_tmu_state(RavynV3dHwCtx *ctx,
+static inline int malum_hw_write_tmu_state(MalumV3dHwCtx *ctx,
                                            uint32_t uifLevel0Va, uint32_t w, uint32_t h,
                                            uint32_t maxLevel, int rBSwap, int bilinear, int clampEdge,
                                            uint32_t *outTexStateVa, uint32_t *outSampStateVa) {
@@ -1013,9 +1013,9 @@ static inline int ravyn_hw_write_tmu_state(RavynV3dHwCtx *ctx,
 
 /* Dispatch a real V3D 7.1.7 16-QPU Compute Shader via CSD (Selector 6)!
  * Fixed local_size = {64, 1, 1} (4 SIMD16 batches per workgroup). */
-static inline int ravyn_hw_dispatch_csd(RavynV3dHwCtx *ctx,
+static inline int malum_hw_dispatch_csd(MalumV3dHwCtx *ctx,
                                         uint32_t shaderVa,
-                                        const RavynV3dShaderBlob *sh,
+                                        const MalumV3dShaderBlob *sh,
                                         const uint32_t *ubo0,
                                         uint32_t ssbo0Va, uint32_t ssbo1Va, uint32_t ssbo2Va,
                                         uint32_t numWgsX,
@@ -1026,7 +1026,7 @@ static inline int ravyn_hw_dispatch_csd(RavynV3dHwCtx *ctx,
     uint32_t savedOff = ctx->indirectOff;
     if (ctx->indirectOff + 256u > (uint32_t)ctx->indirectBo.size) ctx->indirectOff = 0u;
     const uint32_t ssbos[3] = { ssbo0Va, ssbo1Va, ssbo2Va };
-    uint32_t unifVa = ravyn_hw_write_uniforms_ex(ctx, sh, ubo0, ssbos);
+    uint32_t unifVa = malum_hw_write_uniforms_ex(ctx, sh, ubo0, ssbos);
     ctx->indirectOff = savedOff;
     if (!unifVa) return 0;
 
@@ -1042,7 +1042,7 @@ static inline int ravyn_hw_dispatch_csd(RavynV3dHwCtx *ctx,
     const uint32_t wgSize = 64u;
     const uint32_t batchesPerWg = 4u; /* 64 / 16 */
     const uint32_t totalBatches = numWgsX * batchesPerWg;
-    RavynCsdReq csd;
+    MalumCsdReq csd;
     memset(&csd, 0, sizeof(csd));
     csd.cfg[0] = (numWgsX << 16);
     csd.cfg[1] = (1u << 16);

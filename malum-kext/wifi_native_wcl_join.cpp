@@ -3,7 +3,7 @@
 #include "cyw43455_station.hpp"
 #include "wifi_native_wcl_scan.hpp"
 
-namespace ravyn::wifi_native::native {
+namespace malum::wifi_native::native {
 namespace {
 
 constexpr unsigned kCandidateCount = 0x214, kCandidateFirst = 0x218, kCandidateStride = 18;
@@ -71,4 +71,4 @@ JoinRequestResult read_wcl_join_request(ByteView wire, WclJoinRequest &out) noex
     return JoinRequestResult::Valid;
 }
 
-} // namespace ravyn::wifi_native::native
+} // namespace malum::wifi_native::native

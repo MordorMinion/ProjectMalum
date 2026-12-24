@@ -1,6 +1,6 @@
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission.
  *
- * IOAudioFamily subclassing (`RavynBCM2712HDMIAudio` / `RavynBCM2712HDMIAudioEngine`) for
+ * IOAudioFamily subclassing (`MalumBCM2712HDMIAudio` / `MalumBCM2712HDMIAudioEngine`) for
  * CoreAudio stereo LPCM output over BCM2712 HDMI.
  */
 
@@ -8,7 +8,7 @@
 #include "hdmi_audio_format.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn {
+namespace malum {
 
 // Kernel.framework IOAudioTypes.h, with Darwin ARM64 alignment.
 struct _IOAudioStreamFormat {
@@ -22,9 +22,9 @@ struct _IOAudioSampleRate {
 static_assert(sizeof(_IOAudioStreamFormat) == 24 && offsetof(_IOAudioStreamFormat, driver_tag) == 20);
 static_assert(sizeof(_IOAudioSampleRate) == 8);
 
-} // namespace ravyn
+} // namespace malum
 
-namespace ravyn::hdmi_audio {
+namespace malum::hdmi_audio {
 namespace {
 
 using AudioFormat = _IOAudioStreamFormat;
@@ -182,11 +182,11 @@ void stop_failed_stream(AudioEngine *engine, const char *why, bool hdmi_active) 
     __atomic_store_n(&g_running, 0, __ATOMIC_RELEASE);
     g_restart_after_fault = true;
     log_transport_state(hdmi_active);
-    klog("[RAVYN-AUDIO] watchdog: %s, last frame=%u\n", why, g_last_polled_frame);
+    klog("[MALUM-AUDIO] watchdog: %s, last frame=%u\n", why, g_last_polled_frame);
     // On the engine's work loop, use IOAudioFamily's stop path. It cancels
     // this timer via performAudioEngineStop, then updates state and notifies HAL.
     const IOReturn ret = kpi_IOAudioEngine_stopAudioEngine(engine);
-    klog("[RAVYN-AUDIO] watchdog stopAudioEngine rc=0x%08x engine=%u\n", ret,
+    klog("[MALUM-AUDIO] watchdog stopAudioEngine rc=0x%08x engine=%u\n", ret,
          kpi_IOAudioEngine_getState(engine));
 }
 
@@ -232,9 +232,9 @@ IOReturn start_client(AudioEngine *engine, AudioEngineUserClient *client) noexce
     const uint32_t state = kpi_IOAudioEngine_getState(engine);
     const uint32_t power = kpi_IOAudioDevice_getPowerState(g_device);
     const uint32_t pending = kpi_IOAudioDevice_getPendingPowerState(g_device);
-    klog("[RAVYN-AUDIO] startClient: engine=%u power=%u pending=%u\n", state, power, pending);
+    klog("[MALUM-AUDIO] startClient: engine=%u power=%u pending=%u\n", state, power, pending);
     const IOReturn rc = kpi_IOAudioEngine_startClient(engine, client);
-    klog("[RAVYN-AUDIO] startClient rc=0x%08x\n", rc);
+    klog("[MALUM-AUDIO] startClient rc=0x%08x\n", rc);
     return rc;
 }
 
@@ -251,7 +251,7 @@ IOReturn increment_active_clients(AudioEngine *engine) noexcept {
 }
 
 IOReturn start_engine(AudioEngine *engine) noexcept {
-    klog("[RAVYN-AUDIO] performAudioEngineStart: PCM=%u Hz timer=%u\n", g_rate_hz, g_timer_armed ? 1u : 0u);
+    klog("[MALUM-AUDIO] performAudioEngineStart: PCM=%u Hz timer=%u\n", g_rate_hz, g_timer_armed ? 1u : 0u);
     if (g_timer_armed) return kIOReturnBusy;
     if (!g_watchdog) {
         auto *loop = kpi_IOAudioEngine_getWorkLoop(engine);
@@ -275,7 +275,7 @@ IOReturn start_engine(AudioEngine *engine) noexcept {
     kpi_nanoseconds_to_absolutetime(kStallIntervalNs, &g_stall_interval);
     const IOReturn ret = kpi_IOTimerEventSource_setTimeoutMS(g_watchdog, kWatchdogIntervalMs);
     if (ret != kIOReturnSuccess) {
-        klog("[RAVYN-AUDIO] start rejected: could not arm DMA watchdog rc=0x%08x\n", ret);
+        klog("[MALUM-AUDIO] start rejected: could not arm DMA watchdog rc=0x%08x\n", ret);
         (void)stop();
         return ret;
     }
@@ -349,7 +349,7 @@ bool device_init_hardware(AudioDevice *device, IOService *provider) noexcept {
 }
 
 bool make_classes() noexcept {
-    klog("[RAVYN-AUDIO] IOAudioFamily before load: device=0x%x engine=0x%x stream=0x%x\n",
+    klog("[MALUM-AUDIO] IOAudioFamily before load: device=0x%x engine=0x%x stream=0x%x\n",
          kpi_OSMetaClass_getClassSize(&kpi_gMetaClass_IOAudioDevice),
          kpi_OSMetaClass_getClassSize(&kpi_gMetaClass_IOAudioEngine),
          kpi_OSMetaClass_getClassSize(&kpi_gMetaClass_IOAudioStream));
@@ -358,7 +358,7 @@ bool make_classes() noexcept {
     const uint32_t device_size = kpi_OSMetaClass_getClassSize(&kpi_gMetaClass_IOAudioDevice);
     const uint32_t engine_size = kpi_OSMetaClass_getClassSize(&kpi_gMetaClass_IOAudioEngine);
     const uint32_t stream_size = kpi_OSMetaClass_getClassSize(&kpi_gMetaClass_IOAudioStream);
-    klog("[RAVYN-AUDIO] IOAudioFamily load rc=0x%x: device=0x%x engine=0x%x stream=0x%x\n", load_rc,
+    klog("[MALUM-AUDIO] IOAudioFamily load rc=0x%x: device=0x%x engine=0x%x stream=0x%x\n", load_rc,
          device_size, engine_size, stream_size);
     if (load_rc != 0 || device_size != kDeviceSize || engine_size != kEngineSize ||
         stream_size != kStreamSize)
@@ -366,20 +366,20 @@ bool make_classes() noexcept {
     // Register the injected subclasses against their initialized parent kext.
     void *mod = kpi_OSMetaClass_preModLoad(kAudioFamily);
     if (!mod) {
-        klog("[RAVYN-AUDIO] IOAudioFamily preModLoad failed\n");
+        klog("[MALUM-AUDIO] IOAudioFamily preModLoad failed\n");
         return false;
     }
     const bool classes =
-        g_device_meta.init("RavynBCM2712HDMIAudio", &kpi_gMetaClass_IOAudioDevice, kDeviceSize, no_factory) &&
-        g_engine_meta.init("RavynBCM2712HDMIAudioEngine", &kpi_gMetaClass_IOAudioEngine, kEngineSize,
+        g_device_meta.init("MalumBCM2712HDMIAudio", &kpi_gMetaClass_IOAudioDevice, kDeviceSize, no_factory) &&
+        g_engine_meta.init("MalumBCM2712HDMIAudioEngine", &kpi_gMetaClass_IOAudioEngine, kEngineSize,
                            no_factory);
     const int post_rc = kpi_OSMetaClass_postModLoad(mod);
-    klog("[RAVYN-AUDIO] IOAudioFamily postModLoad rc=0x%x subclasses=%u\n", post_rc, classes ? 1u : 0u);
+    klog("[MALUM-AUDIO] IOAudioFamily postModLoad rc=0x%x subclasses=%u\n", post_rc, classes ? 1u : 0u);
     if (post_rc != 0 || !classes) return false;
     g_device_vtable = clone_vtable(kpi_vtable_IOAudioDevice, kpi::kVtableSlotsIOAudioDevice);
     g_engine_vtable = clone_vtable(kpi_vtable_IOAudioEngine, kpi::kVtableSlotsIOAudioEngine);
     if (!g_device_vtable || !g_engine_vtable) {
-        klog("[RAVYN-AUDIO] IOAudioFamily vtable allocation failed\n");
+        klog("[MALUM-AUDIO] IOAudioFamily vtable allocation failed\n");
         return false;
     }
     set_vslot(g_device_vtable, kpi::kSlotDtorD0, destroy_device);
@@ -409,17 +409,17 @@ bool register_device() noexcept {
     static bool attempted = false;
     if (!enabled() || __atomic_exchange_n(&attempted, true, __ATOMIC_ACQ_REL)) return false;
     if (!prepare()) {
-        klog("[RAVYN-AUDIO] HDMI probe unavailable (boot sink, packet RAM or DMA channel)\n");
+        klog("[MALUM-AUDIO] HDMI probe unavailable (boot sink, packet RAM or DMA channel)\n");
         return false;
     }
     const char *hardware = controller_compatible();
     IOService *resources = kpi_IOService_getResourceService();
     if (!resources) {
-        klog("[RAVYN-AUDIO] IOResources unavailable\n");
+        klog("[MALUM-AUDIO] IOResources unavailable\n");
         return false;
     }
     if (!make_classes()) {
-        klog("[RAVYN-AUDIO] IOAudioFamily metaclasses unavailable\n");
+        klog("[MALUM-AUDIO] IOAudioFamily metaclasses unavailable\n");
         return false;
     }
     auto *device = static_cast<AudioDevice *>(kpi_IOMallocData(kDeviceSize));
@@ -430,23 +430,23 @@ bool register_device() noexcept {
     kpi_OSMetaClass_instanceConstructed(g_device_meta.as_meta());
     auto *service = reinterpret_cast<IOService *>(device);
     if (!kpi_IOAudioDevice_init(device, nullptr) || !kpi_IOService_attach(service, resources)) {
-        klog("[RAVYN-AUDIO] IOAudioDevice init or attach failed\n");
+        klog("[MALUM-AUDIO] IOAudioDevice init or attach failed\n");
         release(device);
         return false;
     }
-    kpi_IORegistryEntry_setName(service, "RavynBCM2712HDMIAudio", nullptr);
+    kpi_IORegistryEntry_setName(service, "MalumBCM2712HDMIAudio", nullptr);
     kpi_IORegistryEntry_setPropStr(service, "compatible", hardware);
     g_device = device;
     if (!kpi_IOAudioDevice_start(device, resources)) {
         kpi_IOService_detach(service, resources);
         g_device = nullptr;
         release(device);
-        klog("[RAVYN-AUDIO] IOAudioFamily engine start failed\n");
+        klog("[MALUM-AUDIO] IOAudioFamily engine start failed\n");
         return false;
     }
     kpi_IOService_registerService(service, 0);
-    klog("[RAVYN-AUDIO] %s: IOAudioFamily stereo output for '%s' registered\n", hardware, sink_name());
+    klog("[MALUM-AUDIO] %s: IOAudioFamily stereo output for '%s' registered\n", hardware, sink_name());
     return true;
 }
 
-} // namespace ravyn::hdmi_audio
+} // namespace malum::hdmi_audio

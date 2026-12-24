@@ -8,7 +8,7 @@
 #include "mali_uapi.h"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::mali {
+namespace malum::mali {
 
 struct Block {
     uint8_t *va;
@@ -67,4 +67,4 @@ struct State {
     Slot slot[kGroups];
 };
 
-} // namespace ravyn::mali
+} // namespace malum::mali

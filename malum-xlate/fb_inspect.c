@@ -1,6 +1,6 @@
 /* Clean-room Raspberry Pi 5 macOS 27 live framebuffer & WindowServer pixel inspector.
  *
- * Opens RavynV3DAccelerator (IOAccelV3DUserClient), queries selector 9 (GET_FB_INFO),
+ * Opens MalumV3DAccelerator (IOAccelV3DUserClient), queries selector 9 (GET_FB_INFO),
  * maps the live 1024x768x32 HDMI/fallback framebuffer via clientMemoryForType(0xFB00),
  * reports non-black pixel coverage & unique colors, and optionally writes a PPM/BGRA dump.
  */
@@ -47,8 +47,8 @@ int main(int argc, char **argv) {
     fn_IOServiceClose_t pClose = (fn_IOServiceClose_t)dlsym(io, "IOServiceClose");
     fn_IOObjectRelease_t pRel = (fn_IOObjectRelease_t)dlsym(io, "IOObjectRelease");
 
-    io_object_t svc = pGet(0, pMatch("RavynV3DAccelerator"));
-    if (!svc) { printf("[fb_inspect] RavynV3DAccelerator not found\n"); return 2; }
+    io_object_t svc = pGet(0, pMatch("MalumV3DAccelerator"));
+    if (!svc) { printf("[fb_inspect] MalumV3DAccelerator not found\n"); return 2; }
     io_object_t conn = 0;
     kern_return_t kr = pOpen(svc, mach_task_self_, 0, &conn);
     pRel(svc);

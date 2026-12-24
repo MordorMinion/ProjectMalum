@@ -1,7 +1,7 @@
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
 #include "wifi_sdio_bcm2712.hpp"
 
-namespace ravyn::wifi_native::sdio {
+namespace malum::wifi_native::sdio {
 namespace {
 
 constexpr uint64_t kHostPa = 0x1001100000ULL;
@@ -58,7 +58,7 @@ Bcm2712Host::~Bcm2712Host() {
         host_.wr32(kStatusEnable, 0);
         host_.wr32(kClock, 0);
         host_.wr16(0x28, 0);
-        if (!reset(1u)) klog("[RAVYN-WIFI-NATIVE] SDHCI reset failed during cleanup\n");
+        if (!reset(1u)) klog("[MALUM-WIFI-NATIVE] SDHCI reset failed during cleanup\n");
         host_.wr32(kCfgCtrl, original_card_detect_);
         host_.wr32(kCfgPinSelect, original_pin_select_);
         host_.wr32(kCfgCqCapability, original_cq_capability_);
@@ -147,7 +147,7 @@ bool Bcm2712Host::command(unsigned index, uint32_t argument, unsigned flags, uin
     const auto start = now_usec();
     while (host_.rd32(0x24) & inhibit) {
         if (now_usec() - start >= kCommandTimeoutUs || now_usec() >= deadline_us_) {
-            klog("[RAVYN-WIFI-NATIVE] CMD%u inhibited (PSTATE=%08x)\n", index, host_.rd32(0x24));
+            klog("[MALUM-WIFI-NATIVE] CMD%u inhibited (PSTATE=%08x)\n", index, host_.rd32(0x24));
             return false;
         }
         udelay(2);
@@ -158,12 +158,12 @@ bool Bcm2712Host::command(unsigned index, uint32_t argument, unsigned flags, uin
     host_.wr32(0x0c, (index << 24) | (flags << 16) | transfer_flags);
     if (!wait_irq(kCommandDone, kCommandTimeoutUs) ||
         (flags == kRespBusy && !wait_irq(kTransferDone, kCommandTimeoutUs))) {
-        klog("[RAVYN-WIFI-NATIVE] CMD%u failed (ARG=%08x INT=%08x)\n", index, argument, last_irq_);
+        klog("[MALUM-WIFI-NATIVE] CMD%u failed (ARG=%08x INT=%08x)\n", index, argument, last_irq_);
         return false;
     }
     response = flags ? host_.rd32(0x10) : 0u;
     if ((index == 52u || index == 53u) && (response & kR5ErrorMask)) {
-        klog("[RAVYN-WIFI-NATIVE] CMD%u rejected (ARG=%08x R5=%08x)\n", index, argument, response);
+        klog("[MALUM-WIFI-NATIVE] CMD%u rejected (ARG=%08x R5=%08x)\n", index, argument, response);
         return false;
     }
     return true;
@@ -204,7 +204,7 @@ bool Bcm2712Host::transfer(Direction direction, unsigned function, uint32_t addr
     if (!command(53, arg, kRespShort | 0x20u, r5, mode)) return false;
     for (unsigned block = 0; block < blocks; ++block) {
         if (!wait_irq(reading ? kBufferReadReady : kBufferWriteReady, kCommandTimeoutUs)) {
-            klog("[RAVYN-WIFI-NATIVE] CMD53 buffer timeout/error (block=%u INT=%08x)\n", block, last_irq_);
+            klog("[MALUM-WIFI-NATIVE] CMD53 buffer timeout/error (block=%u INT=%08x)\n", block, last_irq_);
             return false;
         }
         for (unsigned offset = 0; offset < block_size; offset += 4) {
@@ -222,7 +222,7 @@ bool Bcm2712Host::transfer(Direction direction, unsigned function, uint32_t addr
         data += block_size;
     }
     if (wait_irq(kTransferDone, kCommandTimeoutUs)) return true;
-    klog("[RAVYN-WIFI-NATIVE] CMD53 completion timeout/error (INT=%08x)\n", last_irq_);
+    klog("[MALUM-WIFI-NATIVE] CMD53 completion timeout/error (INT=%08x)\n", last_irq_);
     return false;
 }
 
@@ -235,7 +235,7 @@ bool Bcm2712Host::cis(unsigned function, CisInfo &info) noexcept {
     }
     if (!read_cis([this](uint32_t addr, uint8_t &value) { return read(0, addr, value); }, address, function,
                   info)) {
-        klog("[RAVYN-WIFI-NATIVE] malformed/unreadable F%u CIS (address=%05x)\n", function, address);
+        klog("[MALUM-WIFI-NATIVE] malformed/unreadable F%u CIS (address=%05x)\n", function, address);
         return false;
     }
     return true;
@@ -257,7 +257,7 @@ bool Bcm2712Host::enable_function(unsigned function) noexcept {
         if (ready & bit) return true;
         kpi_IOSleep(1);
     } while (now_usec() < deadline_us_ && now_usec() - start < kProbeTimeoutUs);
-    klog("[RAVYN-WIFI-NATIVE] F%u enable timed out (IORx=%02x)\n", function, ready);
+    klog("[MALUM-WIFI-NATIVE] F%u enable timed out (IORx=%02x)\n", function, ready);
     return false;
 }
 
@@ -265,7 +265,7 @@ bool Bcm2712Host::initialize(bool is_d0) noexcept {
     deadline_us_ = now_usec() + kProbeTimeoutUs;
     is_d0_ = is_d0;
     if (!host_.map(kHostPa, 0x600) || !pins_.map(kPinsPa, 0x30) || !gpio_.map(kGpioPa, 0x40)) {
-        klog("[RAVYN-WIFI-NATIVE] SDIO2 MMIO map failed\n");
+        klog("[MALUM-WIFI-NATIVE] SDIO2 MMIO map failed\n");
         return false;
     }
     original_card_detect_ = host_.rd32(kCfgCtrl);
@@ -273,7 +273,7 @@ bool Bcm2712Host::initialize(bool is_d0) noexcept {
     original_cq_capability_ = host_.rd32(kCfgCqCapability);
     host_configured_ = true;
     if (!reset(1u)) {
-        klog("[RAVYN-WIFI-NATIVE] SDIO2 reset timed out\n");
+        klog("[MALUM-WIFI-NATIVE] SDIO2 reset timed out\n");
         return false;
     }
 
@@ -288,7 +288,7 @@ bool Bcm2712Host::initialize(bool is_d0) noexcept {
     original_wl_dir_ = replace_bits(gpio_, 0x08, kWlOn, 0);
     pins_configured_ = true;
     kpi_IOSleep(150);
-    klog("[RAVYN-WIFI-NATIVE] SDIO2 %s WL_ON asserted (150 ms)\n", is_d0_ ? "D0" : "C0");
+    klog("[MALUM-WIFI-NATIVE] SDIO2 %s WL_ON asserted (150 ms)\n", is_d0_ ? "D0" : "C0");
 
     const uint32_t cap = host_.rd32(0x40);
     const unsigned cap_mhz = (cap >> 8) & 0xffu;
@@ -302,7 +302,7 @@ bool Bcm2712Host::initialize(bool is_d0) noexcept {
     host_.wr16(0x28, 0x0f00u); // 3.3 V, one-bit bus
     host_.wr16(0x3e, 0);
     if (!clock(400000u)) {
-        klog("[RAVYN-WIFI-NATIVE] SDIO2 identification clock unstable (base=%u MHz)\n", base_mhz);
+        klog("[MALUM-WIFI-NATIVE] SDIO2 identification clock unstable (base=%u MHz)\n", base_mhz);
         return false;
     }
     udelay(200); // >= 74 clocks before the first command
@@ -311,10 +311,10 @@ bool Bcm2712Host::initialize(bool is_d0) noexcept {
     if (!command(0, 0, 0, response) || !command(5, 0, 2u, response)) return false;
     const uint32_t voltage = cmd5_wlan_voltage(response);
     if (!voltage) {
-        klog("[RAVYN-WIFI-NATIVE] unexpected initial SDIO OCR=%08x\n", response);
+        klog("[MALUM-WIFI-NATIVE] unexpected initial SDIO OCR=%08x\n", response);
         return false;
     }
-    klog("[RAVYN-WIFI-NATIVE] CMD5 initial R4=%08x (functions=%u voltage=%08x)\n", response,
+    klog("[MALUM-WIFI-NATIVE] CMD5 initial R4=%08x (functions=%u voltage=%08x)\n", response,
          cmd5_function_count(response), voltage);
     const auto ocr_start = now_usec();
     do {
@@ -323,19 +323,19 @@ bool Bcm2712Host::initialize(bool is_d0) noexcept {
         kpi_IOSleep(10);
     } while (now_usec() - ocr_start < 1000000u);
     if (!(response & (1u << 31))) {
-        klog("[RAVYN-WIFI-NATIVE] CMD5 OCR busy timeout (R4=%08x)\n", response);
+        klog("[MALUM-WIFI-NATIVE] CMD5 OCR busy timeout (R4=%08x)\n", response);
         return false;
     }
     const uint32_t ocr = response;
     if (!command(3, 0, kRespShort, response) || (response & 0xe000u) || !(response >> 16)) return false;
     const uint32_t rca = response & 0xffff0000u;
     if (!command(7, rca, kRespBusy, response) || (response & 0xfdffe008u)) return false;
-    klog("[RAVYN-WIFI-NATIVE] CMD5 ready (OCR=%08x RCA=%04x)\n", ocr, rca >> 16);
+    klog("[MALUM-WIFI-NATIVE] CMD5 ready (OCR=%08x RCA=%04x)\n", ocr, rca >> 16);
 
     uint8_t speed = 0, width = 0;
     if (!read(0, kBusSpeed, speed) || !read(0, kBusInterface, width) || !(speed & 1u) ||
         !(cap & (1u << 21))) {
-        klog("[RAVYN-WIFI-NATIVE] SDIO2 high-speed capability unavailable (CCCR SPEED=%02x CAP=%08x)\n",
+        klog("[MALUM-WIFI-NATIVE] SDIO2 high-speed capability unavailable (CCCR SPEED=%02x CAP=%08x)\n",
              speed, cap);
         return false;
     }
@@ -344,25 +344,25 @@ bool Bcm2712Host::initialize(bool is_d0) noexcept {
     host_.wr16(0x28, 0x0f06u);
     host_.wr16(0x3e, 1u); // High Speed/SDR25 PHY timing, no 1.8 V switch
     if (!clock(50000000u)) {
-        klog("[RAVYN-WIFI-NATIVE] SDIO2 high-speed clock unstable\n");
+        klog("[MALUM-WIFI-NATIVE] SDIO2 high-speed clock unstable\n");
         return false;
     }
-    klog("[RAVYN-WIFI-NATIVE] SDIO2 four-bit high speed (target=50 MHz)\n");
+    klog("[MALUM-WIFI-NATIVE] SDIO2 four-bit high speed (target=50 MHz)\n");
 
     CisInfo info[3]{};
     for (unsigned function = 0; function < 3; ++function) {
         if (!cis(function, info[function])) return false;
-        klog("[RAVYN-WIFI-NATIVE] F%u CIS (MANFID=%04x:%04x max_block=%u)\n", function, info[function].vendor,
+        klog("[MALUM-WIFI-NATIVE] F%u CIS (MANFID=%04x:%04x max_block=%u)\n", function, info[function].vendor,
              info[function].device, info[function].block_size);
     }
     if (!cyw43455_cis_matches(info[0], info[1], info[2])) {
-        klog("[RAVYN-WIFI-NATIVE] unexpected CYW43455 CIS identity or block sizes\n");
+        klog("[MALUM-WIFI-NATIVE] unexpected CYW43455 CIS identity or block sizes\n");
         return false;
     }
     wlan_device_id_ = (info[2].has_identity ? info[2] : info[0]).device;
     if (!block_size(1, 64) || !block_size(2, 512) || !enable_function(1)) return false;
-    klog("[RAVYN-WIFI-NATIVE] F1 ready; F2 block size configured\n");
+    klog("[MALUM-WIFI-NATIVE] F1 ready; F2 block size configured\n");
     return true;
 }
 
-} // namespace ravyn::wifi_native::sdio
+} // namespace malum::wifi_native::sdio

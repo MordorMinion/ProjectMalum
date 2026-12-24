@@ -4,7 +4,7 @@
 #include "malum_platform.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::mali {
+namespace malum::mali {
 
 namespace {
 
@@ -56,4 +56,4 @@ bool supply_on(uint32_t mhz) noexcept {
                          [&] { return ((pmu.rd32(kPmuIdleAck) | pmu.rd32(kPmuIdle)) & 1u) == 0u; });
 }
 
-} // namespace ravyn::mali
+} // namespace malum::mali

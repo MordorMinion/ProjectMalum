@@ -5,7 +5,7 @@
 
 #include "vma2_kpi.hpp"
 
-namespace ravyn::mali {
+namespace malum::mali {
 
 struct Surface {
     IOSurface *surface;
@@ -20,4 +20,4 @@ void surface_close(Surface &surface) noexcept;
 /* The physically contiguous piece at `offset` */
 bool surface_piece(const Surface &surface, uint64_t offset, uint64_t &pa, uint64_t &size) noexcept;
 
-} // namespace ravyn::mali
+} // namespace malum::mali

@@ -2,7 +2,7 @@
 #include "cyw43455_link.hpp"
 #include "cyw43455_station.hpp"
 
-namespace ravyn::wifi_native {
+namespace malum::wifi_native {
 using sdio::Direction;
 namespace {
 constexpr uint32_t kIntStatus = 0x20;
@@ -29,7 +29,7 @@ uint64_t probe_usec() noexcept {
         (!bus_.read32(core_ + kToHostData, mailbox) || !bus_.write32(core_ + kToBackplaneMailbox, 2)))
         return false;
     if (!(mailbox & 0x10u)) return true;
-    klog("[RAVYN-WIFI-NATIVE] firmware halted (mailbox=%08x)\n", mailbox);
+    klog("[MALUM-WIFI-NATIVE] firmware halted (mailbox=%08x)\n", mailbox);
     return false;
 }
 
@@ -44,7 +44,7 @@ uint64_t probe_usec() noexcept {
         if (!poll(signals, mailbox)) return false;
         if (mailbox & 0x0au) {
             const unsigned version = (mailbox >> 16) & 0xffu;
-            klog("[RAVYN-WIFI-NATIVE] firmware ready mailbox=%08x SDPCM=%u\n", mailbox, version);
+            klog("[MALUM-WIFI-NATIVE] firmware ready mailbox=%08x SDPCM=%u\n", mailbox, version);
             return version == kSdpcmVersion;
         }
         kpi_IOSleep(1);
@@ -71,7 +71,7 @@ void ControlLink::dispatch(ByteView body, unsigned channel) noexcept {
                station_ != Station::Failed) {
         BdcFrame data{};
         if (!parse_bdc(body, data) || data.interface || data.ethernet.count > kStationFrameMax) {
-            klog("[RAVYN-WIFI-NATIVE] invalid or non-primary BDC data (bytes=%zu ifidx=%u)\n", body.count,
+            klog("[MALUM-WIFI-NATIVE] invalid or non-primary BDC data (bytes=%zu ifidx=%u)\n", body.count,
                  data.interface);
             return;
         }
@@ -84,13 +84,13 @@ bool ControlLink::receive_glom(ByteView descriptor) noexcept {
     SdpcmGlom glom{};
     SdpcmHeader outer{};
     if (!parse_sdpcm_glom_descriptor(descriptor.bytes, static_cast<unsigned>(descriptor.count), glom)) {
-        klog("[RAVYN-WIFI-NATIVE] invalid SDPCM aggregate descriptor (bytes=%zu)\n", descriptor.count);
+        klog("[MALUM-WIFI-NATIVE] invalid SDPCM aggregate descriptor (bytes=%zu)\n", descriptor.count);
         return false;
     }
     if (!glom_rx_) glom_rx_ = static_cast<uint8_t *>(kpi_IOMallocData(kSdpcmGlomMaximum));
     if (!glom_rx_ || !bus_.fifo(Direction::Read, glom_rx_, sdpcm_round_block(glom.bytes)) ||
         !validate_sdpcm_glom(glom_rx_, glom, outer)) {
-        klog("[RAVYN-WIFI-NATIVE] SDPCM aggregate read or validation failed (bytes=%u frames=%u)\n",
+        klog("[MALUM-WIFI-NATIVE] SDPCM aggregate read or validation failed (bytes=%u frames=%u)\n",
              glom.bytes, glom.count);
         return false;
     }
@@ -114,7 +114,7 @@ bool ControlLink::receive_glom(ByteView descriptor) noexcept {
     const unsigned limit = (rx_[5] & 15u) == kSdpcmControlChannel ? kControlRxMaximum : kSdpcmRxMaximum;
     if (!parse_sdpcm_header(rx_, kSdpcmFirstRead, header, limit) || header.channel > kSdpcmGlomChannel ||
         (header.channel == kSdpcmGlomChannel && !header.descriptor)) {
-        klog("[RAVYN-WIFI-NATIVE] invalid SDPCM header (tag=%08x sw=%08x)\n", load_le32(rx_),
+        klog("[MALUM-WIFI-NATIVE] invalid SDPCM header (tag=%08x sw=%08x)\n", load_le32(rx_),
              load_le32(rx_ + 4));
         return false;
     }
@@ -148,7 +148,7 @@ bool ControlLink::exchange(uint32_t command, bool set, const char *name, uint8_t
         if (drain_) {
             SdpcmHeader rx{};
             if (!receive(rx)) {
-                klog("[RAVYN-WIFI-NATIVE] invalid SDPCM receive frame (%s)\n", label);
+                klog("[MALUM-WIFI-NATIVE] invalid SDPCM receive frame (%s)\n", label);
                 return false;
             }
             drain_ = rx.size != 0;
@@ -156,7 +156,7 @@ bool ControlLink::exchange(uint32_t command, bool set, const char *name, uint8_t
                 const uint32_t available = rx.size - rx.offset;
                 const uint8_t *bcdc = rx_ + rx.offset;
                 if (!match_bcdc(bcdc, available, command, request, firmware_status_) || firmware_status_) {
-                    klog("[RAVYN-WIFI-NATIVE] BCDC response rejected (%s cmd=%u id=%u status=%08x)\n", label,
+                    klog("[MALUM-WIFI-NATIVE] BCDC response rejected (%s cmd=%u id=%u status=%08x)\n", label,
                          command, request, firmware_status_);
                     return false;
                 }
@@ -193,7 +193,7 @@ bool ControlLink::exchange(uint32_t command, bool set, const char *name, uint8_t
         }
         if (!drain_) kpi_IOSleep(1);
     } while (probe_usec() - start < 300000);
-    klog("[RAVYN-WIFI-NATIVE] BCDC timeout (%s cmd=%u id=%u sent=%u)\n", label, command, request, sent);
+    klog("[MALUM-WIFI-NATIVE] BCDC timeout (%s cmd=%u id=%u sent=%u)\n", label, command, request, sent);
     return false;
 }
 
@@ -205,13 +205,13 @@ void ControlLink::receive_event(ByteView body) noexcept {
         if (scan_pending_) ++scan_invalid_;
         if (sae_ && station_ == Station::Joining && sae_event_logs_ < 16) {
             ++sae_event_logs_;
-            klog("[RAVYN-WIFI-NATIVE] SAE event channel frame rejected (bytes=%zu)\n", body.count);
+            klog("[MALUM-WIFI-NATIVE] SAE event channel frame rejected (bytes=%zu)\n", body.count);
         }
         return;
     }
     if (sae_ && station_ == Station::Joining && sae_event_logs_ < 16) {
         ++sae_event_logs_;
-        klog("[RAVYN-WIFI-NATIVE] SAE firmware event=%u status=%u reason=%u flags=%04x bytes=%zu "
+        klog("[MALUM-WIFI-NATIVE] SAE firmware event=%u status=%u reason=%u flags=%04x bytes=%zu "
              "peer=%012llx bdc=%u ifidx=%u bsscfg=%u\n",
              event.type, event.status, event.reason, event.flags, event.payload.count,
              static_cast<unsigned long long>(mac_number(event.peer)), bdc.interface, event.interface,
@@ -257,7 +257,7 @@ bool ControlLink::scan(sdio::Dat1Interrupt *dat1, ScanReport report, void *conte
         return false;
 
     if (dat1 && !dat1->start()) {
-        klog("[RAVYN-WIFI-NATIVE] SDIO2 DAT1 setup failed\n");
+        klog("[MALUM-WIFI-NATIVE] SDIO2 DAT1 setup failed\n");
         return false;
     }
     scan_reports_ = scan_invalid_ = 0;
@@ -278,7 +278,7 @@ bool ControlLink::scan(sdio::Dat1Interrupt *dat1, ScanReport report, void *conte
     scan_context_ = context;
     scan_pending_ = true;
     if (!iovar(kSetIovar, "escan", request, bytes)) return false;
-    klog("[RAVYN-WIFI-NATIVE] %s escan started (ABI=%u token=%04x)\n",
+    klog("[MALUM-WIFI-NATIVE] %s escan started (ABI=%u token=%04x)\n",
          target && target->active ? "active" : "passive", version2 ? 2 : 1, scan_id_);
     constexpr uint64_t timeout_us = 6000000;
     uint64_t uptime = 0, timeout_abs = 0;
@@ -303,24 +303,24 @@ bool ControlLink::scan(sdio::Dat1Interrupt *dat1, ScanReport report, void *conte
         }
     }
     if (scan_pending_) {
-        klog("[RAVYN-WIFI-NATIVE] escan timed out (reports=%u invalid=%u)\n", scan_reports_, scan_invalid_);
+        klog("[MALUM-WIFI-NATIVE] escan timed out (reports=%u invalid=%u)\n", scan_reports_, scan_invalid_);
         return false;
     }
     if (completion) *completion = {true, scan_status_};
-    klog("[RAVYN-WIFI-NATIVE] %s escan complete (status=%u reports=%u invalid=%u strongest_dbm=%d "
+    klog("[MALUM-WIFI-NATIVE] %s escan complete (status=%u reports=%u invalid=%u strongest_dbm=%d "
          "chanspec=%04x)\n",
          target && target->active ? "active" : "passive", scan_status_, scan_reports_, scan_invalid_,
          strongest_rssi_, strongest_chanspec_);
     if (dat1 && !dat1->count()) {
-        klog("[RAVYN-WIFI-NATIVE] no SDIO2 DAT1 interrupt observed\n");
+        klog("[MALUM-WIFI-NATIVE] no SDIO2 DAT1 interrupt observed\n");
         return false;
     }
     return scan_status_ == kEventSuccess && !scan_invalid_;
 }
 
-} // namespace ravyn::wifi_native
+} // namespace malum::wifi_native
 
-namespace ravyn::wifi_native {
+namespace malum::wifi_native {
 namespace {
 struct PersonalScan {
     ByteView ssid;
@@ -440,7 +440,7 @@ bool ControlLink::enable_sae_events() noexcept {
                                {query, sizeof(query)}, &bytes);
     const bool valid =
         read && bytes > 4 + kExtAuthTxStatus / 8 && active[0] == 1 && active[2] > kExtAuthTxStatus / 8;
-    klog("[RAVYN-WIFI-NATIVE] SAE event mask accepted (readback=%u bytes=%u bits187-189=%u)\n", valid, bytes,
+    klog("[MALUM-WIFI-NATIVE] SAE event mask accepted (readback=%u bytes=%u bits187-189=%u)\n", valid, bytes,
          valid ? (active[4 + kExtAuthRequest / 8] >> 3) & 7u : 0u);
     return true;
 }
@@ -473,7 +473,7 @@ void ControlLink::log_sae_configuration() noexcept {
         values[i] = load_le32(value);
         read_fields |= 1u << i;
     }
-    klog("[RAVYN-WIFI-NATIVE] SAE configuration (cap_read=%u external=%u read_mask=%u auth=%u wpa_auth=%x "
+    klog("[MALUM-WIFI-NATIVE] SAE configuration (cap_read=%u external=%u read_mask=%u auth=%u wpa_auth=%x "
          "mfp=%u)\n",
          read, external_sae, read_fields, values[0], values[1], values[2]);
 }
@@ -483,7 +483,7 @@ bool ControlLink::set_cur_etheraddr(const uint8_t mac[6]) noexcept {
     uint8_t addr[6];
     mem_copy(addr, mac, sizeof(addr));
     const bool ok = iovar(kSetIovar, "cur_etheraddr", addr, sizeof(addr));
-    klog("[RAVYN-WIFI-NATIVE] cur_etheraddr=%012llx ok=%u\n",
+    klog("[MALUM-WIFI-NATIVE] cur_etheraddr=%012llx ok=%u\n",
          static_cast<unsigned long long>(mac_number(mac)), ok);
     return ok;
 }
@@ -498,7 +498,7 @@ bool ControlLink::set_pmk(const uint8_t *pmk, unsigned len, bool passphrase) noe
     mem_copy(payload + 4, pmk, len);
     const bool ok = exchange(kWlcSetWsecPmk, true, nullptr, payload, sizeof(payload), false);
     erase_secret(payload, sizeof(payload));
-    klog("[RAVYN-WIFI-NATIVE] WLC_SET_WSEC_PMK len=%u pass=%u ok=%u\n", len, passphrase, ok);
+    klog("[MALUM-WIFI-NATIVE] WLC_SET_WSEC_PMK len=%u pass=%u ok=%u\n", len, passphrase, ok);
     return ok;
 }
 
@@ -535,7 +535,7 @@ bool ControlLink::join_native(ByteView ssid, ByteView rsn, const uint8_t *wanted
                       on_selected, selected_context};
     if (!passive_scan(nullptr, select_personal_bss, &scan) || !scan.found || !station_join_chanspec(bss)) {
         last_join_fail_step_ = scan.found ? 4 : 3;
-        klog("[RAVYN-WIFI-NATIVE] no matching BSS for %s (requested=%012llx)\n",
+        klog("[MALUM-WIFI-NATIVE] no matching BSS for %s (requested=%012llx)\n",
              open_ ? "Open" : (sae_ ? "WPA3-SAE" : "WPA2-PSK"),
              static_cast<unsigned long long>(mac_number(wanted_bssid)));
         return false;
@@ -578,7 +578,7 @@ bool ControlLink::join_native(ByteView ssid, ByteView rsn, const uint8_t *wanted
     station_ = Station::Joining;
     if (iovar(kSetIovar, "join", request, sizeof(request))) {
         last_join_fail_step_ = 0;
-        klog("[RAVYN-WIFI-NATIVE] %s association submitted (bssid=%012llx channel=%u scan_chanspec=%04x "
+        klog("[MALUM-WIFI-NATIVE] %s association submitted (bssid=%012llx channel=%u scan_chanspec=%04x "
              "join_chanspec=%04x rssi=%d fw_sup=%u)\n",
              open_ ? "Open" : (sae_ ? "WPA3" : "WPA2"),
              static_cast<unsigned long long>(mac_number(bss.bssid)), bss.channel, bss.chanspec,
@@ -609,7 +609,7 @@ unsigned ControlLink::association_rsn(uint8_t *out, uint8_t *rsnxe, unsigned &rs
     const auto extension = find_ie({ies, req}, 244);
     rsnxe_bytes = extension.count <= kRsnxeMax ? static_cast<unsigned>(extension.count) : 0;
     if (rsnxe_bytes) mem_copy(rsnxe, extension.bytes, rsnxe_bytes);
-    klog("[RAVYN-WIFI-NATIVE] firmware association RSNE read (request=%u response=%u rsn=%zu)\n", req, resp,
+    klog("[MALUM-WIFI-NATIVE] firmware association RSNE read (request=%u response=%u rsn=%zu)\n", req, resp,
          rsn.count);
     return static_cast<unsigned>(rsn.count);
 }
@@ -705,7 +705,7 @@ void ControlLink::log_current_peer() noexcept {
     uint8_t current[6]{}, roam[4]{};
     const bool read = read_bssid(current);
     const bool read_roam = iovar(kGetIovar, "roam_off", roam, sizeof(roam));
-    klog("[RAVYN-WIFI-NATIVE] firmware peer current=%012llx valid=%u expected=%012llx roam_off=%d\n",
+    klog("[MALUM-WIFI-NATIVE] firmware peer current=%012llx valid=%u expected=%012llx roam_off=%d\n",
          static_cast<unsigned long long>(mac_number(current)), read,
          static_cast<unsigned long long>(mac_number(bssid_)),
          read_roam ? static_cast<int>(load_le32(roam)) : -1);
@@ -720,7 +720,7 @@ bool ControlLink::confirm_wpa2_roam(StationBss &bss, uint8_t *request_rsn, unsig
     if (station_ != Station::Roaming || sae_) return false;
     uint8_t peer[6]{};
     if (!read_bssid(peer) || !same_bytes(peer, roam_peer_, 6)) {
-        klog("[RAVYN-WIFI-NATIVE] WPA2 roam BSSID readback mismatch\n");
+        klog("[MALUM-WIFI-NATIVE] WPA2 roam BSSID readback mismatch\n");
         return false;
     }
 
@@ -735,7 +735,7 @@ bool ControlLink::confirm_wpa2_roam(StationBss &bss, uint8_t *request_rsn, unsig
         returned < sizeof(query) ||
         !parse_bss_info({response + sizeof(query), returned - sizeof(query)}, current) ||
         !validate_wpa2_roam(current, {station_ssid_, station_ssid_bytes_}, roam_peer_, peer)) {
-        klog("[RAVYN-WIFI-NATIVE] WPA2 roam BSS information unverified (bytes=%u)\n", returned);
+        klog("[MALUM-WIFI-NATIVE] WPA2 roam BSS information unverified (bytes=%u)\n", returned);
         return false;
     }
 
@@ -744,13 +744,13 @@ bool ControlLink::confirm_wpa2_roam(StationBss &bss, uint8_t *request_rsn, unsig
     request_bytes = association_rsn(request_rsn, request_rsnxe, request_rsnxe_bytes);
     if (!request_bytes || station_ != Station::Roaming || !clear_keys() || !read_bssid(peer) ||
         !same_bytes(peer, roam_peer_, 6) || station_ != Station::Roaming) {
-        klog("[RAVYN-WIFI-NATIVE] WPA2 roam security handoff failed (request_rsn=%u)\n", request_bytes);
+        klog("[MALUM-WIFI-NATIVE] WPA2 roam security handoff failed (request_rsn=%u)\n", request_bytes);
         return false;
     }
     copy_personal_bss(current, find_ie(current.information_elements, 48), bss);
     mem_copy(bssid_, peer, sizeof(bssid_));
     station_ = Station::Associated;
-    klog("[RAVYN-WIFI-NATIVE] WPA2 roam verified (bssid=%012llx channel=%u chanspec=%04x generation=%u)\n",
+    klog("[MALUM-WIFI-NATIVE] WPA2 roam verified (bssid=%012llx channel=%u chanspec=%04x generation=%u)\n",
          static_cast<unsigned long long>(mac_number(peer)), bss.channel, bss.chanspec,
          association_generation_);
     return true;
@@ -780,7 +780,7 @@ bool ControlLink::send_sae(ByteView frame, const StationBss &bss) noexcept {
     uint8_t payload[32 + kSaeFrameMax];
     pack_sae_tx(payload, frame, bss, ++mgmt_id_);
     const bool accepted = iovar(kSetIovar, "mgmt_frame", payload, static_cast<uint32_t>(32 + frame.count));
-    klog("[RAVYN-WIFI-NATIVE] SAE TX (transaction=%u status=%u submitted=%u)\n", load_le16(frame.bytes + 2),
+    klog("[MALUM-WIFI-NATIVE] SAE TX (transaction=%u status=%u submitted=%u)\n", load_le16(frame.bytes + 2),
          load_le16(frame.bytes + 4), accepted);
     return accepted;
 }
@@ -791,14 +791,14 @@ bool ControlLink::finish_sae(const uint8_t *pmkid) noexcept {
     uint8_t payload[60];
     pack_sae_result(payload, {station_ssid_, station_ssid_bytes_}, bssid_, pmkid);
     const bool accepted = iovar(kSetIovar, "auth_status", payload, sizeof(payload));
-    klog("[RAVYN-WIFI-NATIVE] SAE auth_status (success=%u accepted=%u)\n", pmkid != nullptr, accepted);
+    klog("[MALUM-WIFI-NATIVE] SAE auth_status (success=%u accepted=%u)\n", pmkid != nullptr, accepted);
     return accepted;
 }
 
 void ControlLink::station_event(const FirmwareEvent &event) noexcept {
     if (station_ == Station::Idle || station_ == Station::Failed) return;
     if (event.type == kRoamEvent) {
-        klog("[RAVYN-WIFI-NATIVE] firmware roam (status=%u reason=%u peer=%012llx expected=%012llx)\n",
+        klog("[MALUM-WIFI-NATIVE] firmware roam (status=%u reason=%u peer=%012llx expected=%012llx)\n",
              event.status, event.reason, static_cast<unsigned long long>(mac_number(event.peer)),
              static_cast<unsigned long long>(mac_number(bssid_)));
         if (event.status != kEventSuccess || same_bytes(event.peer, eapol_peer(), 6)) return;
@@ -809,7 +809,7 @@ void ControlLink::station_event(const FirmwareEvent &event) noexcept {
             roam_started_(input_context_);
         } else if (station_ == Station::Connected || station_ == Station::Associated ||
                    station_ == Station::Roaming) {
-            klog("[RAVYN-WIFI-NATIVE] firmware peer change requires a new association\n");
+            klog("[MALUM-WIFI-NATIVE] firmware peer change requires a new association\n");
             station_ = Station::Failed;
         }
         return;
@@ -821,9 +821,9 @@ void ControlLink::station_event(const FirmwareEvent &event) noexcept {
             if (request != SaeRequest::Invalid) {
                 sae_started_ = request == SaeRequest::Start;
                 external_auth_(input_context_, sae_started_ ? 1u : 3u, {});
-                klog("[RAVYN-WIFI-NATIVE] SAE external auth (flags=%u)\n", load_le16(event.payload.bytes));
+                klog("[MALUM-WIFI-NATIVE] SAE external auth (flags=%u)\n", load_le16(event.payload.bytes));
             } else {
-                klog("[RAVYN-WIFI-NATIVE] SAE external auth payload rejected (bytes=%zu)\n",
+                klog("[MALUM-WIFI-NATIVE] SAE external auth payload rejected (bytes=%zu)\n",
                      event.payload.count);
             }
         } else if (event.type == kExtAuthFrame && sae_started_ && same_bytes(bssid_, event.peer, 6)) {
@@ -831,11 +831,11 @@ void ControlLink::station_event(const FirmwareEvent &event) noexcept {
             if (frame.count) external_auth_(input_context_, 2, frame);
         } else if (event.type == kExtAuthTxStatus && event.payload.count >= 4 &&
                    load_le32(event.payload.bytes) == mgmt_id_) {
-            klog("[RAVYN-WIFI-NATIVE] SAE TX completion (status=%u)\n", event.status);
+            klog("[MALUM-WIFI-NATIVE] SAE TX completion (status=%u)\n", event.status);
         }
     }
     if (event.type == kPskSupEvent) {
-        klog("[RAVYN-WIFI-NATIVE] firmware PSK_SUP status=%u reason=%u peer=%012llx fw_sup=%u\n",
+        klog("[MALUM-WIFI-NATIVE] firmware PSK_SUP status=%u reason=%u peer=%012llx fw_sup=%u\n",
              event.status, event.reason, static_cast<unsigned long long>(mac_number(event.peer)),
              fw_supplicant_);
         if (fw_supplicant_) {
@@ -843,7 +843,7 @@ void ControlLink::station_event(const FirmwareEvent &event) noexcept {
                 (station_ == Station::Associated || station_ == Station::Joining ||
                  station_ == Station::Connected)) {
                 station_ = Station::Connected;
-                klog("[RAVYN-WIFI-NATIVE] firmware supplicant keyed; station connected\n");
+                klog("[MALUM-WIFI-NATIVE] firmware supplicant keyed; station connected\n");
             } else if (event.reason != 0) {
                 last_disconnect_reason_ = static_cast<uint16_t>(event.reason);
                 last_disconnect_deauth_ = true;
@@ -855,7 +855,7 @@ void ControlLink::station_event(const FirmwareEvent &event) noexcept {
     const bool down = event.type == kDeauthEvent || event.type == kDeauthIndEvent ||
                       event.type == kDisassocIndEvent || (event.type == kLinkEvent && !(event.flags & 1u));
     if (down || (event.type == kSetSsidEvent && event.status != 0)) {
-        klog("[RAVYN-WIFI-NATIVE] station link failed (event=%u status=%u reason=%u peer=%012llx)\n",
+        klog("[MALUM-WIFI-NATIVE] station link failed (event=%u status=%u reason=%u peer=%012llx)\n",
              event.type, event.status, event.reason, static_cast<unsigned long long>(mac_number(event.peer)));
         last_disconnect_reason_ = static_cast<uint16_t>(event.reason ? event.reason : 1u);
         last_disconnect_deauth_ = (event.type != kDisassocIndEvent);
@@ -864,7 +864,7 @@ void ControlLink::station_event(const FirmwareEvent &event) noexcept {
     }
     if (station_ == Station::Joining && event.type == kSetSsidEvent && same_bytes(event.peer, bssid_, 6)) {
         station_ = open_ ? Station::Connected : Station::Associated;
-        klog("[RAVYN-WIFI-NATIVE] station associated (%s)\n",
+        klog("[MALUM-WIFI-NATIVE] station associated (%s)\n",
              open_ ? "open -> connected"
                    : (fw_supplicant_
                           ? "awaiting firmware PSK_SUP"
@@ -902,4 +902,4 @@ ControlLink::Tx ControlLink::send_data(ByteView packet) noexcept {
     return Tx::Sent;
 }
 
-} // namespace ravyn::wifi_native
+} // namespace malum::wifi_native

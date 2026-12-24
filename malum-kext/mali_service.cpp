@@ -3,7 +3,7 @@
 
 #include "mali_rk3588.hpp"
 
-namespace ravyn::mali {
+namespace malum::mali {
 
 namespace {
 
@@ -207,4 +207,4 @@ bool register_service() noexcept {
     return true;
 }
 
-} // namespace ravyn::mali
+} // namespace malum::mali

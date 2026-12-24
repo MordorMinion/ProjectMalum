@@ -9,7 +9,7 @@
 #include "malum_platform.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::display {
+namespace malum::display {
 
 namespace {
 
@@ -157,4 +157,4 @@ bool register_rk3588_display(uint64_t vop, uint64_t frames) noexcept {
     return ok;
 }
 
-} // namespace ravyn::display
+} // namespace malum::display

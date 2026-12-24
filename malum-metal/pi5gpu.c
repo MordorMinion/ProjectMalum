@@ -1,7 +1,7 @@
 /* pi5gpu — Native macOS ARM64 Raspberry Pi 5 VideoCore VII (V3D 7.1) GPU,
  * Overclocking, Thermal Telemetry & Hardware Benchmark Utility.
  *
- * Talks directly to IOService:/IOResources/RavynV3DAccelerator via
+ * Talks directly to IOService:/IOResources/MalumV3DAccelerator via
  * IOAccelV3DUserClient (selectors 0..7 + zero-copy BO mapping).
  */
 #include <stddef.h>
@@ -53,7 +53,7 @@ extern kern_return_t IOConnectCallScalarMethod(io_connect_t conn, uint32_t sel,
 extern kern_return_t IOConnectMapMemory64(io_connect_t conn, uint32_t memoryType,
     task_port_t intoTask, mach_vm_address_t *atAddress, mach_vm_size_t *ofSize, uint32_t options);
 
-struct RavynV3dInfoOut {
+struct MalumV3dInfoOut {
     uint32_t hubIdent0, hubIdent1, hubIdent2, hubIdent3;
     uint32_t coreIdent0, coreIdent1, coreIdent2;
     uint32_t ver, iprev, totalQpus, vaWidth, paWidth, boardRev;
@@ -85,29 +85,29 @@ static double now_sec(void) {
 
 static io_connect_t open_v3d(void) {
     io_service_t svc = IOServiceGetMatchingService(kIOMasterPortDefault,
-                                                   IOServiceMatching("RavynV3DAccelerator"));
+                                                   IOServiceMatching("MalumV3DAccelerator"));
     if (!svc) {
-        fprintf(stderr, "error: RavynV3DAccelerator not found in IORegistry\n");
+        fprintf(stderr, "error: MalumV3DAccelerator not found in IORegistry\n");
         return IO_OBJECT_NULL;
     }
     io_connect_t conn = IO_OBJECT_NULL;
     kern_return_t kr = IOServiceOpen(svc, mach_task_self(), 0, &conn);
     IOObjectRelease(svc);
     if (kr != KERN_SUCCESS) {
-        fprintf(stderr, "error: IOServiceOpen(RavynV3DAccelerator) failed: 0x%x\n", kr);
+        fprintf(stderr, "error: IOServiceOpen(MalumV3DAccelerator) failed: 0x%x\n", kr);
         return IO_OBJECT_NULL;
     }
     return conn;
 }
 
-static int get_info(io_connect_t conn, struct RavynV3dInfoOut *out) {
+static int get_info(io_connect_t conn, struct MalumV3dInfoOut *out) {
     size_t outSz = sizeof(*out);
     memset(out, 0, outSz);
     kern_return_t kr = IOConnectCallStructMethod(conn, 0, NULL, 0, out, &outSz);
     return kr == KERN_SUCCESS ? 0 : -1;
 }
 
-static void print_info(const struct RavynV3dInfoOut *in) {
+static void print_info(const struct MalumV3dInfoOut *in) {
     printf("=== Raspberry Pi 5 (BCM2712) + VideoCore VII (V3D %u.%u.%u) ===\n",
            in->ver / 10, in->ver % 10, in->iprev);
     printf("  Board Rev       : 0x%06x\n", in->boardRev);
@@ -156,7 +156,7 @@ static void *cpu_fma_worker(void *p) {
 }
 
 static int run_bench(io_connect_t conn) {
-    struct RavynV3dInfoOut info;
+    struct MalumV3dInfoOut info;
     if (get_info(conn, &info) != 0) return 1;
     print_info(&info);
     printf("\n--- Running Hardware Benchmarks ---\n");
@@ -308,7 +308,7 @@ int main(int argc, char **argv) {
 
     int rc = 0;
     if (argc < 2 || strcmp(argv[1], "info") == 0) {
-        struct RavynV3dInfoOut info;
+        struct MalumV3dInfoOut info;
         if (get_info(conn, &info) == 0) print_info(&info);
         else rc = 1;
     } else if (strcmp(argv[1], "bench") == 0) {

@@ -12,7 +12,7 @@ typedef struct {
     uint32_t vpm_in, vpm_out, As, Ve;
     uint8_t num_inputs, writes_z, disable_ez, uses_center_w, lock_sb, impl_pl;
     uint8_t vattr_sizes[4];
-} RavynV3dShaderBlob;
+} MalumV3dShaderBlob;
 
 enum {
     RV_QUNIFORM_CONSTANT = 0,
@@ -36,7 +36,7 @@ static const uint64_t kQpu_p2d_solid_fs[10] = {
 };
 static const uint32_t kUCont_p2d_solid_fs[1] = {0};
 static const uint32_t kUData_p2d_solid_fs[1] = {0};
-static const RavynV3dShaderBlob kSh_p2d_solid_fs = {
+static const MalumV3dShaderBlob kSh_p2d_solid_fs = {
     kQpu_p2d_solid_fs, 10u,
     kUCont_p2d_solid_fs, kUData_p2d_solid_fs, 0u,
     4u, 0u,
@@ -53,7 +53,7 @@ static const uint64_t kQpu_p2d_solid_cs[13] = {
 };
 static const uint32_t kUCont_p2d_solid_cs[10] = {0,0,0,2,3,0,0,0,0,0};
 static const uint32_t kUData_p2d_solid_cs[10] = {0x0u,0x0u,0x1u,0x0u,0x0u,0x2u,0x3f800000u,0x3u,0x4u,0x5u};
-static const RavynV3dShaderBlob kSh_p2d_solid_cs = {
+static const MalumV3dShaderBlob kSh_p2d_solid_cs = {
     kQpu_p2d_solid_cs, 13u,
     kUCont_p2d_solid_cs, kUData_p2d_solid_cs, 10u,
     4u, 1u,
@@ -71,7 +71,7 @@ static const uint64_t kQpu_p2d_solid_vs[20] = {
 };
 static const uint32_t kUCont_p2d_solid_vs[16] = {0,0,0,0,0,0,2,3,0,0,0,4,0,0,0,0};
 static const uint32_t kUData_p2d_solid_vs[16] = {0x0u,0x1u,0x2u,0x3u,0x4u,0x5u,0x0u,0x0u,0x6u,0x7u,0x0u,0x0u,0x1u,0x2u,0x3f800000u,0x3u};
-static const RavynV3dShaderBlob kSh_p2d_solid_vs = {
+static const MalumV3dShaderBlob kSh_p2d_solid_vs = {
     kQpu_p2d_solid_vs, 20u,
     kUCont_p2d_solid_vs, kUData_p2d_solid_vs, 16u,
     4u, 1u,
@@ -112,7 +112,7 @@ static const uint64_t kQpu_p2d_tex_bgra_fs[109] = {
 };
 static const uint32_t kUCont_p2d_tex_bgra_fs[10] = {37,37,37,0,19,0,0,0,0,0};
 static const uint32_t kUData_p2d_tex_bgra_fs[10] = {0x0u,0x1u,0x2u,0xbf000000u,0x0u,0xffu,0x10u,0x18u,0x3b808081u,0xffffff84u};
-static const RavynV3dShaderBlob kSh_p2d_tex_bgra_fs = {
+static const MalumV3dShaderBlob kSh_p2d_tex_bgra_fs = {
     kQpu_p2d_tex_bgra_fs, 109u,
     kUCont_p2d_tex_bgra_fs, kUData_p2d_tex_bgra_fs, 10u,
     4u, 0u,
@@ -129,7 +129,7 @@ static const uint64_t kQpu_p2d_tex_cs[13] = {
 };
 static const uint32_t kUCont_p2d_tex_cs[10] = {0,0,0,2,3,0,0,0,0,0};
 static const uint32_t kUData_p2d_tex_cs[10] = {0x0u,0x0u,0x1u,0x0u,0x0u,0x2u,0x3f800000u,0x3u,0x4u,0x5u};
-static const RavynV3dShaderBlob kSh_p2d_tex_cs = {
+static const MalumV3dShaderBlob kSh_p2d_tex_cs = {
     kQpu_p2d_tex_cs, 13u,
     kUCont_p2d_tex_cs, kUData_p2d_tex_cs, 10u,
     4u, 1u,
@@ -149,7 +149,7 @@ static const uint64_t kQpu_p2d_tex_vs[27] = {
 };
 static const uint32_t kUCont_p2d_tex_vs[21] = {0,0,0,0,0,0,0,0,0,2,0,3,0,0,0,0,4,0,0,0,0};
 static const uint32_t kUData_p2d_tex_vs[21] = {0x0u,0x0u,0x1u,0x2u,0x3u,0x4u,0x5u,0x6u,0x7u,0x0u,0x8u,0x0u,0x9u,0xau,0xbu,0x0u,0x0u,0x1u,0x2u,0x3f800000u,0x3u};
-static const RavynV3dShaderBlob kSh_p2d_tex_vs = {
+static const MalumV3dShaderBlob kSh_p2d_tex_vs = {
     kQpu_p2d_tex_vs, 27u,
     kUCont_p2d_tex_vs, kUData_p2d_tex_vs, 21u,
     4u, 1u,
@@ -187,7 +187,7 @@ static const uint64_t kQpu_p2d_glass_fs[98] = {
 };
 static const uint32_t kUCont_p2d_glass_fs[15] = {37,37,37,37,19,19,0,0,37,37,37,37,0,0,0};
 static const uint32_t kUData_p2d_glass_fs[15] = {0x0u,0x1u,0x2u,0x3u,0x0u,0x0u,0x10u,0xffu,0x4u,0x5u,0x6u,0x7u,0x3a8fec16u,0x3a390af8u,0xffffff84u};
-static const RavynV3dShaderBlob kSh_p2d_glass_fs = {
+static const MalumV3dShaderBlob kSh_p2d_glass_fs = {
     kQpu_p2d_glass_fs, 98u,
     kUCont_p2d_glass_fs, kUData_p2d_glass_fs, 15u,
     4u, 0u,
@@ -204,7 +204,7 @@ static const uint64_t kQpu_p2d_glass_cs[13] = {
 };
 static const uint32_t kUCont_p2d_glass_cs[10] = {0,0,0,2,3,0,0,0,0,0};
 static const uint32_t kUData_p2d_glass_cs[10] = {0x0u,0x0u,0x1u,0x0u,0x0u,0x2u,0x3f800000u,0x3u,0x4u,0x5u};
-static const RavynV3dShaderBlob kSh_p2d_glass_cs = {
+static const MalumV3dShaderBlob kSh_p2d_glass_cs = {
     kQpu_p2d_glass_cs, 13u,
     kUCont_p2d_glass_cs, kUData_p2d_glass_cs, 10u,
     4u, 1u,
@@ -224,7 +224,7 @@ static const uint64_t kQpu_p2d_glass_vs[27] = {
 };
 static const uint32_t kUCont_p2d_glass_vs[21] = {0,0,0,0,0,0,0,0,0,2,0,3,0,0,0,0,4,0,0,0,0};
 static const uint32_t kUData_p2d_glass_vs[21] = {0x0u,0x0u,0x1u,0x2u,0x3u,0x4u,0x5u,0x6u,0x7u,0x0u,0x8u,0x0u,0x9u,0xau,0xbu,0x0u,0x0u,0x1u,0x2u,0x3f800000u,0x3u};
-static const RavynV3dShaderBlob kSh_p2d_glass_vs = {
+static const MalumV3dShaderBlob kSh_p2d_glass_vs = {
     kQpu_p2d_glass_vs, 27u,
     kUCont_p2d_glass_vs, kUData_p2d_glass_vs, 21u,
     4u, 1u,
@@ -259,7 +259,7 @@ static const uint64_t kQpu_p2d_tex_rgba16f_fs[86] = {
 };
 static const uint32_t kUCont_p2d_tex_rgba16f_fs[17] = {37,37,37,0,19,0,0,0,19,0,0,0,0,0,0,0,0};
 static const uint32_t kUData_p2d_tex_rgba16f_fs[17] = {0x0u,0x1u,0x2u,0xbf000000u,0x0u,0xfffffffau,0xfffffffau,0xfffffffau,0x0u,0xfffffffau,0x358637bdu,0x3ed55555u,0x3f870a3du,0x414eb852u,0x3b4d2e1cu,0xbd6147aeu,0xffffff84u};
-static const RavynV3dShaderBlob kSh_p2d_tex_rgba16f_fs = {
+static const MalumV3dShaderBlob kSh_p2d_tex_rgba16f_fs = {
     kQpu_p2d_tex_rgba16f_fs, 86u,
     kUCont_p2d_tex_rgba16f_fs, kUData_p2d_tex_rgba16f_fs, 17u,
     4u, 0u,
@@ -276,7 +276,7 @@ static const uint64_t kQpu_p2d_r16f_cs[13] = {
 };
 static const uint32_t kUCont_p2d_r16f_cs[10] = {0,0,0,2,3,0,0,0,0,0};
 static const uint32_t kUData_p2d_r16f_cs[10] = {0x0u,0x0u,0x1u,0x0u,0x0u,0x2u,0x3f800000u,0x3u,0x4u,0x5u};
-static const RavynV3dShaderBlob kSh_p2d_r16f_cs = {
+static const MalumV3dShaderBlob kSh_p2d_r16f_cs = {
     kQpu_p2d_r16f_cs, 13u,
     kUCont_p2d_r16f_cs, kUData_p2d_r16f_cs, 10u,
     4u, 1u,
@@ -296,7 +296,7 @@ static const uint64_t kQpu_p2d_r16f_vs[27] = {
 };
 static const uint32_t kUCont_p2d_r16f_vs[21] = {0,0,0,0,0,0,0,0,0,2,0,3,0,0,0,0,4,0,0,0,0};
 static const uint32_t kUData_p2d_r16f_vs[21] = {0x0u,0x0u,0x1u,0x2u,0x3u,0x4u,0x5u,0x6u,0x7u,0x0u,0x8u,0x0u,0x9u,0xau,0xbu,0x0u,0x0u,0x1u,0x2u,0x3f800000u,0x3u};
-static const RavynV3dShaderBlob kSh_p2d_r16f_vs = {
+static const MalumV3dShaderBlob kSh_p2d_r16f_vs = {
     kQpu_p2d_r16f_vs, 27u,
     kUCont_p2d_r16f_vs, kUData_p2d_r16f_vs, 21u,
     4u, 1u,
@@ -323,7 +323,7 @@ static const uint64_t kQpu_p2d_tex_xr10_2p_fs[55] = {
 };
 static const uint32_t kUCont_p2d_tex_xr10_2p_fs[14] = {37,37,37,37,37,19,19,0,0,0,0,0,0,0};
 static const uint32_t kUData_p2d_tex_xr10_2p_fs[14] = {0x0u,0x1u,0x2u,0x3u,0x4u,0x0u,0x1u,0x14u,0x3ffu,0xffu,0xc3c00000u,0x3b808081u,0x3b008081u,0xffffff84u};
-static const RavynV3dShaderBlob kSh_p2d_tex_xr10_2p_fs = {
+static const MalumV3dShaderBlob kSh_p2d_tex_xr10_2p_fs = {
     kQpu_p2d_tex_xr10_2p_fs, 55u,
     kUCont_p2d_tex_xr10_2p_fs, kUData_p2d_tex_xr10_2p_fs, 14u,
     4u, 0u,
@@ -340,7 +340,7 @@ static const uint64_t kQpu_p2d_xr10_cs[13] = {
 };
 static const uint32_t kUCont_p2d_xr10_cs[10] = {0,0,0,2,3,0,0,0,0,0};
 static const uint32_t kUData_p2d_xr10_cs[10] = {0x0u,0x0u,0x1u,0x0u,0x0u,0x2u,0x3f800000u,0x3u,0x4u,0x5u};
-static const RavynV3dShaderBlob kSh_p2d_xr10_cs = {
+static const MalumV3dShaderBlob kSh_p2d_xr10_cs = {
     kQpu_p2d_xr10_cs, 13u,
     kUCont_p2d_xr10_cs, kUData_p2d_xr10_cs, 10u,
     4u, 1u,
@@ -360,7 +360,7 @@ static const uint64_t kQpu_p2d_xr10_vs[27] = {
 };
 static const uint32_t kUCont_p2d_xr10_vs[21] = {0,0,0,0,0,0,0,0,0,2,0,3,0,0,0,0,4,0,0,0,0};
 static const uint32_t kUData_p2d_xr10_vs[21] = {0x0u,0x0u,0x1u,0x2u,0x3u,0x4u,0x5u,0x6u,0x7u,0x0u,0x8u,0x0u,0x9u,0xau,0xbu,0x0u,0x0u,0x1u,0x2u,0x3f800000u,0x3u};
-static const RavynV3dShaderBlob kSh_p2d_xr10_vs = {
+static const MalumV3dShaderBlob kSh_p2d_xr10_vs = {
     kQpu_p2d_xr10_vs, 27u,
     kUCont_p2d_xr10_vs, kUData_p2d_xr10_vs, 21u,
     4u, 1u,
@@ -390,7 +390,7 @@ static const uint64_t kQpu_p2d_tex_a8_fs[67] = {
 };
 static const uint32_t kUCont_p2d_tex_a8_fs[8] = {37,37,37,0,19,0,0,0};
 static const uint32_t kUData_p2d_tex_a8_fs[8] = {0x0u,0x1u,0x2u,0xbf000000u,0x0u,0xffu,0x3b808081u,0xffffff84u};
-static const RavynV3dShaderBlob kSh_p2d_tex_a8_fs = {
+static const MalumV3dShaderBlob kSh_p2d_tex_a8_fs = {
     kQpu_p2d_tex_a8_fs, 67u,
     kUCont_p2d_tex_a8_fs, kUData_p2d_tex_a8_fs, 8u,
     4u, 0u,
@@ -407,7 +407,7 @@ static const uint64_t kQpu_p2d_a8_cs[13] = {
 };
 static const uint32_t kUCont_p2d_a8_cs[10] = {0,0,0,2,3,0,0,0,0,0};
 static const uint32_t kUData_p2d_a8_cs[10] = {0x0u,0x0u,0x1u,0x0u,0x0u,0x2u,0x3f800000u,0x3u,0x4u,0x5u};
-static const RavynV3dShaderBlob kSh_p2d_a8_cs = {
+static const MalumV3dShaderBlob kSh_p2d_a8_cs = {
     kQpu_p2d_a8_cs, 13u,
     kUCont_p2d_a8_cs, kUData_p2d_a8_cs, 10u,
     4u, 1u,
@@ -427,7 +427,7 @@ static const uint64_t kQpu_p2d_a8_vs[27] = {
 };
 static const uint32_t kUCont_p2d_a8_vs[21] = {0,0,0,0,0,0,0,0,0,2,0,3,0,0,0,0,4,0,0,0,0};
 static const uint32_t kUData_p2d_a8_vs[21] = {0x0u,0x0u,0x1u,0x2u,0x3u,0x4u,0x5u,0x6u,0x7u,0x0u,0x8u,0x0u,0x9u,0xau,0xbu,0x0u,0x0u,0x1u,0x2u,0x3f800000u,0x3u};
-static const RavynV3dShaderBlob kSh_p2d_a8_vs = {
+static const MalumV3dShaderBlob kSh_p2d_a8_vs = {
     kQpu_p2d_a8_vs, 27u,
     kUCont_p2d_a8_vs, kUData_p2d_a8_vs, 21u,
     4u, 1u,
@@ -445,7 +445,7 @@ static const uint64_t kQpu_p2d_tmu_fs[18] = {
 };
 static const uint32_t kUCont_p2d_tmu_fs[2] = {6,7};
 static const uint32_t kUData_p2d_tmu_fs[2] = {0x3u,0x4u};
-static const RavynV3dShaderBlob kSh_p2d_tmu_fs = {
+static const MalumV3dShaderBlob kSh_p2d_tmu_fs = {
     kQpu_p2d_tmu_fs, 18u,
     kUCont_p2d_tmu_fs, kUData_p2d_tmu_fs, 2u,
     4u, 0u,
@@ -462,7 +462,7 @@ static const uint64_t kQpu_p2d_tmu_cs[13] = {
 };
 static const uint32_t kUCont_p2d_tmu_cs[10] = {0,0,0,2,3,0,0,0,0,0};
 static const uint32_t kUData_p2d_tmu_cs[10] = {0x0u,0x0u,0x1u,0x0u,0x0u,0x2u,0x3f800000u,0x3u,0x4u,0x5u};
-static const RavynV3dShaderBlob kSh_p2d_tmu_cs = {
+static const MalumV3dShaderBlob kSh_p2d_tmu_cs = {
     kQpu_p2d_tmu_cs, 13u,
     kUCont_p2d_tmu_cs, kUData_p2d_tmu_cs, 10u,
     4u, 1u,
@@ -482,7 +482,7 @@ static const uint64_t kQpu_p2d_tmu_vs[27] = {
 };
 static const uint32_t kUCont_p2d_tmu_vs[21] = {0,0,0,0,0,0,0,0,0,2,0,3,0,0,0,0,4,0,0,0,0};
 static const uint32_t kUData_p2d_tmu_vs[21] = {0x0u,0x0u,0x1u,0x2u,0x3u,0x4u,0x5u,0x6u,0x7u,0x0u,0x8u,0x0u,0x9u,0xau,0xbu,0x0u,0x0u,0x1u,0x2u,0x3f800000u,0x3u};
-static const RavynV3dShaderBlob kSh_p2d_tmu_vs = {
+static const MalumV3dShaderBlob kSh_p2d_tmu_vs = {
     kQpu_p2d_tmu_vs, 27u,
     kUCont_p2d_tmu_vs, kUData_p2d_tmu_vs, 21u,
     4u, 1u,
@@ -512,7 +512,7 @@ static const uint64_t kQpu_p3d_lit_fs[67] = {
 };
 static const uint32_t kUCont_p3d_lit_fs[10] = {37,37,37,37,37,37,37,37,0,0};
 static const uint32_t kUData_p3d_lit_fs[10] = {0x20u,0x21u,0x22u,0x23u,0x24u,0x25u,0x26u,0x27u,0x358637bdu,0x3f59999au};
-static const RavynV3dShaderBlob kSh_p3d_lit_fs = {
+static const MalumV3dShaderBlob kSh_p3d_lit_fs = {
     kQpu_p3d_lit_fs, 67u,
     kUCont_p3d_lit_fs, kUData_p3d_lit_fs, 10u,
     4u, 0u,
@@ -533,7 +533,7 @@ static const uint64_t kQpu_p3d_lit_cs[31] = {
 };
 static const uint32_t kUCont_p3d_lit_cs[27] = {0,0,37,37,37,37,37,37,37,37,0,37,37,37,37,37,37,37,37,2,3,0,0,0,0,0,0};
 static const uint32_t kUData_p3d_lit_cs[27] = {0x0u,0x1u,0x0u,0x1u,0x2u,0x3u,0x4u,0x5u,0x6u,0x7u,0x2u,0x8u,0x9u,0xau,0xbu,0xcu,0xdu,0xeu,0xfu,0x0u,0x0u,0x0u,0x1u,0x2u,0x3u,0x4u,0x5u};
-static const RavynV3dShaderBlob kSh_p3d_lit_cs = {
+static const MalumV3dShaderBlob kSh_p3d_lit_cs = {
     kQpu_p3d_lit_cs, 31u,
     kUCont_p3d_lit_cs, kUData_p3d_lit_cs, 27u,
     4u, 1u,
@@ -566,7 +566,7 @@ static const uint64_t kQpu_p3d_lit_vs[80] = {
 };
 static const uint32_t kUCont_p3d_lit_vs[60] = {0,0,37,37,37,37,37,37,37,37,37,37,37,37,37,37,37,37,37,0,37,37,37,0,0,0,0,0,0,0,0,0,0,0,37,37,37,0,0,0,0,0,0,0,0,37,2,37,37,37,3,5,37,0,0,4,0,0,0,0};
 static const uint32_t kUData_p3d_lit_vs[60] = {0x3u,0x4u,0x0u,0x1u,0x2u,0x3u,0x4u,0x5u,0x6u,0x7u,0x8u,0x9u,0xbu,0x10u,0x11u,0x12u,0x14u,0x15u,0x16u,0x5u,0x18u,0x19u,0x1au,0x0u,0x1u,0x2u,0x6u,0x7u,0x8u,0x9u,0xau,0xbu,0x4u,0x5u,0x1cu,0x1du,0x1eu,0x6u,0x7u,0x8u,0x9u,0xau,0xbu,0xcu,0xdu,0xau,0x0u,0xfu,0xcu,0xdu,0x0u,0x0u,0xeu,0xeu,0xfu,0x0u,0x0u,0x1u,0x2u,0x3u};
-static const RavynV3dShaderBlob kSh_p3d_lit_vs = {
+static const MalumV3dShaderBlob kSh_p3d_lit_vs = {
     kQpu_p3d_lit_vs, 80u,
     kUCont_p3d_lit_vs, kUData_p3d_lit_vs, 60u,
     4u, 1u,
@@ -618,7 +618,7 @@ static const uint64_t kQpu_p3d_tex_fs[154] = {
 };
 static const uint32_t kUCont_p3d_tex_fs[21] = {37,37,37,37,37,37,37,37,37,37,37,0,19,0,19,0,0,0,0,0,0};
 static const uint32_t kUData_p3d_tex_fs[21] = {0x20u,0x21u,0x22u,0x23u,0x24u,0x25u,0x26u,0x27u,0x28u,0x29u,0x2au,0xbf000000u,0x0u,0x358637bdu,0x0u,0xffu,0x10u,0x18u,0x3b808081u,0x3f59999au,0xffffff84u};
-static const RavynV3dShaderBlob kSh_p3d_tex_fs = {
+static const MalumV3dShaderBlob kSh_p3d_tex_fs = {
     kQpu_p3d_tex_fs, 154u,
     kUCont_p3d_tex_fs, kUData_p3d_tex_fs, 21u,
     4u, 0u,
@@ -639,7 +639,7 @@ static const uint64_t kQpu_p3d_tex_cs[31] = {
 };
 static const uint32_t kUCont_p3d_tex_cs[27] = {0,0,37,37,37,37,37,37,37,37,0,37,37,37,37,37,37,37,37,2,3,0,0,0,0,0,0};
 static const uint32_t kUData_p3d_tex_cs[27] = {0x0u,0x1u,0x0u,0x1u,0x2u,0x3u,0x4u,0x5u,0x6u,0x7u,0x2u,0x8u,0x9u,0xau,0xbu,0xcu,0xdu,0xeu,0xfu,0x0u,0x0u,0x0u,0x1u,0x2u,0x3u,0x4u,0x5u};
-static const RavynV3dShaderBlob kSh_p3d_tex_cs = {
+static const MalumV3dShaderBlob kSh_p3d_tex_cs = {
     kQpu_p3d_tex_cs, 31u,
     kUCont_p3d_tex_cs, kUData_p3d_tex_cs, 27u,
     4u, 1u,
@@ -672,7 +672,7 @@ static const uint64_t kQpu_p3d_tex_vs[80] = {
 };
 static const uint32_t kUCont_p3d_tex_vs[60] = {0,0,37,37,37,37,37,37,37,37,37,37,37,37,37,37,37,37,37,0,37,37,37,0,0,0,0,0,0,0,0,0,0,0,37,37,37,0,0,0,0,0,0,0,0,37,2,37,37,37,3,5,37,0,0,4,0,0,0,0};
 static const uint32_t kUData_p3d_tex_vs[60] = {0x3u,0x4u,0x0u,0x1u,0x2u,0x3u,0x4u,0x5u,0x6u,0x7u,0x8u,0x9u,0xbu,0x10u,0x11u,0x12u,0x14u,0x15u,0x16u,0x5u,0x18u,0x19u,0x1au,0x0u,0x1u,0x2u,0x6u,0x7u,0x8u,0x9u,0xau,0xbu,0x4u,0x5u,0x1cu,0x1du,0x1eu,0x6u,0x7u,0x8u,0x9u,0xau,0xbu,0xcu,0xdu,0xau,0x0u,0xfu,0xcu,0xdu,0x0u,0x0u,0xeu,0xeu,0xfu,0x0u,0x0u,0x1u,0x2u,0x3u};
-static const RavynV3dShaderBlob kSh_p3d_tex_vs = {
+static const MalumV3dShaderBlob kSh_p3d_tex_vs = {
     kQpu_p3d_tex_vs, 80u,
     kUCont_p3d_tex_vs, kUData_p3d_tex_vs, 60u,
     4u, 1u,
@@ -702,7 +702,7 @@ static const uint64_t kQpu_p3d_tmu_fs[68] = {
 };
 static const uint32_t kUCont_p3d_tmu_fs[12] = {37,37,37,37,37,37,37,37,0,6,7,0};
 static const uint32_t kUData_p3d_tmu_fs[12] = {0x20u,0x21u,0x22u,0x23u,0x24u,0x25u,0x26u,0x27u,0x358637bdu,0x3u,0x4u,0x3f59999au};
-static const RavynV3dShaderBlob kSh_p3d_tmu_fs = {
+static const MalumV3dShaderBlob kSh_p3d_tmu_fs = {
     kQpu_p3d_tmu_fs, 68u,
     kUCont_p3d_tmu_fs, kUData_p3d_tmu_fs, 12u,
     4u, 0u,
@@ -723,7 +723,7 @@ static const uint64_t kQpu_p3d_tmu_cs[31] = {
 };
 static const uint32_t kUCont_p3d_tmu_cs[27] = {0,0,37,37,37,37,37,37,37,37,0,37,37,37,37,37,37,37,37,2,3,0,0,0,0,0,0};
 static const uint32_t kUData_p3d_tmu_cs[27] = {0x0u,0x1u,0x0u,0x1u,0x2u,0x3u,0x4u,0x5u,0x6u,0x7u,0x2u,0x8u,0x9u,0xau,0xbu,0xcu,0xdu,0xeu,0xfu,0x0u,0x0u,0x0u,0x1u,0x2u,0x3u,0x4u,0x5u};
-static const RavynV3dShaderBlob kSh_p3d_tmu_cs = {
+static const MalumV3dShaderBlob kSh_p3d_tmu_cs = {
     kQpu_p3d_tmu_cs, 31u,
     kUCont_p3d_tmu_cs, kUData_p3d_tmu_cs, 27u,
     4u, 1u,
@@ -756,7 +756,7 @@ static const uint64_t kQpu_p3d_tmu_vs[80] = {
 };
 static const uint32_t kUCont_p3d_tmu_vs[60] = {0,0,37,37,37,37,37,37,37,37,37,37,37,37,37,37,37,37,37,0,37,37,37,0,0,0,0,0,0,0,0,0,0,0,37,37,37,0,0,0,0,0,0,0,0,37,2,37,37,37,3,5,37,0,0,4,0,0,0,0};
 static const uint32_t kUData_p3d_tmu_vs[60] = {0x3u,0x4u,0x0u,0x1u,0x2u,0x3u,0x4u,0x5u,0x6u,0x7u,0x8u,0x9u,0xbu,0x10u,0x11u,0x12u,0x14u,0x15u,0x16u,0x5u,0x18u,0x19u,0x1au,0x0u,0x1u,0x2u,0x6u,0x7u,0x8u,0x9u,0xau,0xbu,0x4u,0x5u,0x1cu,0x1du,0x1eu,0x6u,0x7u,0x8u,0x9u,0xau,0xbu,0xcu,0xdu,0xau,0x0u,0xfu,0xcu,0xdu,0x0u,0x0u,0xeu,0xeu,0xfu,0x0u,0x0u,0x1u,0x2u,0x3u};
-static const RavynV3dShaderBlob kSh_p3d_tmu_vs = {
+static const MalumV3dShaderBlob kSh_p3d_tmu_vs = {
     kQpu_p3d_tmu_vs, 80u,
     kUCont_p3d_tmu_vs, kUData_p3d_tmu_vs, 60u,
     4u, 1u,
@@ -777,7 +777,7 @@ static const uint64_t kQpu_cs_saxpy_f32[31] = {
 };
 static const uint32_t kUCont_cs_saxpy_f32[9] = {0,29,0,37,37,0,19,19,19};
 static const uint32_t kUData_cs_saxpy_f32[9] = {0xffffu,0x0u,0x1au,0x0u,0x1u,0xcu,0x1u,0x2u,0x0u};
-static const RavynV3dShaderBlob kSh_cs_saxpy_f32 = {
+static const MalumV3dShaderBlob kSh_cs_saxpy_f32 = {
     kQpu_cs_saxpy_f32, 31u,
     kUCont_cs_saxpy_f32, kUData_cs_saxpy_f32, 9u,
     4u, 0u,
@@ -797,7 +797,7 @@ static const uint64_t kQpu_cs_fill_u32[26] = {
 };
 static const uint32_t kUCont_cs_fill_u32[7] = {0,29,0,37,37,0,19};
 static const uint32_t kUData_cs_fill_u32[7] = {0xffffu,0x0u,0x1au,0x0u,0x1u,0x4u,0x0u};
-static const RavynV3dShaderBlob kSh_cs_fill_u32 = {
+static const MalumV3dShaderBlob kSh_cs_fill_u32 = {
     kQpu_cs_fill_u32, 26u,
     kUCont_cs_fill_u32, kUData_cs_fill_u32, 7u,
     4u, 0u,

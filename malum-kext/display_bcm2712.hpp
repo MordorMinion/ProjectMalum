@@ -3,11 +3,11 @@
 
 #include <stdint.h>
 
-namespace ravyn {
+namespace malum {
 struct IOMemoryDescriptor;
 }
 
-namespace ravyn::display {
+namespace malum::display {
 
 struct FramebufferDesc {
     uint64_t phys_addr;
@@ -21,4 +21,4 @@ bool register_display() noexcept;
 const FramebufferDesc &active_fb() noexcept;
 IOMemoryDescriptor *retain_fb_memory() noexcept;
 
-}  // namespace ravyn::display
+}  // namespace malum::display

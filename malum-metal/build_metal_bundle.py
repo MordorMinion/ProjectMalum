@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Clean-room Universal (arm64 + arm64e chained-fixups) RavynV3DMetal.bundle builder for macOS 27.2.1 on Pi 5."""
+"""Clean-room Universal (arm64 + arm64e chained-fixups) MalumV3DMetal.bundle builder for macOS 27.2.1 on Pi 5."""
 import os
 import hashlib
 import struct
@@ -7,10 +7,10 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(os.environ.get("MALUM_WORK_DIR", "build/work"))
-SRC_M = ROOT / "pi5-gpu" / "RavynV3DMetal.m"
+SRC_M = ROOT / "pi5-gpu" / "MalumV3DMetal.m"
 TBDS = ROOT / "build" / "pi5gpu-tool"
 OUT_DIR = Path("/tmp/macos27_metal")
-BUNDLE = OUT_DIR / "RavynV3DMetal.bundle"
+BUNDLE = OUT_DIR / "MalumV3DMetal.bundle"
 
 INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -19,13 +19,13 @@ INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleExecutable</key>
-    <string>RavynV3DMetal</string>
+    <string>MalumV3DMetal</string>
     <key>CFBundleIdentifier</key>
-    <string>com.ravynos.RavynV3DMetal</string>
+    <string>com.malum.MalumV3DMetal</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>RavynV3DMetal</string>
+    <string>MalumV3DMetal</string>
     <key>CFBundlePackageType</key>
     <string>BNDL</string>
     <key>CFBundleShortVersionString</key>
@@ -33,7 +33,7 @@ INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
     <key>CFBundleVersion</key>
     <string>27</string>
     <key>NSPrincipalClass</key>
-    <string>RavynV3DMTLDevice</string>
+    <string>MalumV3DMTLDevice</string>
 </dict>
 </plist>
 """
@@ -47,7 +47,7 @@ static inline float fmaxf(float a, float b) { return a > b ? a : b; }
 
 
 def build_arm64_chained(src_m: Path, out_bin: Path, inc_dir: Path, res_inc: str) -> None:
-    obj = OUT_DIR / "RavynV3DMetal.arm64.o"
+    obj = OUT_DIR / "MalumV3DMetal.arm64.o"
     subprocess.run([
         "clang", "-target", "arm64-apple-macos15.0", "-x", "objective-c",
         "-nostdinc", "-I", str(inc_dir), "-isystem", res_inc,
@@ -191,22 +191,22 @@ def main() -> None:
     res_inc = f"{res_dir}/include"
 
     src = SRC_M.read_text()
-    old_guard = "if (prog && strcmp(prog, \"WindowServer\") == 0 && !getenv(\"RAVYN_METAL_WS\")) {"
-    new_guard = "if (prog && strcmp(prog, \"WindowServer\") == 0 && getenv(\"RAVYN_NO_METAL_WS\")) {"
+    old_guard = "if (prog && strcmp(prog, \"WindowServer\") == 0 && !getenv(\"MALUM_METAL_WS\")) {"
+    new_guard = "if (prog && strcmp(prog, \"WindowServer\") == 0 && getenv(\"MALUM_NO_METAL_WS\")) {"
     if old_guard in src:
         src = src.replace(old_guard, new_guard, 1)
-    patched_m = OUT_DIR / "RavynV3DMetal_m27.m"
+    patched_m = OUT_DIR / "MalumV3DMetal_m27.m"
     patched_m.write_text(src)
 
-    arm64_bin = OUT_DIR / "RavynV3DMetal.arm64"
-    arm64e_bin = OUT_DIR / "RavynV3DMetal.arm64e"
+    arm64_bin = OUT_DIR / "MalumV3DMetal.arm64"
+    arm64e_bin = OUT_DIR / "MalumV3DMetal.arm64e"
     build_arm64_chained(patched_m, arm64_bin, inc_dir, res_inc)
     convert_arm64_to_arm64e_chained(arm64_bin, arm64e_bin)
 
     macos_dir = BUNDLE / "Contents" / "MacOS"
     macos_dir.mkdir(parents=True, exist_ok=True)
     (BUNDLE / "Contents" / "Info.plist").write_text(INFO_PLIST)
-    univ = macos_dir / "RavynV3DMetal"
+    univ = macos_dir / "MalumV3DMetal"
     make_universal(arm64_bin, arm64e_bin, univ)
     univ.chmod(0o755)
     print(f"[METAL] Built Universal (arm64 + arm64e USERLAND24) {univ}: {univ.stat().st_size} bytes")

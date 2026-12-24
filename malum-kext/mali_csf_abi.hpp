@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::mali {
+namespace malum::mali {
 
 struct GlobalControl {
     uint32_t version, features, input, output, groups, group_stride, perfcnt_size, instr_features;
@@ -56,4 +56,4 @@ constexpr uint32_t kStreamExtractEvent = 1u << 4, kStreamIdleSync = 1u << 8, kSt
 constexpr uint32_t kStreamTilerOom = 1u << 26, kStreamFatal = 1u << 30, kStreamFault = 1u << 31;
 constexpr uint32_t kStreamEvents = kStreamTilerOom | kStreamFault | kStreamFatal;
 
-} // namespace ravyn::mali
+} // namespace malum::mali

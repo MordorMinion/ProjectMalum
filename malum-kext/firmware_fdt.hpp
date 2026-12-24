@@ -8,7 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-namespace ravyn::firmware {
+namespace malum::firmware {
 
 inline constexpr uint32_t kFirmwareFdtMax = 0x100000u;
 inline constexpr uint32_t kFirmwareFdtHeader = 40u;
@@ -141,4 +141,4 @@ struct Tree {
     }
 };
 
-} // namespace ravyn::firmware
+} // namespace malum::firmware

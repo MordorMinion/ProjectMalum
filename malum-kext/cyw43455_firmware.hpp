@@ -5,7 +5,7 @@
 #include "wifi_sdio_bcm2712.hpp"
 #include "wifi_boot_firmware.hpp"
 
-namespace ravyn::wifi_native {
+namespace malum::wifi_native {
 
 inline constexpr uint32_t kClockCsr = 0x1000eu;
 
@@ -30,4 +30,4 @@ bool run_firmware_probe(sdio::Bcm2712Host &host, Backplane &bus, const WlanCores
                         const MmioRegion &firmware, const FirmwareDescriptor &descriptor, bool scan,
                         bool irq) noexcept;
 
-} // namespace ravyn::wifi_native
+} // namespace malum::wifi_native

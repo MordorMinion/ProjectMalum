@@ -9,7 +9,7 @@
 #include "vc_mailbox.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::sysinfo {
+namespace malum::sysinfo {
 
 namespace {
 
@@ -21,7 +21,7 @@ bool read_mr(uint32_t mr, uint32_t *out) noexcept {
     if (!mbox::gencmd(cmd, resp, sizeof(resp), &status) || status != 0u) return false;
     uint32_t v = 0;
     if (!parse_readmr(resp, &v) || v > 0xFFu) {
-        klog("[RAVYN-SYSINFO] unexpected '%s' response: %s\n", cmd, resp);
+        klog("[MALUM-SYSINFO] unexpected '%s' response: %s\n", cmd, resp);
         return false;
     }
     *out = v;
@@ -109,7 +109,7 @@ void publish_product_name(const IORegistryPlane *dt_plane) noexcept {
         set_cstr(product, "product-soc-name", soc, 0u);
     }
     kpi_OSObject_release(reinterpret_cast<const OSObject *>(product));
-    klog("[RAVYN-SYSINFO] product-name=\"%s\" product-soc-name=\"%s\" (board_rev=0x%06x)\n",
+    klog("[MALUM-SYSINFO] product-name=\"%s\" product-soc-name=\"%s\" (board_rev=0x%06x)\n",
          have_name ? name : "(unchanged)", soc ? soc : "(unchanged)", rev);
 }
 
@@ -125,7 +125,7 @@ void publish() noexcept {
     IORegistryEntry *chosen =
         dt_plane ? kpi_IORegistryEntry_fromPath("/chosen", dt_plane, nullptr, nullptr, nullptr) : nullptr;
     if (!chosen) {
-        klog("[RAVYN-SYSINFO] IODeviceTree:/chosen not found; nothing published\n");
+        klog("[MALUM-SYSINFO] IODeviceTree:/chosen not found; nothing published\n");
         return;
     }
 
@@ -145,11 +145,11 @@ void publish() noexcept {
     } else {
         ver[0] = '\0';
     }
-    klog("[RAVYN-SYSINFO] dram-vendor-id=%u (%s) system-firmware-version=\"%s\"\n", mr5,
+    klog("[MALUM-SYSINFO] dram-vendor-id=%u (%s) system-firmware-version=\"%s\"\n", mr5,
          dram_vendor ? dram_vendor : (have_mr5 ? "unlisted JEDEC ID" : "readmr unavailable"), ver);
 
     kpi_OSObject_release(reinterpret_cast<const OSObject *>(chosen));
     publish_product_name(dt_plane);
 }
 
-} // namespace ravyn::sysinfo
+} // namespace malum::sysinfo

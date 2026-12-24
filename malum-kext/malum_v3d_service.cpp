@@ -1,4 +1,4 @@
-/* Clean-room IOKit IOAccelerator service (`RavynV3DAccelerator`) & Sandbox-compatible
+/* Clean-room IOKit IOAccelerator service (`MalumV3DAccelerator`) & Sandbox-compatible
  * `IOAccelV3DUserClient` for Broadcom VideoCore VII (V3D 7.1.7) on macOS 27.2.1.
  *
  * externalMethod selectors:
@@ -19,7 +19,7 @@
 #include "vc_mailbox.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::v3d_svc {
+namespace malum::v3d_svc {
 
 namespace {
 
@@ -47,7 +47,7 @@ inline uintptr_t uc_owner(const void *self) noexcept {
 
 void uc_release_bos(void *self, const char *why) noexcept {
     const uint32_t n = v3d::release_owner(uc_owner(self));
-    if (n) klog("[RAVYN-V3D] %s: freed %u BO(s) left by client %p\n", why, n, self);
+    if (n) klog("[MALUM-V3D] %s: freed %u BO(s) left by client %p\n", why, n, self);
 }
 
 void uc_dtor_d1(void *self) noexcept {
@@ -96,7 +96,7 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
     if (!args) return kIOReturnBadArgument;
     if (selector < 64u && !(g_uc_logged_mask & (1ULL << selector))) {
         g_uc_logged_mask |= (1ULL << selector);
-        klog("[RAVYN-V3D] uc_externalMethod sel=%u sIn=%u sOut=%u stIn=0x%x stOut=0x%x\n",
+        klog("[MALUM-V3D] uc_externalMethod sel=%u sIn=%u sOut=%u stIn=0x%x stOut=0x%x\n",
              selector, args->scalarInputCount, args->scalarOutputCount,
              args->structureInputSize, args->structureOutputSize);
     }
@@ -256,7 +256,7 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
 }
 
 /* =========================================================================
- * RavynV3DAccelerator IOService virtual methods
+ * MalumV3DAccelerator IOService virtual methods
  * ========================================================================= */
 const OSMetaClass *svc_getMetaClass(const void *) noexcept { return g_svc_meta.as_meta(); }
 OSObject *svc_alloc(const OSMetaClass *) noexcept { return nullptr; }
@@ -265,7 +265,7 @@ void svc_dtor_noop(void *) noexcept {}
 IOReturn svc_newUserClient5(void *self, task_t owning_task, void *security_id, uint32_t type,
                             OSDictionary *properties, IOUserClient **handler) noexcept {
     if (!handler) return kIOReturnBadArgument;
-    klog("[RAVYN-V3D] newUserClient(type=%u) opening!\n", type);
+    klog("[MALUM-V3D] newUserClient(type=%u) opening!\n", type);
     void *mem = kpi_IOMallocData(kUcInstanceSize);
     if (!mem) return kIOReturnNoMemory;
     mem_zero(mem, kUcInstanceSize);
@@ -299,7 +299,7 @@ bool register_service(bool cpu_only) noexcept {
     const int kext_rc = kpi_OSKextLoadKextWithIdentifier("com.apple.iokit.IOGPUFamily");
     const bool has_iogpu = (kext_rc == 0) &&
                            (*reinterpret_cast<const volatile uint64_t *>(&kpi_gMetaClass_IOGPU) != 0ULL);
-    klog("[RAVYN-V3D] OSKextLoadKextWithIdentifier(IOGPUFamily) rc=0x%x has_iogpu=%u\n",
+    klog("[MALUM-V3D] OSKextLoadKextWithIdentifier(IOGPUFamily) rc=0x%x has_iogpu=%u\n",
          kext_rc, has_iogpu ? 1u : 0u);
 
     const OSMetaClass *base_meta = has_iogpu ? &kpi_gMetaClass_IOGPU : &kpi_gMetaClass_IOAccelerator;
@@ -308,9 +308,9 @@ bool register_service(bool cpu_only) noexcept {
 
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
     if (!g_uc_meta.init("IOAccelV3DUserClient", &kpi_gMetaClass_IOUserClient, kUcInstanceSize, uc_alloc) ||
-        !g_svc_meta.init("RavynV3DAccelerator", base_meta, kSvcInstanceSize, svc_alloc)) {
+        !g_svc_meta.init("MalumV3DAccelerator", base_meta, kSvcInstanceSize, svc_alloc)) {
         if (mod) kpi_OSMetaClass_postModLoad(mod);
-        klog("[RAVYN-V3D] failed to init OSMetaClass\n");
+        klog("[MALUM-V3D] failed to init OSMetaClass\n");
         return false;
     }
     if (mod) kpi_OSMetaClass_postModLoad(mod);
@@ -346,12 +346,12 @@ bool register_service(bool cpu_only) noexcept {
     kpi_OSMetaClass_instanceConstructed(g_svc_meta.as_meta());
 
     if (!kpi_IOService_init(svc, nullptr)) return false;
-    kpi_IORegistryEntry_setName(svc, "RavynV3DAccelerator", nullptr);
-    kpi_IORegistryEntry_setPropStr(svc, "IOClass", "RavynV3DAccelerator");
+    kpi_IORegistryEntry_setName(svc, "MalumV3DAccelerator", nullptr);
+    kpi_IORegistryEntry_setPropStr(svc, "IOClass", "MalumV3DAccelerator");
     kpi_IORegistryEntry_setPropStr(svc, "IOMatchCategory", "IOAccelerator");
     kpi_IORegistryEntry_setPropStr(svc, "IOUserClientClass", "IOAccelV3DUserClient");
-    kpi_IORegistryEntry_setPropStr(svc, "MetalPluginName", "RavynV3DMetal");
-    kpi_IORegistryEntry_setPropStr(svc, "MetalPluginClassName", "RavynV3DMTLDevice");
+    kpi_IORegistryEntry_setPropStr(svc, "MetalPluginName", "MalumV3DMetal");
+    kpi_IORegistryEntry_setPropStr(svc, "MetalPluginClassName", "MalumV3DMTLDevice");
     kpi_IORegistryEntry_setPropStr(svc, "IOGLBundleName", "AppleMetalOpenGLRenderer");
     kpi_IORegistryEntry_setPropStr(svc, "IOGLESBundleName", "AppleMetalGLRenderer");
     kpi_IORegistryEntry_setPropStr(
@@ -367,9 +367,9 @@ bool register_service(bool cpu_only) noexcept {
     if (!resources || !kpi_IOService_attach(svc, resources)) return false;
     kpi_IOService_start(svc, resources);
     kpi_IOService_registerService(svc, 0u);
-    klog("[RAVYN-V3D] Registered RavynV3DAccelerator (%s) + IOAccelV3DUserClient!\n",
+    klog("[MALUM-V3D] Registered MalumV3DAccelerator (%s) + IOAccelV3DUserClient!\n",
          has_iogpu ? "IOGPU" : "IOAccelerator");
     return true;
 }
 
-}  // namespace ravyn::v3d_svc
+}  // namespace malum::v3d_svc

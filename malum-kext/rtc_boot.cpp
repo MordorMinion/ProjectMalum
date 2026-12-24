@@ -10,7 +10,7 @@
 #include "rtc_policy.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::rtc {
+namespace malum::rtc {
 
 namespace {
 
@@ -105,4 +105,4 @@ bool register_boot_clock(uint64_t epoch) noexcept {
     return true;
 }
 
-} // namespace ravyn::rtc
+} // namespace malum::rtc

@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::board {
+namespace malum::board {
 
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission.
  * The BCM2712 D0 pin controller has fewer registers (0x20 bytes vs 0x30 on C0). Use the
@@ -81,4 +81,4 @@ struct Reading {
     constexpr bool changed(uint32_t next) const noexcept { return !published || value != next; }
 };
 
-} // namespace ravyn::board
+} // namespace malum::board

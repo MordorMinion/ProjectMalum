@@ -3,12 +3,12 @@
 
 #include "cyw43455_scan.hpp"
 
-namespace ravyn::wifi_native {
+namespace malum::wifi_native {
 class ControlLink;
 struct StationBss;
-} // namespace ravyn::wifi_native
+} // namespace malum::wifi_native
 
-namespace ravyn::wifi_native::native {
+namespace malum::wifi_native::native {
 
 inline constexpr uint32_t kWclAssociate = 442;
 inline constexpr size_t kWclAssociateBytes = 0x6fc;
@@ -41,4 +41,4 @@ bool begin_wcl_native_join(ControlLink &radio, ByteView wire, const uint8_t *pmk
                            bool pmk_passphrase, StationBss &selected, uint8_t *beacon_out = nullptr,
                            size_t *beacon_len = nullptr) noexcept;
 
-} // namespace ravyn::wifi_native::native
+} // namespace malum::wifi_native::native

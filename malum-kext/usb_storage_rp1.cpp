@@ -1,5 +1,5 @@
 /* Clean-room USB Mass Storage (Bulk-Only Transport / SCSI-10 & SCSI-16) Block Storage
- * Driver (`RavynUSBStorage`) publishing attached USB flash drives and SSDs as native
+ * Driver (`MalumUSBStorage`) publishing attached USB flash drives and SSDs as native
  * macOS `IOBlockStorageDevice` instances on Raspberry Pi 5 RP1 xHCI.
  *
  * Hot-unplug Attachment state machine, BOT 1.0 framing/retry/reset recovery, GPT probing,
@@ -17,7 +17,7 @@
 #include "usb_bulk_storage.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::usb_stor {
+namespace malum::usb_stor {
 
 namespace {
 
@@ -119,7 +119,7 @@ void log_block_failure_locked(UsbDiskCtx &d, bool is_write, uint64_t lba, uint32
         report.failure == bot::Failure::residue) {
         sense_ok = command_locked(d, bot::sense, true, sense, sizeof(sense));
     }
-    klog("[RAVYN-USB] BLKFAIL #%u %s lba=%llu blks=%u try=%u phase=%u csw=%u residue=%u got=%u "
+    klog("[MALUM-USB] BLKFAIL #%u %s lba=%llu blks=%u try=%u phase=%u csw=%u residue=%u got=%u "
          "cswlen=%u cswsig=0x%08x cswtag=0x%x exptag=0x%x sense=%u key=0x%x asc=0x%02x ascq=0x%02x\n",
          d.fail_count, is_write ? "WRITE" : "READ", lba, blks, attempt, static_cast<uint32_t>(report.failure),
          static_cast<uint32_t>(report.status), report.residue, report.transferred, report.status_size,
@@ -144,7 +144,7 @@ bool rw_chunk_locked(UsbDiskCtx &d, bool is_write, uint64_t lba, uint32_t blks) 
         if (command_locked(d, command, !is_write, d.bounce, blks * d.block_size)) {
             if (attempt != 0u && d.retry_ok_logs < 48u) {
                 ++d.retry_ok_logs;
-                klog("[RAVYN-USB] BLKRETRY ok %s lba=%llu blks=%u try=%u\n", is_write ? "WRITE" : "READ", lba,
+                klog("[MALUM-USB] BLKRETRY ok %s lba=%llu blks=%u try=%u\n", is_write ? "WRITE" : "READ", lba,
                      blks, attempt);
             }
             return true;
@@ -294,7 +294,7 @@ IOReturn usb_blk_doAsyncReadWrite(void *self, IOMemoryDescriptor *buffer, uint64
 bool ensure_meta() noexcept {
     if (g_meta_ready) return true;
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
-    const bool ok = g_blk_meta.init("RavynUSBStorage", &kpi_gMetaClass_IOBlockStorageDevice, kBlkInstanceSize,
+    const bool ok = g_blk_meta.init("MalumUSBStorage", &kpi_gMetaClass_IOBlockStorageDevice, kBlkInstanceSize,
                                     usb_blk_alloc);
     if (mod) kpi_OSMetaClass_postModLoad(mod);
     if (!ok) return false;
@@ -328,8 +328,8 @@ bool register_disk(UsbDiskCtx &slot) noexcept {
         return false;
     }
 
-    kpi_IORegistryEntry_setName(blk, "RavynUSBStorage", nullptr);
-    kpi_IORegistryEntry_setPropStr(blk, "IOClass", "RavynUSBStorage");
+    kpi_IORegistryEntry_setName(blk, "MalumUSBStorage", nullptr);
+    kpi_IORegistryEntry_setPropStr(blk, "IOClass", "MalumUSBStorage");
     kpi_IORegistryEntry_setPropStr(blk, "Vendor Name", slot.vendor);
     kpi_IORegistryEntry_setPropStr(blk, "Product Name", slot.product);
     const uint64_t max_blks = slot.max_chunk_bytes / slot.block_size;
@@ -346,7 +346,7 @@ bool register_disk(UsbDiskCtx &slot) noexcept {
     __atomic_store_n(&slot.blk_obj, obj, __ATOMIC_RELEASE);
     if (!slot.attachment.available(slot.attach_gen)) return false;
     kpi_IOService_registerService(blk, 0u);
-    klog("[RAVYN-USB] Attached Mass Storage '%s %s' (VID=%04x PID=%04x %s rw16=%u chunk=%uKiB) %llu "
+    klog("[MALUM-USB] Attached Mass Storage '%s %s' (VID=%04x PID=%04x %s rw16=%u chunk=%uKiB) %llu "
          "blks x %uB (%llu MiB)\n",
          slot.vendor, slot.product, slot.cfg.vid, slot.cfg.pid, slot.builtin ? "internal" : "external",
          slot.use_rw16 ? 1u : 0u, slot.max_chunk_bytes >> 10, slot.total_blocks, slot.block_size,
@@ -444,7 +444,7 @@ bool attach_bot_device(const BulkDeviceConfig &cfg) noexcept {
 void detach_slot(uint8_t host, uint8_t port) noexcept {
     for (auto &slot : g_disks) {
         if (slot.attachment.detach(host, port, [&] { retire_disk(slot); })) {
-            klog("[RAVYN-USB] Detached Mass Storage xHCI%u slot=%u\n", host, port);
+            klog("[MALUM-USB] Detached Mass Storage xHCI%u slot=%u\n", host, port);
         }
     }
 }
@@ -457,4 +457,4 @@ void root_device_resolved() noexcept {
     __atomic_store_n(&g_root_resolved, true, __ATOMIC_SEQ_CST);
 }
 
-} // namespace ravyn::usb_stor
+} // namespace malum::usb_stor

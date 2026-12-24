@@ -3,7 +3,7 @@
 
 #include "cyw43455_control.hpp"
 
-namespace ravyn::wifi_native::native {
+namespace malum::wifi_native::native {
 
 inline constexpr size_t kCardCapabilityBytes = 0x1c;
 inline constexpr uint32_t kMessageDriverAvailable = 0x37;
@@ -153,4 +153,4 @@ constexpr bool write_rssi(uint8_t *destination, size_t capacity, int16_t dbm) no
     return true;
 }
 
-} // namespace ravyn::wifi_native::native
+} // namespace malum::wifi_native::native

@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::mali {
+namespace malum::mali {
 
 constexpr uint32_t kGpuId = 0x0u, kMmuFeatures = 0x14u, kAsPresent = 0x18u, kIrqRaw = 0x20u,
                    kIrqClear = 0x24u, kIrqMask = 0x28u;
@@ -35,4 +35,4 @@ constexpr uint64_t kLeafData = kLeaf | kPteOuter | kPteNoExec;
 constexpr uint64_t kLeafGpuCached = kLeaf | kPteInner | kPteCached | kPteNoExec;
 constexpr uint64_t kMemAttr = 0x4c4c4c4c9c4c9f4cULL;
 
-} // namespace ravyn::mali
+} // namespace malum::mali

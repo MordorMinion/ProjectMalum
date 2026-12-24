@@ -7,7 +7,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::display::scanout {
+namespace malum::display::scanout {
 
 struct Rect {
     int32_t x, y, width, height;
@@ -136,9 +136,9 @@ struct Canvas {
     }
 };
 
-} // namespace ravyn::display::scanout
+} // namespace malum::display::scanout
 
-namespace ravyn::display::cursor {
+namespace malum::display::cursor {
 
 constexpr unsigned layer = 1u;
 constexpr uint32_t mask = 1u << layer;
@@ -261,4 +261,4 @@ struct Storage {
     }
 };
 
-} // namespace ravyn::display::cursor
+} // namespace malum::display::cursor

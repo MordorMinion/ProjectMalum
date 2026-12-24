@@ -1,12 +1,12 @@
 /* Clean-room Raspberry Pi 5 (BCM2712) hardware bundle entry point for macOS 27.2.1 (vma2).
  *
  * Hooked at bsd_init's call to _IOFindBSDRoot:
- *   - No-op on non-Pi5 platforms (QEMU/virtual): requires explicit boot-arg `ravyn_pi5=1`.
+ *   - No-op on non-Pi5 platforms (QEMU/virtual): requires explicit boot-arg `malum_pi5=1`.
  *   - On Raspberry Pi 5:
  *       1. VideoCore Property Mailbox (clocks, thermal watchdog, board rev)
- *       2. BCM2712 SDHCI v3.0 microSD block storage (`RavynPi5SDHCI` -> disk0/APFS)
+ *       2. BCM2712 SDHCI v3.0 microSD block storage (`MalumPi5SDHCI` -> disk0/APFS)
  *       3. Broadcom VideoCore VII V3D 7.1.7 GPU + MMU + TFU/CSD self-tests +
- *          `RavynV3DAccelerator` / `IOAccelV3DUserClient`
+ *          `MalumV3DAccelerator` / `IOAccelV3DUserClient`
  *   - Built with MALUM_NVME_ONLY (build_malum_kext.py --nvme-only), it only starts the NVMe, RTL8125,
  *     USB and RK3588 display drivers, on controllers that the bootloader configured, at the boot-args `malum_nvme_bar=`,
  *     `malum_eth_bar=`, `malum_xhci_bar=` and `malum_vop=`.
@@ -63,8 +63,8 @@ extern "C" void *memset(void *dst, int c, size_t n) {
  * Places args[0..count-1] sequentially at [sp + 0..], 16-byte aligned, then calls kpi_IOLog. */
 __asm__(".text\n"
         ".balign 4\n"
-        ".global ravyn_darwin_iolog_tramp\n"
-        "ravyn_darwin_iolog_tramp:\n"
+        ".global malum_darwin_iolog_tramp\n"
+        "malum_darwin_iolog_tramp:\n"
         "  stp x29, x30, [sp, #-16]!\n"
         "  mov x29, sp\n"
         "  cbz x2, 2f\n"
@@ -90,20 +90,20 @@ __asm__(".text\n"
  * OSString. The device tree and the platform UUID keep their original values. */
 static void publish_board_serial() noexcept {
     char serial[17];
-    if (!ravyn::mbox::get_board_serial(serial)) {
-        ravyn::klog("[RAVYN-ID] board serial unavailable\n");
+    if (!malum::mbox::get_board_serial(serial)) {
+        malum::klog("[MALUM-ID] board serial unavailable\n");
         return;
     }
     auto *match = kpi_IOService_serviceMatching("IOPlatformExpertDevice", nullptr);
     auto *dev = match ? kpi_IOService_copyMatchingService(match) : nullptr;
-    if (match) kpi_OSObject_release(reinterpret_cast<ravyn::OSObject *>(match));
+    if (match) kpi_OSObject_release(reinterpret_cast<malum::OSObject *>(match));
     const bool ok = dev && kpi_IORegistryEntry_setPropStr(dev, "IOPlatformSerialNumber", serial);
-    if (dev) kpi_OSObject_release(reinterpret_cast<ravyn::OSObject *>(dev));
-    ravyn::klog("[RAVYN-ID] Pi serial=%s IOPlatformSerialNumber=%s\n", serial, ok ? "published" : "failed");
+    if (dev) kpi_OSObject_release(reinterpret_cast<malum::OSObject *>(dev));
+    malum::klog("[MALUM-ID] Pi serial=%s IOPlatformSerialNumber=%s\n", serial, ok ? "published" : "failed");
 }
 #endif
 
-extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootNameSize, uint32_t *rootDev,
+extern "C" int malum_pi5_before_find_bsd_root(char *rootName, unsigned int rootNameSize, uint32_t *rootDev,
                                               uint32_t *flags) {
     static bool s_initialized = false;
 #ifndef MALUM_NVME_ONLY
@@ -114,17 +114,17 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
 #ifdef MALUM_NVME_ONLY
         uint64_t epoch = 0;
         if (kpi_PE_parse_boot_argn("malum_epoch", &epoch, sizeof(epoch)) && epoch != 0u)
-            (void)ravyn::rtc::register_boot_clock(epoch);
+            (void)malum::rtc::register_boot_clock(epoch);
         uint64_t nvme_bar = 0;
         if (kpi_PE_parse_boot_argn("malum_nvme_bar", &nvme_bar, sizeof(nvme_bar)) && nvme_bar != 0u) {
             /* Boards whose bootloader leaves the NVMe controller configured (RK3588). */
-            if (ravyn::nvme::register_nvme_at(nvme_bar)) ravyn::udelay(300000u);
+            if (malum::nvme::register_nvme_at(nvme_bar)) malum::udelay(300000u);
         }
         static constexpr const char *kEthBars[] = {"malum_eth_bar", "malum_eth_bar2"};
         for (uint32_t unit = 0; unit < 2u; ++unit) {
             uint64_t eth_bar = 0;
             if (kpi_PE_parse_boot_argn(kEthBars[unit], &eth_bar, sizeof(eth_bar)) && eth_bar != 0u)
-                (void)ravyn::rtl8125::register_ethernet_at(eth_bar, unit);
+                (void)malum::rtl8125::register_ethernet_at(eth_bar, unit);
         }
         uint64_t usb_bar[2] = {};
         (void)kpi_PE_parse_boot_argn("malum_xhci_bar", &usb_bar[0], sizeof(usb_bar[0]));
@@ -132,88 +132,88 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
         uint64_t usb_dma = 0u;
         (void)kpi_PE_parse_boot_argn("malum_usb_dma", &usb_dma, sizeof(usb_dma));
         if (usb_bar[0] != 0u || usb_bar[1] != 0u)
-            (void)ravyn::xhci::register_usb_at(usb_bar[0], usb_bar[1], usb_dma);
+            (void)malum::xhci::register_usb_at(usb_bar[0], usb_bar[1], usb_dma);
         uint64_t vop = 0u, vop_fb = 0u;
         (void)kpi_PE_parse_boot_argn("malum_vop_fb", &vop_fb, sizeof(vop_fb));
         if (kpi_PE_parse_boot_argn("malum_vop", &vop, sizeof(vop)) && vop != 0u)
-            (void)ravyn::display::register_rk3588_display(vop, vop_fb);
+            (void)malum::display::register_rk3588_display(vop, vop_fb);
         uint64_t mali_mem = 0u, mali_pool = 0u, mali_pool_size = 0u;
         uint32_t mali_mhz = 198u;
         (void)kpi_PE_parse_boot_argn("malum_mali_mhz", &mali_mhz, sizeof(mali_mhz));
         (void)kpi_PE_parse_boot_argn("malum_mali_pool", &mali_pool, sizeof(mali_pool));
         (void)kpi_PE_parse_boot_argn("malum_mali_pool_size", &mali_pool_size, sizeof(mali_pool_size));
         if (kpi_PE_parse_boot_argn("malum_mali_mem", &mali_mem, sizeof(mali_mem)) && mali_mem != 0u)
-            (void)(ravyn::mali::start(mali_mem, mali_pool, mali_pool_size, mali_mhz) &&
-                   ravyn::mali::register_service());
+            (void)(malum::mali::start(mali_mem, mali_pool, mali_pool_size, mali_mhz) &&
+                   malum::mali::register_service());
         uint32_t cpu_gfx = 0u;
         if (kpi_PE_parse_boot_argn("malum_cpu_gfx", &cpu_gfx, sizeof(cpu_gfx)) && cpu_gfx == 1u)
-            (void)ravyn::v3d_svc::register_service(true);
+            (void)malum::v3d_svc::register_service(true);
 #else
         int is_pi5 = 0;
-        if (kpi_PE_parse_boot_argn("ravyn_pi5", &is_pi5, sizeof(is_pi5)) && is_pi5 == 1) {
+        if (kpi_PE_parse_boot_argn("malum_pi5", &is_pi5, sizeof(is_pi5)) && is_pi5 == 1) {
             s_pi5_active = true;
-            ravyn::klog("[RAVYN-PI5] macOS 27.2.1 BCM2712 native driver suite starting...\n");
-            ravyn::bootdev::init();
-            ravyn::klog("[RAVYN-PI5] Stage 1: VideoCore Property Mailbox...\n");
-            ravyn::status::Stages stages{};
-            stages.mailbox = ravyn::mbox::init();
+            malum::klog("[MALUM-PI5] macOS 27.2.1 BCM2712 native driver suite starting...\n");
+            malum::bootdev::init();
+            malum::klog("[MALUM-PI5] Stage 1: VideoCore Property Mailbox...\n");
+            malum::status::Stages stages{};
+            stages.mailbox = malum::mbox::init();
             if (stages.mailbox) {
                 publish_board_serial();
-                ravyn::sysinfo::publish();
+                malum::sysinfo::publish();
             }
-            ravyn::klog("[RAVYN-PI5] Stage 1b: DA9091 PMIC Hardware RTC (IORTC)...\n");
-            stages.rtc = ravyn::rtc::register_rtc();
-            ravyn::klog("[RAVYN-PI5] Stage 2: BCM2712 SDHCI microSD...\n");
-            stages.sd = ravyn::sdhci::register_service();
-            stages.led = ravyn::led::init();
-            ravyn::klog("[RAVYN-PI5] Stage 2b: BCM2712 PCIe1 NVMe 1.4+...\n");
-            stages.nvme = ravyn::nvme::register_nvme();
-            ravyn::klog("[RAVYN-PI5] Stage 3: Broadcom VideoCore VII V3D 7.1.7...\n");
-            stages.v3d = ravyn::v3d::init();
-            if (stages.v3d) stages.accelerator = ravyn::v3d_svc::register_service();
-            ravyn::klog("[RAVYN-PI5] Stage 4: BCM2712 HDMI Display (IOBootFramebuffer)...\n");
-            stages.display = ravyn::display::register_display();
+            malum::klog("[MALUM-PI5] Stage 1b: DA9091 PMIC Hardware RTC (IORTC)...\n");
+            stages.rtc = malum::rtc::register_rtc();
+            malum::klog("[MALUM-PI5] Stage 2: BCM2712 SDHCI microSD...\n");
+            stages.sd = malum::sdhci::register_service();
+            stages.led = malum::led::init();
+            malum::klog("[MALUM-PI5] Stage 2b: BCM2712 PCIe1 NVMe 1.4+...\n");
+            stages.nvme = malum::nvme::register_nvme();
+            malum::klog("[MALUM-PI5] Stage 3: Broadcom VideoCore VII V3D 7.1.7...\n");
+            stages.v3d = malum::v3d::init();
+            if (stages.v3d) stages.accelerator = malum::v3d_svc::register_service();
+            malum::klog("[MALUM-PI5] Stage 4: BCM2712 HDMI Display (IOBootFramebuffer)...\n");
+            stages.display = malum::display::register_display();
 
-            ravyn::klog("[RAVYN-PI5] Stage 5: RP1 Cadence GEM Gigabit Ethernet (en0)...\n");
-            stages.ethernet = ravyn::eth::register_ethernet();
-            ravyn::klog("[RAVYN-PI5] Stage 5b: Pi 5 fan (RP1 PWM1)...\n");
-            stages.fan = ravyn::fan::init();
+            malum::klog("[MALUM-PI5] Stage 5: RP1 Cadence GEM Gigabit Ethernet (en0)...\n");
+            stages.ethernet = malum::eth::register_ethernet();
+            malum::klog("[MALUM-PI5] Stage 5b: Pi 5 fan (RP1 PWM1)...\n");
+            stages.fan = malum::fan::init();
 
-            stages.apple_usb = ravyn::apple_usb::selected();
+            stages.apple_usb = malum::apple_usb::selected();
             if (stages.apple_usb) {
-                ravyn::klog("[RAVYN-PI5] Stage 6: RP1 USB left to AppleUSBXHCIPCI (malum_usb=apple)\n");
+                malum::klog("[MALUM-PI5] Stage 6: RP1 USB left to AppleUSBXHCIPCI (malum_usb=apple)\n");
             } else {
-                ravyn::klog("[RAVYN-PI5] Stage 6: RP1 USB 3.0 xHCI Host & Native HID...\n");
-                stages.usb = ravyn::xhci::register_usb();
+                malum::klog("[MALUM-PI5] Stage 6: RP1 USB 3.0 xHCI Host & Native HID...\n");
+                stages.usb = malum::xhci::register_usb();
             }
 
-            if (ravyn::wifi_native::selected()) {
-                ravyn::klog(
-                    "[RAVYN-PI5] Stage 7: BCM2712 SDIO2 + CYW43455 Native Wi-Fi (malum_wifi=native)...\n");
-                stages.wifi = ravyn::wifi_native::register_wifi();
+            if (malum::wifi_native::selected()) {
+                malum::klog(
+                    "[MALUM-PI5] Stage 7: BCM2712 SDIO2 + CYW43455 Native Wi-Fi (malum_wifi=native)...\n");
+                stages.wifi = malum::wifi_native::register_wifi();
             } else {
-                ravyn::klog("[RAVYN-PI5] Stage 7: BCM2712 SDIO2 + CYW43455 Wi-Fi (en1)...\n");
-                stages.wifi = ravyn::wifi::register_wifi();
+                malum::klog("[MALUM-PI5] Stage 7: BCM2712 SDIO2 + CYW43455 Wi-Fi (en1)...\n");
+                stages.wifi = malum::wifi::register_wifi();
             }
-            if (ravyn::bt::enabled()) {
-                ravyn::klog("[RAVYN-PI5] Stage 7b: BCM2712 CYW43455 Bluetooth H4 UART (malum_bt=1)...\n");
-                stages.bluetooth = ravyn::bt::register_bluetooth();
+            if (malum::bt::enabled()) {
+                malum::klog("[MALUM-PI5] Stage 7b: BCM2712 CYW43455 Bluetooth H4 UART (malum_bt=1)...\n");
+                stages.bluetooth = malum::bt::register_bluetooth();
             }
-            ravyn::klog("[RAVYN-PI5] Stage 8: Pi 5 power button (HID Consumer Power)...\n");
-            stages.power_button = ravyn::pwrbtn::register_power_button();
-            ravyn::klog("[RAVYN-PI5] Stage 8b: AppleSMC + HID thermal sensors...\n");
-            stages.smc = ravyn::smc::start();
-            ravyn::klog("[RAVYN-PI5] Stage 8c: RP1 40-pin header (GPIO/I2C/SPI/UART)...\n");
-            stages.header = ravyn::header::start();
-            if (ravyn::hdmi_audio::enabled()) {
-                ravyn::klog("[RAVYN-PI5] Stage 8d: BCM2712 HDMI Audio (IOAudioFamily)...\n");
-                stages.hdmi_audio = ravyn::hdmi_audio::register_device();
+            malum::klog("[MALUM-PI5] Stage 8: Pi 5 power button (HID Consumer Power)...\n");
+            stages.power_button = malum::pwrbtn::register_power_button();
+            malum::klog("[MALUM-PI5] Stage 8b: AppleSMC + HID thermal sensors...\n");
+            stages.smc = malum::smc::start();
+            malum::klog("[MALUM-PI5] Stage 8c: RP1 40-pin header (GPIO/I2C/SPI/UART)...\n");
+            stages.header = malum::header::start();
+            if (malum::hdmi_audio::enabled()) {
+                malum::klog("[MALUM-PI5] Stage 8d: BCM2712 HDMI Audio (IOAudioFamily)...\n");
+                stages.hdmi_audio = malum::hdmi_audio::register_device();
             }
-            if (!ravyn::status::publish(stages)) ravyn::klog("[RAVYN-STATUS] publish failed\n");
+            if (!malum::status::publish(stages)) malum::klog("[MALUM-STATUS] publish failed\n");
             if (stages.sd || stages.nvme) {
-                ravyn::udelay(300000u);
+                malum::udelay(300000u);
             }
-            ravyn::klog("[RAVYN-PI5] BCM2712 hardware bring-up complete -> entering IOFindBSDRoot\n");
+            malum::klog("[MALUM-PI5] BCM2712 hardware bring-up complete -> entering IOFindBSDRoot\n");
         }
 #endif
     }
@@ -221,12 +221,12 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
 #ifndef MALUM_NVME_ONLY
     if (s_pi5_active) {
         if (rootName && rootNameSize) {
-            const uint64_t root_id = ravyn::bootdev::root_resolved(rootName);
-            if (status == 0) ravyn::bootdev::publish_boot_uuid(root_id);
+            const uint64_t root_id = malum::bootdev::root_resolved(rootName);
+            if (status == 0) malum::bootdev::publish_boot_uuid(root_id);
         }
-        ravyn::usb_stor::root_device_resolved();
-        ravyn::sdhci::root_device_resolved();
-        ravyn::nvme::root_device_resolved();
+        malum::usb_stor::root_device_resolved();
+        malum::sdhci::root_device_resolved();
+        malum::nvme::root_device_resolved();
     }
 #endif
     return status;

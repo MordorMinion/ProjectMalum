@@ -171,8 +171,8 @@ class TestWifiNative(unittest.TestCase):
             '#include "wifi_native_channels.hpp"\n'
             '#include "wifi_native_wpa2.hpp"\n'
             "uint32_t probe(const uint8_t *d, size_t n) {\n"
-            "  ravyn::wifi_native::FirmwareDescriptor fd{};\n"
-            "  return ravyn::wifi_native::decode_firmware_descriptor(d, n, fd) ? fd.crc32 : 0u;\n"
+            "  malum::wifi_native::FirmwareDescriptor fd{};\n"
+            "  return malum::wifi_native::decode_firmware_descriptor(d, n, fd) ? fd.crc32 : 0u;\n"
             "}\n"
         )
         proc = subprocess.run(

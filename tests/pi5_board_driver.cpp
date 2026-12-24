@@ -10,7 +10,7 @@
 #include <cstdio>
 #include <cstring>
 
-using namespace ravyn;
+using namespace malum;
 
 #define CHECK(expr)                                                                                          \
     do {                                                                                                     \
@@ -343,12 +343,12 @@ static bool nvme_smart_decode() {
     /* media_errors @ 160 */
     raw[160] = 3u;
 
-    const auto s = ravyn::nvme::decode_smart_log(raw);
+    const auto s = malum::nvme::decode_smart_log(raw);
     CHECK(s.valid);
     CHECK(s.critical_warning == 0x05u);
     CHECK(s.temperature_k == 318u);
-    CHECK(ravyn::nvme::temperature_c(s.temperature_k) == 45u);
-    CHECK(ravyn::nvme::temperature_c(200u) == 0u);
+    CHECK(malum::nvme::temperature_c(s.temperature_k) == 45u);
+    CHECK(malum::nvme::temperature_c(200u) == 0u);
     CHECK(s.avail_spare == 95u);
     CHECK(s.avail_spare_thresh == 10u);
     CHECK(s.pct_used == 12u);
@@ -362,7 +362,7 @@ static bool nvme_smart_decode() {
 }
 
 static bool nvme_smart_refresh() {
-    ravyn::nvme::SmartRefreshPolicy pol{};
+    malum::nvme::SmartRefreshPolicy pol{};
     CHECK(pol.should_refresh(1000u));
     pol.mark_refreshed(1000u);
     CHECK(!pol.should_refresh(1000u));
@@ -381,7 +381,7 @@ static bool nvme_smart_refresh() {
     CHECK(pol.warning_changed(0x06u, prev) && prev == 0x02u);
     CHECK(pol.warning_changed(0x00u, prev) && prev == 0x06u);
 
-    ravyn::nvme::SmartRefreshPolicy non_zero_init{};
+    malum::nvme::SmartRefreshPolicy non_zero_init{};
     CHECK(non_zero_init.warning_changed(0x01u, prev) && prev == 0u);
     return true;
 }
@@ -390,7 +390,7 @@ static bool nvme_smart_refresh() {
 static bool sd_cid_decode() {
     /* Real Pi 5 bench Samsung card: CID=001b534d:38453453 (MID=0x1b, OID="SM", PNM="8E4S0", PRV=1.2) */
     const uint32_t resp[4] = {0x00001801u, 0x30120000u, 0x38453453u, 0x001b534du};
-    const auto id = ravyn::sd::decode_sdhci_cid(resp, true);
+    const auto id = malum::sd::decode_sdhci_cid(resp, true);
     CHECK(id.valid);
     CHECK(id.mid == 0x1bu);
     CHECK(std::strcmp(id.oid, "SM") == 0);
@@ -402,7 +402,7 @@ static bool sd_cid_decode() {
 
     /* SanDisk card with trailing spaces in PNM */
     const uint32_t sd_resp[4] = {0u, 0x20800000u, 0x53443634u, 0x00035344u};
-    const auto sd_id = ravyn::sd::decode_sdhci_cid(sd_resp, false);
+    const auto sd_id = malum::sd::decode_sdhci_cid(sd_resp, false);
     CHECK(sd_id.valid);
     CHECK(std::strcmp(sd_id.vendor, "SanDisk") == 0);
     CHECK(std::strcmp(sd_id.pnm, "SD64") == 0);
@@ -411,24 +411,24 @@ static bool sd_cid_decode() {
 
     /* Unknown MID falls back to printable OID or hex MID, and all-zero falls back cleanly */
     const uint32_t zero_resp[4] = {0u, 0u, 0u, 0u};
-    const auto z_id = ravyn::sd::decode_sdhci_cid(zero_resp, true);
+    const auto z_id = malum::sd::decode_sdhci_cid(zero_resp, true);
     CHECK(!z_id.valid);
     CHECK(std::strcmp(z_id.vendor, "Broadcom") == 0);
 
-    CHECK(ravyn::sd::bench_enabled(false, 0));
-    CHECK(ravyn::sd::bench_enabled(true, 1));
-    CHECK(!ravyn::sd::bench_enabled(true, 0));
+    CHECK(malum::sd::bench_enabled(false, 0));
+    CHECK(malum::sd::bench_enabled(true, 1));
+    CHECK(!malum::sd::bench_enabled(true, 0));
     return true;
 }
 
 
 static bool sd_card_detect() {
-    using ravyn::sd::CardDetectDebounce;
+    using malum::sd::CardDetectDebounce;
     using T = CardDetectDebounce::Transition;
     /* Active-low gio_aon[5]: bit 5 clear => card present, bit 5 set => absent */
-    CHECK(ravyn::sd::cd_pin_present(0u));
-    CHECK(!ravyn::sd::cd_pin_present(1u << 5));
-    CHECK(ravyn::sd::cd_pin_present(0xFFFFFFDFu));
+    CHECK(malum::sd::cd_pin_present(0u));
+    CHECK(!malum::sd::cd_pin_present(1u << 5));
+    CHECK(malum::sd::cd_pin_present(0xFFFFFFDFu));
 
     CardDetectDebounce cd{};
     CHECK(cd.sample(true) == T::None);
@@ -451,19 +451,19 @@ static bool sd_card_detect() {
 }
 
 static bool link_registry_props() {
-    const auto down = ravyn::link::registry_link_props(false, 1000u);
+    const auto down = malum::link::registry_link_props(false, 1000u);
     CHECK(down.status == 1ULL);
     CHECK(down.speed_bps == 0ULL);
 
-    const auto up1g = ravyn::link::registry_link_props(true, 1000u);
+    const auto up1g = malum::link::registry_link_props(true, 1000u);
     CHECK(up1g.status == 3ULL);
     CHECK(up1g.speed_bps == 1000000000ULL);
 
-    const auto up100m = ravyn::link::registry_link_props(true, 100u);
+    const auto up100m = malum::link::registry_link_props(true, 100u);
     CHECK(up100m.status == 3ULL);
     CHECK(up100m.speed_bps == 100000000ULL);
 
-    const auto up10m = ravyn::link::registry_link_props(true, 10u);
+    const auto up10m = malum::link::registry_link_props(true, 10u);
     CHECK(up10m.status == 3ULL);
     CHECK(up10m.speed_bps == 10000000ULL);
     return true;

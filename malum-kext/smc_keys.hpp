@@ -9,7 +9,7 @@
 
 #include "vc_mailbox.hpp"
 
-namespace ravyn::smc {
+namespace malum::smc {
 
 /* Verified macOS 27.2.1 AppleSMC 80-byte ABI (selector 2 = KERNEL_INDEX_SMC) */
 inline constexpr uint32_t kSmcSelOpen = 0u;
@@ -235,4 +235,4 @@ inline uint32_t target_rpm(const uint8_t *bytes) noexcept {
     return ((bits & 0x7FFFFFu) + 0x800000u + ((1u << shift) >> 1)) >> shift;
 }
 
-} // namespace ravyn::smc
+} // namespace malum::smc

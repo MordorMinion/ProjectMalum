@@ -16,7 +16,7 @@
 #include "vc_mailbox.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::sdio {
+namespace malum::sdio {
 
 namespace {
 
@@ -687,4 +687,4 @@ bool card_irq_pending() noexcept {
     return (g_host->mmio.rd32(kRegIntStatus) & 0x00000100u) != 0u;
 }
 
-} // namespace ravyn::sdio
+} // namespace malum::sdio

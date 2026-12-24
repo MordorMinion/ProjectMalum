@@ -11,7 +11,7 @@
 
 #include "vma2_kpi.hpp"
 
-namespace ravyn::v3d {
+namespace malum::v3d {
 
 struct TfuJobReq {
     uint32_t icfg;
@@ -48,7 +48,7 @@ struct CsdJobReq {
     uint32_t cfg7;
 };
 
-/* Binary ABI shared with RavynV3DMetal / userspace IOAccelV3DUserClient (selector 0) */
+/* Binary ABI shared with MalumV3DMetal / userspace IOAccelV3DUserClient (selector 0) */
 struct DeviceInfo {
     uint32_t hub_ident0;
     uint32_t hub_ident1;
@@ -111,4 +111,4 @@ bool submit_cl(const ClJobReq &req, uintptr_t owner, uint64_t *elapsed_us) noexc
 bool submit_cl_batch(const ClBatchReq &req, uintptr_t owner, uint64_t *elapsed_us) noexcept;
 bool submit_csd(const CsdJobReq &req, uintptr_t owner, uint64_t *elapsed_us) noexcept;
 
-}  // namespace ravyn::v3d
+}  // namespace malum::v3d

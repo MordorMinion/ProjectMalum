@@ -22,7 +22,7 @@
 #include "malum_platform.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::mali {
+namespace malum::mali {
 
 namespace {
 
@@ -962,4 +962,4 @@ bool start(uint64_t memory, uint64_t pool, uint64_t pool_size, uint32_t mhz) noe
     return true;
 }
 
-} // namespace ravyn::mali
+} // namespace malum::mali

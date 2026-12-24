@@ -10,12 +10,12 @@
 
 #include <stdint.h>
 
-namespace ravyn {
+namespace malum {
 struct IOService;
 struct IOLock;
-} // namespace ravyn
+} // namespace malum
 
-namespace ravyn::display::iomfb {
+namespace malum::display::iomfb {
 
 struct Scanout {
     uint8_t *pixels; /* kernel mapping of the HDMI scanout buffer (BGRA8888, alpha ignored) */
@@ -50,4 +50,4 @@ IOService *start(IOService *provider, const Scanout &scanout) noexcept;
 void reconfigure(const Scanout &scanout, bool connected) noexcept;
 void set_connected(bool connected) noexcept;
 
-} // namespace ravyn::display::iomfb
+} // namespace malum::display::iomfb

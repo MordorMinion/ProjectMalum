@@ -270,7 +270,7 @@ static struct tex *tex_find(uint64_t id) {
     return NULL;
 }
 
-/* Bytes for a pixel of an MTLPixelFormat, the same as ravyn_bpp() in the plug-in */
+/* Bytes for a pixel of an MTLPixelFormat, the same as malum_bpp() in the plug-in */
 static unsigned fmt_bpp(unsigned fmt) {
     if (fmt == 1 || (fmt >= 10 && fmt <= 14)) return 1;
     if ((fmt >= 20 && fmt <= 25) || (fmt >= 30 && fmt <= 34) || (fmt >= 40 && fmt <= 43)) return 2;

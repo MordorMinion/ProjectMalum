@@ -4,7 +4,7 @@
 #include "pmic_rails.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::status {
+namespace malum::status {
 
 namespace {
 
@@ -44,10 +44,10 @@ bool publish(const Stages &s) noexcept {
         kpi_OSObject_release(reinterpret_cast<OSObject *>(svc));
         return false;
     }
-    kpi_IORegistryEntry_setName(svc, "RavynPi5Status", nullptr);
+    kpi_IORegistryEntry_setName(svc, "MalumPi5Status", nullptr);
     auto put = [svc](const char *key, uint32_t value) {
         if (!kpi_IORegistryEntry_setPropU64(svc, key, value, 64u))
-            klog("[RAVYN-STATUS] could not publish %s\n", key);
+            klog("[MALUM-STATUS] could not publish %s\n", key);
     };
     put("Mailbox", s.mailbox);
     put("RTC", s.rtc);
@@ -149,4 +149,4 @@ bool update_pmic(const char *pmic_text) noexcept {
     return true;
 }
 
-} // namespace ravyn::status
+} // namespace malum::status

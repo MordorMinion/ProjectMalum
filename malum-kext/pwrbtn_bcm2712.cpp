@@ -12,7 +12,7 @@
 #include "vc_mailbox.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::pwrbtn {
+namespace malum::pwrbtn {
 
 namespace {
 
@@ -115,7 +115,7 @@ void configure_pin() noexcept {
         const uint32_t pad_off = r.pad_reg * 4u, pad_sh = r.pad_field * 2u;
         pinctrl.wr32(pad_off, (pinctrl.rd32(pad_off) & ~(0x3u << pad_sh)) | (kPullUp << pad_sh));
     } else {
-        klog("[RAVYN-PWRBTN] warning: pinctrl map failed, relying on firmware pull-up\n");
+        klog("[MALUM-PWRBTN] warning: pinctrl map failed, relying on firmware pull-up\n");
     }
     /* Runs after sdio's boot-time gio writes; nothing writes gio bank 0 afterwards */
     g_st->gio.wr32(kGioIoDir, g_st->gio.rd32(kGioIoDir) | kPwrBit);
@@ -127,9 +127,9 @@ bool publish_hid() noexcept {
 
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
     const bool ok1 =
-        g_st->prov_meta.init("RavynPi5PowerButtonHost", &kpi_gMetaClass_IOService, kProviderSz, alloc_null);
+        g_st->prov_meta.init("MalumPi5PowerButtonHost", &kpi_gMetaClass_IOService, kProviderSz, alloc_null);
     const bool ok2 =
-        g_st->hid_meta.init("RavynPi5PowerButton", &kpi_gMetaClass_IOHIDDevice, kInstanceSz, alloc_null);
+        g_st->hid_meta.init("MalumPi5PowerButton", &kpi_gMetaClass_IOHIDDevice, kInstanceSz, alloc_null);
     if (mod) kpi_OSMetaClass_postModLoad(mod);
     if (!ok1 || !ok2) return false;
 
@@ -148,8 +148,8 @@ bool publish_hid() noexcept {
     install_vptr(prov, prov_vptr);
     kpi_OSMetaClass_instanceConstructed(g_st->prov_meta.as_meta());
     if (!kpi_IOService_init(prov, nullptr)) return false;
-    kpi_IORegistryEntry_setName(prov, "RavynPi5PowerButtonHost", nullptr);
-    kpi_IORegistryEntry_setPropStr(prov, "IOClass", "RavynPi5PowerButtonHost");
+    kpi_IORegistryEntry_setName(prov, "MalumPi5PowerButtonHost", nullptr);
+    kpi_IORegistryEntry_setPropStr(prov, "IOClass", "MalumPi5PowerButtonHost");
     if (!kpi_IOService_attach(prov, resources)) return false;
     kpi_IOService_start(prov, resources);
     kpi_IOService_registerService(prov, 0u);
@@ -172,8 +172,8 @@ bool publish_hid() noexcept {
     kpi_OSMetaClass_instanceConstructed(g_st->hid_meta.as_meta());
     if (!kpi_IOHIDDevice_init(obj, nullptr)) return false;
     auto *svc = static_cast<IOService *>(obj);
-    kpi_IORegistryEntry_setName(svc, "RavynPi5PowerButton", nullptr);
-    kpi_IORegistryEntry_setPropStr(svc, "IOClass", "RavynPi5PowerButton");
+    kpi_IORegistryEntry_setName(svc, "MalumPi5PowerButton", nullptr);
+    kpi_IORegistryEntry_setPropStr(svc, "IOClass", "MalumPi5PowerButton");
     kpi_IORegistryEntry_setPropU64(svc, "PrimaryUsagePage", 0x0Cu, 32u);
     kpi_IORegistryEntry_setPropU64(svc, "PrimaryUsage", 0x01u, 32u);
     /* Matches what the USB keyboards publish; HID event driver personalities key on it */
@@ -190,7 +190,7 @@ void send(bool pressed) noexcept {
     __asm__ volatile("dmb ish" ::: "memory");
     const IOReturn ret = kpi_IOHIDDevice_handleReport(
         g_st->hid_obj, reinterpret_cast<IOMemoryDescriptor *>(g_st->report_md), 0u, 0u);
-    klog("[RAVYN-PWRBTN] %s (handleReport=0x%x)\n", pressed ? "pressed" : "released", ret);
+    klog("[MALUM-PWRBTN] %s (handleReport=0x%x)\n", pressed ? "pressed" : "released", ret);
 }
 
 void poll_thread(void *) noexcept {
@@ -217,12 +217,12 @@ bool register_power_button() noexcept {
     if (!g_st) return false;
     mem_zero(g_st, sizeof(State));
     if (!g_st->gio.map(kGioPhys, 0x40u)) {
-        klog("[RAVYN-PWRBTN] failed to map gio @ 0x%llx\n", kGioPhys);
+        klog("[MALUM-PWRBTN] failed to map gio @ 0x%llx\n", kGioPhys);
         return false;
     }
     configure_pin();
     const bool level = (g_st->gio.rd32(kGioData) & kPwrBit) != 0u;
-    klog("[RAVYN-PWRBTN] gpio20 level at init=%u (1 = released)\n", level ? 1u : 0u);
+    klog("[MALUM-PWRBTN] gpio20 level at init=%u (1 = released)\n", level ? 1u : 0u);
 
     g_st->report_md = kpi_IOBufferMemoryDescriptor_withOptions(kIODirectionInOut, 1u, 1u);
     if (!g_st->report_md) return false;
@@ -231,12 +231,12 @@ bool register_power_button() noexcept {
     *g_st->report = 0u;
 
     if (!publish_hid()) {
-        klog("[RAVYN-PWRBTN] IOHIDDevice publish failed\n");
+        klog("[MALUM-PWRBTN] IOHIDDevice publish failed\n");
         return false;
     }
     kpi_IOCreateThread(poll_thread, nullptr);
-    klog("[RAVYN-PWRBTN] Published Consumer Control power key (gio bank 0 pin 20, active-low)\n");
+    klog("[MALUM-PWRBTN] Published Consumer Control power key (gio bank 0 pin 20, active-low)\n");
     return true;
 }
 
-} // namespace ravyn::pwrbtn
+} // namespace malum::pwrbtn

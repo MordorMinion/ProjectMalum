@@ -146,7 +146,7 @@ both tools' CDHashes:
 ```bash
 python3 malum-xlate/malum_pack.py --trustcaches "$(ls build/macos27-rootfs/*.trustcache | paste -sd, -)" \
   --extra-bins build/work/apfs_grow,build/work/apfs_grow_xart --root-dev system \
-  --extra-args "ravyn_pi5=1 pi5_pcie_gen=3 -s"
+  --extra-args "malum_pi5=1 pi5_pcie_gen=3 -s"
 sudo cp build/work/kernel_2712_macos27.img /boot/firmware/malum/kernel_2712.img
 sudo reboot '0 tryboot'
 ```
@@ -166,7 +166,7 @@ Then repack without `-s` and boot; `ssh root@10.0.2.250` comes up on its own:
 ```bash
 python3 malum-xlate/malum_pack.py --trustcaches "$(ls build/macos27-rootfs/*.trustcache | paste -sd, -)" \
   --extra-bins build/work/apfs_grow,build/work/apfs_grow_xart --root-dev system \
-  --extra-args "ravyn_pi5=1 pi5_pcie_gen=3"
+  --extra-args "malum_pi5=1 pi5_pcie_gen=3"
 sudo cp build/work/kernel_2712_macos27.img /boot/firmware/malum/kernel_2712.img
 sudo reboot '0 tryboot'
 ```

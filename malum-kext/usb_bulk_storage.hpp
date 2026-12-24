@@ -9,7 +9,7 @@
 
 // The wrappers are little endian. Fields within the SCSI CDB are big endian.
 // No native structs or pointers travel on the wire.
-namespace ravyn::usb_stor::bot {
+namespace malum::usb_stor::bot {
 
 constexpr uint32_t little32(const uint8_t *p) noexcept {
     uint32_t value = 0;
@@ -159,4 +159,4 @@ class Transport {
     }
 };
 
-} // namespace ravyn::usb_stor::bot
+} // namespace malum::usb_stor::bot

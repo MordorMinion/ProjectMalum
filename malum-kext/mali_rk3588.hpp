@@ -6,7 +6,7 @@
 #include "mali_uapi.h"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::mali {
+namespace malum::mali {
 
 /* Clock and power for the GPU's registers (mali_supply_rk3588.cpp); part of start(). The supply voltage is the
  * bootloader's: up to 594 MHz need 675 mV, 702 and 750 MHz need 750 mV. */
@@ -33,4 +33,4 @@ IOReturn heap_destroy(uintptr_t owner, uint32_t handle) noexcept;
 IOMemoryDescriptor *retain_memory(uintptr_t owner, uint32_t type) noexcept;
 void release_owner(uintptr_t owner) noexcept;
 
-} // namespace ravyn::mali
+} // namespace malum::mali

@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-namespace ravyn::wifi_native {
+namespace malum::wifi_native {
 
 inline constexpr uint32_t kFirmwareFdtMax = 0x100000u;
 inline constexpr uint32_t kFirmwareFdtHeader = 40u;
@@ -120,4 +120,4 @@ inline bool wifi_mac_from_fdt(const uint8_t *fdt, uint32_t size, uint8_t (&out)[
     return true;
 }
 
-} // namespace ravyn::wifi_native
+} // namespace malum::wifi_native

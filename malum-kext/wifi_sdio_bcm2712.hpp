@@ -4,7 +4,7 @@
 #include "wifi_sdio_protocol.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::wifi_native::sdio {
+namespace malum::wifi_native::sdio {
 
 // Exclusive, bounded boot probe of the dedicated non-removable WLAN host.
 // Call before the Bluetooth GPIO worker starts. No IRQ, DMA or other owner is active.
@@ -53,4 +53,4 @@ class Bcm2712Host {
     bool firmware_probe_ = false;
 };
 
-} // namespace ravyn::wifi_native::sdio
+} // namespace malum::wifi_native::sdio

@@ -4,7 +4,7 @@
 #include "cyw43455_control.hpp"
 #include "wifi_board_fdt.hpp"
 
-namespace ravyn::wifi_native {
+namespace malum::wifi_native {
 
 inline constexpr uint32_t kNvramCapacity = 4096u;
 
@@ -70,4 +70,4 @@ inline constexpr uint32_t kNvramCapacity = 4096u;
     return aligned + 4u;
 }
 
-} // namespace ravyn::wifi_native
+} // namespace malum::wifi_native

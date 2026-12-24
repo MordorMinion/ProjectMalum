@@ -15,7 +15,7 @@
 
 #include "firmware_fdt.hpp"
 
-namespace ravyn::hdmi_audio {
+namespace malum::hdmi_audio {
 
 inline constexpr uint32_t kChannels = 2;
 inline constexpr uint32_t kBlockFrames = 192;
@@ -207,4 +207,4 @@ inline HdmiAudioRoute discover_hdmi_audio_route(const firmware::Tree &tree, uint
     return {true, request, expected_compat};
 }
 
-} // namespace ravyn::hdmi_audio
+} // namespace malum::hdmi_audio

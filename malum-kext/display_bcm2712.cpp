@@ -2,8 +2,8 @@
  *
  * Provides:
  *   1. Live VideoCore HDMI (or reserved 1024x768x32 fallback) framebuffer + IOBootFramebuffer.
- *   2. Clean-room `RavynPi5MobileFramebuffer` (IOMobileFramebuffer subclass) +
- *      `IOMobileFramebufferRavynUserClient` (IOSurface scanout -> live 1024x768x32 FB)
+ *   2. Clean-room `MalumPi5MobileFramebuffer` (IOMobileFramebuffer subclass) +
+ *      `IOMobileFramebufferMalumUserClient` (IOSurface scanout -> live 1024x768x32 FB)
  *      so macOS 27 WindowServer / SkyLight / QuartzCore composites frames natively.
  *   3. en0 in the I/O Registry (eth_registry.cpp), before the display.
  */
@@ -18,7 +18,7 @@
 #include "malum_platform.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::display {
+namespace malum::display {
 
 namespace {
 
@@ -228,7 +228,7 @@ void clear_fb_color(uint8_t *dst_fb, uint32_t rgba_bg) noexcept {
 }
 
 /* =========================================================================
- * IOMobileFramebufferRavynUserClient virtual methods
+ * IOMobileFramebufferMalumUserClient virtual methods
  * ========================================================================= */
 void mfb_uc_dtor_d1(void *self) noexcept {
     auto *st = uc_state(self);
@@ -341,7 +341,7 @@ IOReturn handle_swap_submit(MfbUcState *st, const uint32_t *in, uint32_t in_size
     }
 
     if (st->presentations < 10u) {
-        klog("[RAVYN-IOMFB] swap #%u sz=0x%x ticket=%u/%u upd=0x%x dis=0x%x ids=%u,%u,%u bg=0x%x\n",
+        klog("[MALUM-IOMFB] swap #%u sz=0x%x ticket=%u/%u upd=0x%x dis=0x%x ids=%u,%u,%u bg=0x%x\n",
              st->presentations, in_size, req_ticket, st->ticket, updates, disabled,
              in[0x54u / 4u], in[0x58u / 4u], in[0x5cu / 4u], st->background);
     }
@@ -359,7 +359,7 @@ IOReturn handle_swap_submit(MfbUcState *st, const uint32_t *in, uint32_t in_size
                  before.dst.width != l.dst.width || before.dst.height != l.dst.height ||
                  before.src.width != l.src.width || before.src.height != l.src.height)) {
                 ++st->layer_logs;
-                klog("[RAVYN-IOMFB] layer %u sid=%u src=%d,%d %dx%d dst=%d,%d %dx%d dis=0x%x\n", i, l.sid,
+                klog("[MALUM-IOMFB] layer %u sid=%u src=%d,%d %dx%d dst=%d,%d %dx%d dis=0x%x\n", i, l.sid,
                      l.src.x, l.src.y, l.src.width, l.src.height, l.dst.x, l.dst.y, l.dst.width, l.dst.height,
                      disabled);
             }
@@ -466,7 +466,7 @@ IOReturn mfb_uc_externalMethod(void *self, uint32_t selector, IOExternalMethodAr
 
     if (selector < 128u && !(st->logged_mask[selector / 64u] & (1ULL << (selector % 64u)))) {
         st->logged_mask[selector / 64u] |= (1ULL << (selector % 64u));
-        klog("[RAVYN-IOMFB] sel=%u sIn=%u sOut=%u stIn=0x%x stOut=0x%x async=%u v0=0x%llx v1=0x%llx\n",
+        klog("[MALUM-IOMFB] sel=%u sIn=%u sOut=%u stIn=0x%x stOut=0x%x async=%u v0=0x%llx v1=0x%llx\n",
              selector, args->scalarInputCount, args->scalarOutputCount,
              args->structureInputSize, args->structureOutputSize,
              args->asyncWakePort,
@@ -624,7 +624,7 @@ IOReturn mfb_uc_externalMethod(void *self, uint32_t selector, IOExternalMethodAr
 IOReturn mfb_newUserClient5(void *self, task_t owning_task, void *security_id, uint32_t type,
                             OSDictionary *properties, IOUserClient **handler) noexcept {
     if (!handler) return kIOReturnBadArgument;
-    klog("[RAVYN-IOMFB] newUserClient(type=%u) opening!\n", type);
+    klog("[MALUM-IOMFB] newUserClient(type=%u) opening!\n", type);
     void *mem = kpi_IOMallocData(kUcInstanceSize);
     if (!mem) return kIOReturnNoMemory;
     mem_zero(mem, kUcInstanceSize);
@@ -684,7 +684,7 @@ void register_mobile_framebuffer(IOService *prov, bool connected_at_boot) noexce
     const int krc = kpi_OSKextLoadKextWithIdentifier("com.apple.iokit.IOMobileGraphicsFamily");
     const bool has_mfb = (krc == 0) &&
                          (*reinterpret_cast<const volatile uint64_t *>(&kpi_gMetaClass_IOMobileFramebufferLegacy) != 0ULL);
-    klog("[RAVYN-IOMFB] OSKextLoadKextWithIdentifier(IOMobileGraphicsFamily) rc=0x%x has_mfbl=%u\n",
+    klog("[MALUM-IOMFB] OSKextLoadKextWithIdentifier(IOMobileGraphicsFamily) rc=0x%x has_mfbl=%u\n",
          krc, has_mfb ? 1u : 0u);
     if (!has_mfb) return;
 
@@ -710,13 +710,13 @@ void register_mobile_framebuffer(IOService *prov, bool connected_at_boot) noexce
             g_native_iomfb = true;
             return;
         }
-        klog("[RAVYN-IOMFB] native framebuffer could not be created; using the user-client path\n");
+        klog("[MALUM-IOMFB] native framebuffer could not be created; using the user-client path\n");
     }
 
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
-    const bool ok = g_mfb_uc_meta.init("IOMobileFramebufferRavynUserClient", &kpi_gMetaClass_IOUserClient,
+    const bool ok = g_mfb_uc_meta.init("IOMobileFramebufferMalumUserClient", &kpi_gMetaClass_IOUserClient,
                                        kUcInstanceSize, alloc_null) &&
-                    g_mfb_meta.init("RavynPi5MobileFramebuffer", &kpi_gMetaClass_IOMobileFramebufferLegacy,
+                    g_mfb_meta.init("MalumPi5MobileFramebuffer", &kpi_gMetaClass_IOMobileFramebufferLegacy,
                                     kMfbInstanceSize, alloc_null);
     if (mod) kpi_OSMetaClass_postModLoad(mod);
     if (!ok) return;
@@ -756,10 +756,10 @@ void register_mobile_framebuffer(IOService *prov, bool connected_at_boot) noexce
     *reinterpret_cast<uint32_t *>(static_cast<uint8_t *>(g_mfb_instance) + 0x1bf0u) = g_fb.width;
     *reinterpret_cast<uint32_t *>(static_cast<uint8_t *>(g_mfb_instance) + 0x1bf4u) = g_fb.height;
 
-    kpi_IORegistryEntry_setName(mfb, "RavynPi5MobileFramebuffer", nullptr);
+    kpi_IORegistryEntry_setName(mfb, "MalumPi5MobileFramebuffer", nullptr);
     kpi_IORegistryEntry_setPropStr(mfb, "IOName", "display0");
-    kpi_IORegistryEntry_setPropStr(mfb, "IOClass", "RavynPi5MobileFramebuffer");
-    kpi_IORegistryEntry_setPropStr(mfb, "IOUserClientClass", "IOMobileFramebufferRavynUserClient");
+    kpi_IORegistryEntry_setPropStr(mfb, "IOClass", "MalumPi5MobileFramebuffer");
+    kpi_IORegistryEntry_setPropStr(mfb, "IOUserClientClass", "IOMobileFramebufferMalumUserClient");
     kpi_IORegistryEntry_setPropStr(mfb, "IOMFBUUID", "52415659-4E50-4935-4449-53504C415930");
     kpi_IORegistryEntry_setPropBool(mfb, "primary", true);
     kpi_IORegistryEntry_setPropBool(mfb, "external", false);
@@ -787,7 +787,7 @@ void register_mobile_framebuffer(IOService *prov, bool connected_at_boot) noexce
     g_mfb_display_id = static_cast<uint32_t>(kpi_IORegistryEntry_getRegistryEntryID(mfb));
     if (g_mfb_display_id == 0u) g_mfb_display_id = 1u;
     kpi_IOService_registerService(mfb, 0u);
-    klog("[RAVYN-IOMFB] ONLINE! Registered RavynPi5MobileFramebuffer (Legacy %ux%u va=0x%llx id=%u)!\n",
+    klog("[MALUM-IOMFB] ONLINE! Registered MalumPi5MobileFramebuffer (Legacy %ux%u va=0x%llx id=%u)!\n",
          g_fb.width, g_fb.height, reinterpret_cast<unsigned long long>(g_fb_pixels), g_mfb_display_id);
 }
 
@@ -896,7 +896,7 @@ bool hp_connect(ConnectKind kind, uint32_t port, hotplug::EdidId &out_id) noexce
     uint32_t len = 0u;
     mbox::EdidMode mode{};
     if (!mbox::read_ddc_edid_on_port(port, raw, &len) || !mbox::parse_edid_preferred_mode(raw, mode)) {
-        klog("[RAVYN-HOTPLUG] DDC%u EDID read failed; monitor not driven yet\n", port);
+        klog("[MALUM-HOTPLUG] DDC%u EDID read failed; monitor not driven yet\n", port);
         out_id = hotplug::EdidId{};
         return false;
     }
@@ -949,13 +949,13 @@ bool hp_connect(ConnectKind kind, uint32_t port, hotplug::EdidId &out_id) noexce
         }
         send_legacy_hotplug(1u);
     }
-    klog("[RAVYN-HOTPLUG] display %ux%u ready on DDC%u (%s)\n", g_fb.width, g_fb.height, port,
+    klog("[MALUM-HOTPLUG] display %ux%u ready on DDC%u (%s)\n", g_fb.width, g_fb.height, port,
          realloc ? "new firmware framebuffer" : "framebuffer kept");
     return true;
 }
 
 void hp_thread(void *) noexcept {
-    klog("[RAVYN-HOTPLUG] monitor watch started (state=%u ddc=%u)\n", static_cast<uint32_t>(g_hp_mon.state),
+    klog("[MALUM-HOTPLUG] monitor watch started (state=%u ddc=%u)\n", static_cast<uint32_t>(g_hp_mon.state),
          g_hp_mon.ddc_seen ? 1u : 0u);
     for (;;) {
         const uint32_t interval = g_hp_mon.poll_interval_ms();
@@ -967,7 +967,7 @@ void hp_thread(void *) noexcept {
         const hotplug::Event ev = g_hp_mon.on_probe(answered, seen, interval);
         if (ev == hotplug::Event::kNone) continue;
         if (ev != hotplug::Event::kRetry || g_hp_quiet_logs < 6u) {
-            klog("[RAVYN-HOTPLUG] event %s (DDC%u)\n", hotplug::event_name(ev), port);
+            klog("[MALUM-HOTPLUG] event %s (DDC%u)\n", hotplug::event_name(ev), port);
         }
         hotplug::EdidId id{};
         switch (ev) {
@@ -997,7 +997,7 @@ void hp_thread(void *) noexcept {
             break;
         }
         case hotplug::Event::kDisconnect:
-            klog("[RAVYN-HOTPLUG] monitor removed (DDC silent); reporting disconnected\n");
+            klog("[MALUM-HOTPLUG] monitor removed (DDC silent); reporting disconnected\n");
             hp_set_connection(0u);
             break;
         case hotplug::Event::kNone:
@@ -1016,7 +1016,7 @@ void start_hotplug_monitor(uint32_t hotplug_mode, bool edid_from_ddc, uint32_t d
         (g_has_edid && edid_from_ddc) ? hotplug::edid_id_from(g_edid_block0, ddc_port) : hotplug::EdidId{};
     g_hp_mon.boot(g_fb_is_firmware, g_has_edid && edid_from_ddc, boot_id);
     if (!mbox::is_ready() || !kpi_IOCreateThread(hp_thread, nullptr)) {
-        klog("[RAVYN-HOTPLUG] monitor watch thread not started (mailbox ready=%u)\n",
+        klog("[MALUM-HOTPLUG] monitor watch thread not started (mailbox ready=%u)\n",
              mbox::is_ready() ? 1u : 0u);
     }
 }
@@ -1058,7 +1058,7 @@ bool alloc_virtual_1080p_fb(PE_Video &vid) noexcept {
     vid.v_depth = 32ul;
     vid.v_display = 1ul;
     vid.v_length = static_cast<unsigned long>(kVirtSize);
-    klog("[RAVYN-DISP] Virtual 1080p headless desktop FB allocated: pa=0x%llx va=0x%llx 1920x1080x32\n",
+    klog("[MALUM-DISP] Virtual 1080p headless desktop FB allocated: pa=0x%llx va=0x%llx 1920x1080x32\n",
          static_cast<unsigned long long>(pa), reinterpret_cast<unsigned long long>(va));
     return true;
 }
@@ -1071,7 +1071,7 @@ bool register_display() noexcept {
     IOService *resources = kpi_IOService_getResourceService();
     uint8_t mac[6] = {};
     const bool has_mac = mbox::get_board_mac(mac);
-    (void)ethreg::register_en0(has_mac ? mac : nullptr, ravyn::eth::get_ifnet);
+    (void)ethreg::register_en0(has_mac ? mac : nullptr, malum::eth::get_ifnet);
     g_display_count = mbox::get_num_displays();
     if (mbox::get_edid_block(0u, g_edid_block0) &&
         mbox::parse_edid_preferred_mode(g_edid_block0, g_edid_mode)) {
@@ -1102,7 +1102,7 @@ bool register_display() noexcept {
 
     IOService *platform = kpi_IOService_getPlatform();
     if (!platform) {
-        klog("[RAVYN-DISP] IOService::getPlatform() returned null\n");
+        klog("[MALUM-DISP] IOService::getPlatform() returned null\n");
         return false;
     }
 
@@ -1163,7 +1163,7 @@ bool register_display() noexcept {
         g_fb_back_idx = g_fb_double_buffered ? 1u : 0u;
         g_fb_is_firmware = true;
         g_fb_is_virtual = false;
-        klog("[RAVYN-DISP] VideoCore HDMI FB allocated: pa=0x%llx %ux%u (vh=%u dbl=%u) stride=%u bpp=%u "
+        klog("[MALUM-DISP] VideoCore HDMI FB allocated: pa=0x%llx %ux%u (vh=%u dbl=%u) stride=%u bpp=%u "
              "sz=%u\n",
              static_cast<unsigned long long>(fbi.phys_addr), fbi.width, fbi.height, fbi.virtual_height,
              g_fb_double_buffered ? 1u : 0u, fbi.pitch, fbi.depth, fbi.size);
@@ -1175,17 +1175,17 @@ bool register_display() noexcept {
         g_fb_back_idx = 0u;
         g_fb_is_firmware = false;
         g_fb_is_virtual = false;
-        klog("[RAVYN-DISP] Headless fallback FB active: pa=0x%lx %lux%lu stride=%lu depth=%lu\n",
+        klog("[MALUM-DISP] Headless fallback FB active: pa=0x%lx %lux%lu stride=%lu depth=%lu\n",
              vid.v_baseAddr, vid.v_width, vid.v_height, vid.v_rowBytes, vid.v_depth);
     } else {
-        klog("[RAVYN-DISP] No VideoCore HDMI or fallback framebuffer available\n");
+        klog("[MALUM-DISP] No VideoCore HDMI or fallback framebuffer available\n");
         return false;
     }
 
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
-    if (!g_prov_meta.init("RavynPi5Display", &kpi_gMetaClass_IOService, kProvInstanceSize, alloc_null)) {
+    if (!g_prov_meta.init("MalumPi5Display", &kpi_gMetaClass_IOService, kProvInstanceSize, alloc_null)) {
         if (mod) kpi_OSMetaClass_postModLoad(mod);
-        klog("[RAVYN-DISP] failed to init RavynPi5Display OSMetaClass\n");
+        klog("[MALUM-DISP] failed to init MalumPi5Display OSMetaClass\n");
         return false;
     }
     if (mod) kpi_OSMetaClass_postModLoad(mod);
@@ -1205,8 +1205,8 @@ bool register_display() noexcept {
     kpi_OSMetaClass_instanceConstructed(g_prov_meta.as_meta());
 
     if (!kpi_IOService_init(prov, nullptr)) return false;
-    kpi_IORegistryEntry_setName(prov, "RavynPi5Display", nullptr);
-    kpi_IORegistryEntry_setPropStr(prov, "IOClass", "RavynPi5Display");
+    kpi_IORegistryEntry_setName(prov, "MalumPi5Display", nullptr);
+    kpi_IORegistryEntry_setPropStr(prov, "IOClass", "MalumPi5Display");
     kpi_IORegistryEntry_setPropStr(prov, "device_type", "display");
     kpi_IORegistryEntry_setPropU64(prov, "AAPL,boot-display", 1ULL, 32u);
     kpi_IORegistryEntry_setPropU64(prov, "width", vid.v_width, 32u);
@@ -1240,7 +1240,7 @@ bool register_display() noexcept {
         if (kpi_IOBootFramebuffer_probe(fb, prov, &score) && vcall<bool>(fb, kpi::kSlotStart, prov)) {
             kpi_IOService_registerService(fb, 0u);
             g_boot_fb = fb;
-            klog("[RAVYN-DISP] ONLINE! IOBootFramebuffer attached to %lux%lu HDMI/fallback FB @ 0x%llx!\n",
+            klog("[MALUM-DISP] ONLINE! IOBootFramebuffer attached to %lux%lu HDMI/fallback FB @ 0x%llx!\n",
                  vid.v_width, vid.v_height, static_cast<unsigned long long>(g_fb.phys_addr));
         } else {
             kpi_OSObject_release(reinterpret_cast<const OSObject *>(fb));
@@ -1257,4 +1257,4 @@ IOMemoryDescriptor *retain_fb_memory() noexcept {
     return g_fb_md;
 }
 
-}  // namespace ravyn::display
+}  // namespace malum::display

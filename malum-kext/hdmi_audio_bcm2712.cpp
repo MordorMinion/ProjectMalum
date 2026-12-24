@@ -11,7 +11,7 @@
 #include "malum_platform.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::hdmi_audio {
+namespace malum::hdmi_audio {
 namespace {
 
 // BCM2712 audio register banks for the two HDMI controllers.
@@ -180,26 +180,26 @@ bool take_audio_slot() noexcept {
     // Firmware can leave a boot Audio InfoFrame armed while the MAI and DMA are idle.
     const uint32_t config = g_hdmi.rd32(kPacketConfig);
     if ((config & kPacketEnable) == 0) {
-        klog("[RAVYN-AUDIO] start rejected: HDMI%u packet RAM disabled during audio takeover\n", g_sink_port);
+        klog("[MALUM-AUDIO] start rejected: HDMI%u packet RAM disabled during audio takeover\n", g_sink_port);
         return false;
     }
     g_previous_audio_info_enabled = (config & kAudioSlotMask) != 0;
     const bool parked = park_audio_slot();
     if (!link_ok() || !link_clock_unchanged()) {
-        klog("[RAVYN-AUDIO] start rejected: HDMI%u link or clock changed during audio takeover\n",
+        klog("[MALUM-AUDIO] start rejected: HDMI%u link or clock changed during audio takeover\n",
              g_sink_port);
         return false;
     }
     if (!parked) {
         if (g_previous_audio_info_enabled) set_audio_slot_enabled(true);
-        klog("[RAVYN-AUDIO] start rejected: audio InfoFrame slot did not go idle, status=0x%08x\n",
+        klog("[MALUM-AUDIO] start rejected: audio InfoFrame slot did not go idle, status=0x%08x\n",
              g_hdmi.rd32(kPacketStatus));
         return false;
     }
     for (unsigned i = 0; i < sizeof(g_previous_audio_info.words) / sizeof(uint32_t); ++i) {
         g_previous_audio_info.words[i] = g_packet.rd32(kAudioSlotOffset + i * sizeof(uint32_t));
     }
-    klog("[RAVYN-AUDIO] HDMI%u audio InfoFrame slot acquired, firmware enabled=%u\n", g_sink_port,
+    klog("[MALUM-AUDIO] HDMI%u audio InfoFrame slot acquired, firmware enabled=%u\n", g_sink_port,
          g_previous_audio_info_enabled ? 1u : 0u);
     return true;
 }
@@ -207,27 +207,27 @@ bool take_audio_slot() noexcept {
 void restore_audio_info_frame() noexcept {
     if (!link_clock_unchanged()) return;
     if (!park_audio_slot()) {
-        klog("[RAVYN-AUDIO] firmware audio InfoFrame restore timed out, status=0x%08x\n",
+        klog("[MALUM-AUDIO] firmware audio InfoFrame restore timed out, status=0x%08x\n",
              g_hdmi.rd32(kPacketStatus));
         return;
     }
     if (!link_ok() || !link_clock_unchanged()) return;
     write_audio_info_frame(g_previous_audio_info);
     if (g_previous_audio_info_enabled) set_audio_slot_enabled(true);
-    klog("[RAVYN-AUDIO] HDMI%u firmware audio InfoFrame restored, enabled=%u\n", g_sink_port,
+    klog("[MALUM-AUDIO] HDMI%u firmware audio InfoFrame restored, enabled=%u\n", g_sink_port,
          g_previous_audio_info_enabled ? 1u : 0u);
 }
 
 bool enable_audio_info_frame() noexcept {
     if (!wait_bits(g_hdmi, kPacketStatus, kAudioSlotMask, 0, 100, 1000)) {
-        klog("[RAVYN-AUDIO] start rejected: audio InfoFrame slot did not go idle, status=0x%08x\n",
+        klog("[MALUM-AUDIO] start rejected: audio InfoFrame slot did not go idle, status=0x%08x\n",
              g_hdmi.rd32(kPacketStatus));
         return false;
     }
     write_audio_info_frame(stereo_info_frame());
     set_audio_slot_enabled(true);
     if (!wait_bits(g_hdmi, kPacketStatus, kAudioSlotMask, kAudioSlotMask, 100, 1000)) {
-        klog("[RAVYN-AUDIO] start rejected: audio InfoFrame did not start, config=0x%08x status=0x%08x\n",
+        klog("[MALUM-AUDIO] start rejected: audio InfoFrame did not start, config=0x%08x status=0x%08x\n",
              g_hdmi.rd32(kPacketConfig), g_hdmi.rd32(kPacketStatus));
         return false;
     }
@@ -257,7 +257,7 @@ void configure_mai(const PcmRate &rate, uint32_t cts) noexcept {
 
 bool enabled() noexcept {
     int pi = 0, audio = 0;
-    return kpi_PE_parse_boot_argn("ravyn_pi5", &pi, sizeof(pi)) && pi == 1 &&
+    return kpi_PE_parse_boot_argn("malum_pi5", &pi, sizeof(pi)) && pi == 1 &&
            kpi_PE_parse_boot_argn("malum_hdmi_audio", &audio, sizeof(audio)) && audio == 1;
 }
 
@@ -267,7 +267,7 @@ void capture_boot_sink(uint32_t port, const uint8_t *edid, size_t length, uint32
         return;
     const uint8_t rates = edid_lpcm_rates(edid, length);
     if ((hvs_version != 0x53 && hvs_version != 0x54) || rates == 0) {
-        klog("[RAVYN-AUDIO] HDMI%u EDID/capability or HVS revision (0x%02x) unsupported\n", port,
+        klog("[MALUM-AUDIO] HDMI%u EDID/capability or HVS revision (0x%02x) unsupported\n", port,
              hvs_version);
         return;
     }
@@ -297,7 +297,7 @@ uint8_t sink_rates() noexcept {
 void invalidate_link() noexcept {
     const uint32_t previous = __atomic_fetch_or(&g_sink_state, kSinkInvalidated, __ATOMIC_RELEASE);
     if (sink_ready(previous))
-        klog("[RAVYN-AUDIO] display hot-plug invalidated the HDMI%u link\n", g_sink_port);
+        klog("[MALUM-AUDIO] display hot-plug invalidated the HDMI%u link\n", g_sink_port);
 }
 
 void reconnect_sink(uint32_t port, const uint8_t *edid, size_t length) noexcept {
@@ -314,7 +314,7 @@ void reconnect_sink(uint32_t port, const uint8_t *edid, size_t length) noexcept 
     const uint32_t generation = (previous & ~kSinkFlags) + kSinkGenerationStep;
     if (__atomic_compare_exchange_n(&g_sink_state, &previous, generation | kSinkReady, false,
                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-        klog("[RAVYN-AUDIO] HDMI%u reconnected with the same EDID\n", g_sink_port);
+        klog("[MALUM-AUDIO] HDMI%u reconnected with the same EDID\n", g_sink_port);
     }
 }
 
@@ -332,7 +332,7 @@ bool prepare() noexcept {
     uint32_t dma_request = 0;
     g_controller_compatible = read_fdt_hdmi_audio_route(g_sink_port, dma_request);
     if (!g_controller_compatible) {
-        klog("[RAVYN-AUDIO] HDMI%u DMA40 route unavailable in firmware device tree\n", g_sink_port);
+        klog("[MALUM-AUDIO] HDMI%u DMA40 route unavailable in firmware device tree\n", g_sink_port);
         return false;
     }
     const PortRegisters &port = kPorts[g_sink_port];
@@ -351,7 +351,7 @@ bool prepare() noexcept {
         return false;
     }
     g_dma_config = kDmaProtection | (dma_request & kDmaRequestCsFlags);
-    klog("[RAVYN-AUDIO] HDMI%u %s: DMA10 DREQ=%u FIFO=0x%llx\n", g_sink_port, g_controller_compatible, dreq,
+    klog("[MALUM-AUDIO] HDMI%u %s: DMA10 DREQ=%u FIFO=0x%llx\n", g_sink_port, g_controller_compatible, dreq,
          static_cast<unsigned long long>(fifo));
     mem_copy(reinterpret_cast<void *>(g_buffer.uncached_va + kDmaBytes), &block, sizeof(block));
     for (uint32_t i = 0; i < kRingFrames; ++i)
@@ -363,18 +363,18 @@ bool prepare() noexcept {
 bool start(uint32_t rate_hz) noexcept {
     const uint32_t sink_state = __atomic_load_n(&g_sink_state, __ATOMIC_ACQUIRE);
     if (g_owned || g_dma_stuck || !g_buffer.valid()) {
-        klog("[RAVYN-AUDIO] start rejected: owned=%u dma_stuck=%u ring=%u\n", g_owned ? 1u : 0u,
+        klog("[MALUM-AUDIO] start rejected: owned=%u dma_stuck=%u ring=%u\n", g_owned ? 1u : 0u,
              g_dma_stuck ? 1u : 0u, g_buffer.valid() ? 1u : 0u);
         return false;
     }
     if (!sink_ready(sink_state)) {
-        klog("[RAVYN-AUDIO] start rejected: HDMI%u sink state=0x%x\n", g_sink_port, sink_state);
+        klog("[MALUM-AUDIO] start rejected: HDMI%u sink state=0x%x\n", g_sink_port, sink_state);
         return false;
     }
     const uint32_t hpd = g_hdmi.rd32(kHotplug);
     const uint32_t sched = g_hdmi.rd32(kScheduler);
     if ((hpd & 1u) == 0 || (sched & 2u) == 0) {
-        klog("[RAVYN-AUDIO] start rejected: inactive HDMI%u link, HPD=0x%08x SCHED=0x%08x\n", g_sink_port,
+        klog("[MALUM-AUDIO] start rejected: inactive HDMI%u link, HPD=0x%08x SCHED=0x%08x\n", g_sink_port,
              hpd, sched);
         return false;
     }
@@ -391,43 +391,43 @@ bool start(uint32_t rate_hz) noexcept {
     const uint32_t pll_cfg = g_phy.rd32(kPhyPllCfg);
     const uint32_t word_sel = g_phy.rd32(kPhyWordSel);
     const uint32_t tmds = tmds_clock(rm, vco, ref, post);
-    klog("[RAVYN-AUDIO] start PCM=%u EDID-rates=0x%02x HPD=0x%08x SCHED=0x%08x PACKET_CFG=0x%08x "
+    klog("[MALUM-AUDIO] start PCM=%u EDID-rates=0x%02x HPD=0x%08x SCHED=0x%08x PACKET_CFG=0x%08x "
          "PACKET_STATUS=0x%08x\n",
          rate_hz, g_sink_rates, hpd, sched, config, packet_status);
-    klog("[RAVYN-AUDIO] VC6 PLL REF=0x%08x POST=0x%08x VCO=0x%08x CFG=0x%08x WORD_SEL=0x%08x\n", ref, post,
+    klog("[MALUM-AUDIO] VC6 PLL REF=0x%08x POST=0x%08x VCO=0x%08x CFG=0x%08x WORD_SEL=0x%08x\n", ref, post,
          vco, pll_cfg, word_sel);
-    klog("[RAVYN-AUDIO] VC6 RM CONTROL=0x%08x OFFSET=0x%08x FORMAT=0x%08x TMDS=%u Hz\n", rm_ctl, rm,
+    klog("[MALUM-AUDIO] VC6 RM CONTROL=0x%08x OFFSET=0x%08x FORMAT=0x%08x TMDS=%u Hz\n", rm_ctl, rm,
          rm_format, tmds);
 
     if (!idle_dma()) {
-        klog("[RAVYN-AUDIO] start rejected: DMA10 busy or faulted, CS=0x%08x CB=0x%08x DEBUG=0x%08x\n",
+        klog("[MALUM-AUDIO] start rejected: DMA10 busy or faulted, CS=0x%08x CB=0x%08x DEBUG=0x%08x\n",
              g_dma.rd32(kDmaCs), g_dma.rd32(kDmaCb), g_dma.rd32(kDmaDebug));
         return false;
     }
     if ((config & kPacketEnable) == 0) {
-        klog("[RAVYN-AUDIO] start rejected: HDMI%u packet RAM disabled\n", g_sink_port);
+        klog("[MALUM-AUDIO] start rejected: HDMI%u packet RAM disabled\n", g_sink_port);
         return false;
     }
     const PcmRate *rate = supported_rate(g_sink_rates, rate_hz);
     if (!rate) {
-        klog("[RAVYN-AUDIO] start rejected: PCM rate %u Hz unavailable\n", rate_hz);
+        klog("[MALUM-AUDIO] start rejected: PCM rate %u Hz unavailable\n", rate_hz);
         return false;
     }
     if (!tmds) {
-        klog("[RAVYN-AUDIO] start rejected: unsupported HDMI%u PHY register values\n", g_sink_port);
+        klog("[MALUM-AUDIO] start rejected: unsupported HDMI%u PHY register values\n", g_sink_port);
         return false;
     }
     g_running_sink_state = sink_state;
     g_running_rm = rm;
     g_running_vco = vco;
     if (!link_ok() || !link_clock_unchanged()) {
-        klog("[RAVYN-AUDIO] start rejected: HDMI%u link or clock changed during probe\n", g_sink_port);
+        klog("[MALUM-AUDIO] start rejected: HDMI%u link or clock changed during probe\n", g_sink_port);
         return false;
     }
     enable_audio_clock();
     const uint32_t mai = g_mai.rd32(kMaiCtl);
     if ((mai & kMaiEnable) != 0) {
-        klog("[RAVYN-AUDIO] start rejected: HDMI%u MAI already enabled, CTL=0x%08x\n", g_sink_port, mai);
+        klog("[MALUM-AUDIO] start rejected: HDMI%u MAI already enabled, CTL=0x%08x\n", g_sink_port, mai);
         restore_audio_clock();
         return false;
     }
@@ -441,7 +441,7 @@ bool start(uint32_t rate_hz) noexcept {
         write_frame(i, 0, 0);
     write_barrier();
     if (!link_ok() || !link_clock_unchanged()) {
-        klog("[RAVYN-AUDIO] start rejected: HDMI%u link or clock changed before MAI setup\n", g_sink_port);
+        klog("[MALUM-AUDIO] start rejected: HDMI%u link or clock changed before MAI setup\n", g_sink_port);
         (void)stop();
         return false;
     }
@@ -451,19 +451,19 @@ bool start(uint32_t rate_hz) noexcept {
         return false;
     }
     if (!link_ok() || !link_clock_unchanged()) {
-        klog("[RAVYN-AUDIO] start rejected: HDMI%u link or clock changed before DMA\n", g_sink_port);
+        klog("[MALUM-AUDIO] start rejected: HDMI%u link or clock changed before DMA\n", g_sink_port);
         (void)stop();
         return false;
     }
     g_dma.wr32(kDmaCb, static_cast<uint32_t>((g_buffer.phys + kDmaBytes) >> 5));
     g_dma.wr32(kDmaCs, g_dma_config | kDmaActive);
     if (!wait_bits(g_dma, kDmaCs, kDmaError | kDmaActive, kDmaActive, 100, 10)) {
-        klog("[RAVYN-AUDIO] start rejected: DMA10 did not start, CS=0x%08x CB=0x%08x DEBUG=0x%08x\n",
+        klog("[MALUM-AUDIO] start rejected: DMA10 did not start, CS=0x%08x CB=0x%08x DEBUG=0x%08x\n",
              g_dma.rd32(kDmaCs), g_dma.rd32(kDmaCb), g_dma.rd32(kDmaDebug));
         (void)stop();
         return false;
     }
-    klog("[RAVYN-AUDIO] HDMI%u DMA channel 10 started, PCM=%u Hz TMDS=%u Hz\n", g_sink_port, rate_hz, tmds);
+    klog("[MALUM-AUDIO] HDMI%u DMA channel 10 started, PCM=%u Hz TMDS=%u Hz\n", g_sink_port, rate_hz, tmds);
     return true;
 }
 
@@ -485,7 +485,7 @@ bool stop() noexcept {
     }
     restore_audio_clock();
     g_owned = false;
-    if (g_dma_stuck) klog("[RAVYN-AUDIO] DMA stop failed, keeping ring pinned\n");
+    if (g_dma_stuck) klog("[MALUM-AUDIO] DMA stop failed, keeping ring pinned\n");
     return !g_dma_stuck;
 }
 
@@ -514,11 +514,11 @@ void log_transport_state(bool hdmi_active) noexcept {
     const uint32_t format = read_mai ? g_mai.rd32(kMaiFmt) : 0;
     const uint32_t divider = read_mai ? g_mai.rd32(kMaiSmp) : 0;
     const uint32_t packets = read_mai ? g_hdmi.rd32(kPacketStatus) : 0;
-    klog("[RAVYN-AUDIO] DMA10 fault CS=%08x CB=%08x DEBUG=%08x TI=%08x SRC=%08x SRCI=%08x LEN=%08x "
+    klog("[MALUM-AUDIO] DMA10 fault CS=%08x CB=%08x DEBUG=%08x TI=%08x SRC=%08x SRCI=%08x LEN=%08x "
          "NEXT=%08x\n",
          cs, cb, debug, ti, src, srci, length, next);
     if (!read_mai) return;
-    klog("[RAVYN-AUDIO] HDMI%u fault MAI_CTL=%08x THR=%08x FMT=%08x SMP=%08x PACKET_STATUS=%08x\n",
+    klog("[MALUM-AUDIO] HDMI%u fault MAI_CTL=%08x THR=%08x FMT=%08x SMP=%08x PACKET_STATUS=%08x\n",
          g_sink_port, ctl, threshold, format, divider, packets);
 }
 
@@ -533,4 +533,4 @@ void write_barrier() noexcept {
     platform::dsb_sy();
 }
 
-} // namespace ravyn::hdmi_audio
+} // namespace malum::hdmi_audio

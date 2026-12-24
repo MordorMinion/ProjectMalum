@@ -16,7 +16,7 @@
 #include "board_info.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::platform {
+namespace malum::platform {
 
 using board::is_bcm2712_d0;
 
@@ -235,4 +235,4 @@ struct UncachedDmaRegion {
     template <typename T> T *as() const noexcept { return reinterpret_cast<T *>(uncached_va); }
 };
 
-} // namespace ravyn::platform
+} // namespace malum::platform

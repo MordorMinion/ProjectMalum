@@ -1,4 +1,4 @@
-/* Clean-room BCM2712 PCIe1 x1 Root Complex & NVMe 1.4+ Storage Driver (`RavynPi5NVMe`).
+/* Clean-room BCM2712 PCIe1 x1 Root Complex & NVMe 1.4+ Storage Driver (`MalumPi5NVMe`).
  *
  * Implements native PCIe1 link/ECAM bring-up, proven BCM2712 RC_BAR4+UBUS inbound DMA,
  * NVMe Admin & I/O queues, Identify/SMART telemetry, PRP1/PRP2/PRP-List 64-bit DMA with
@@ -16,7 +16,7 @@
 #include "storage_props.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::nvme {
+namespace malum::nvme {
 
 namespace {
 
@@ -558,7 +558,7 @@ bool nvme_rw_chunk_locked(NvmeDriver &d, IOMemoryDescriptor *md, uint64_t md_off
 }
 
 /* =========================================================================
- * IOBlockStorageDevice virtual methods (`RavynPi5NVMe`)
+ * IOBlockStorageDevice virtual methods (`MalumPi5NVMe`)
  * ========================================================================= */
 const OSMetaClass *prov_getMetaClass(const void *) noexcept {
     return g_prov_meta.as_meta();
@@ -836,9 +836,9 @@ bool start_controller(uint64_t bar0_pa, uint32_t id, uint8_t link_gen, uint8_t l
          drv->info.smart.temperature_k > 273u ? (drv->info.smart.temperature_k - 273u) : 0u);
 
     ClassRegistration registration("com.apple.driver.FairPlayIOKit");
-    if (!g_prov_meta.init("RavynPi5NVMeController", &kpi_gMetaClass_IOService, kProvInstanceSize,
+    if (!g_prov_meta.init("MalumPi5NVMeController", &kpi_gMetaClass_IOService, kProvInstanceSize,
                           meta_alloc_null) ||
-        !g_blk_meta.init("RavynPi5NVMe", &kpi_gMetaClass_IOBlockStorageDevice, kBlkInstanceSize,
+        !g_blk_meta.init("MalumPi5NVMe", &kpi_gMetaClass_IOBlockStorageDevice, kBlkInstanceSize,
                          meta_alloc_null)) {
         return false;
     }
@@ -862,7 +862,7 @@ bool start_controller(uint64_t bar0_pa, uint32_t id, uint8_t link_gen, uint8_t l
     install_vptr(prov, g_prov_vptr);
     kpi_OSMetaClass_instanceConstructed(g_prov_meta.as_meta());
     if (!kpi_IOService_init(prov, nullptr)) return false;
-    kpi_IORegistryEntry_setName(prov, "RavynPi5NVMeController", nullptr);
+    kpi_IORegistryEntry_setName(prov, "MalumPi5NVMeController", nullptr);
     kpi_IORegistryEntry_setPropStr(prov, "Model", drv->info.model);
     kpi_IORegistryEntry_setPropStr(prov, "Serial Number", drv->info.serial);
     kpi_IORegistryEntry_setPropStr(prov, "Firmware Revision", drv->info.firmware);
@@ -902,7 +902,7 @@ bool start_controller(uint64_t bar0_pa, uint32_t id, uint8_t link_gen, uint8_t l
     install_vptr(blk, g_blk_vptr);
     kpi_OSMetaClass_instanceConstructed(g_blk_meta.as_meta());
     if (!kpi_IOBlockStorageDevice_init(blk, nullptr)) return false; /* see usb_storage_rp1.cpp */
-    kpi_IORegistryEntry_setName(blk, "RavynPi5NVMe", nullptr);
+    kpi_IORegistryEntry_setName(blk, "MalumPi5NVMe", nullptr);
     storage_props::publish(blk, {nullptr, drv->info.model, drv->info.firmware, drv->info.serial,
                                  "Solid State", "PCI-Express", "Internal"});
     if (drv->info.smart.valid) {
@@ -1070,4 +1070,4 @@ void poll_smart(uint32_t now_ms) noexcept {
     }
 }
 
-} // namespace ravyn::nvme
+} // namespace malum::nvme

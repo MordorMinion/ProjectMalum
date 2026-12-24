@@ -126,7 +126,7 @@ def build_parser():
                     help="serial console: rp1 (GPIO14/15, default) or debug (J14 3-pin connector)")
     ap.add_argument("--wifi-firmware-dir", type=Path, default=None,
                     help="Stage external CYW43455 bin/txt/clm_blob at 0x42e00000 for malum_wifi=native")
-    ap.add_argument("--extra-args", default="ravyn_pi5=1", help="Extra XNU boot-args (default: ravyn_pi5=1)")
+    ap.add_argument("--extra-args", default="malum_pi5=1", help="Extra XNU boot-args (default: malum_pi5=1)")
     ap.add_argument("--bt-hcd", type=Path, default=None,
                     help="Optional path to external BCM4345C0.hcd firmware blob (staged at 0x42ef0000 for malum_bt=1)")
     return ap
@@ -361,12 +361,12 @@ def main():
         dt.put("/device-tree/chosen", "pi5-wifi-firmware", wifi_descriptor)
 
     # Register display-subsystem node under /arm-io so IOMobileFramebuffer.framework's
-    # getDisplayListNumber() counts Ref_FB = 1 and matches RavynPi5MobileFramebuffer!
+    # getDisplayListNumber() counts Ref_FB = 1 and matches MalumPi5MobileFramebuffer!
     disp_path = "/device-tree/arm-io/disp0"
     dt.nodes[disp_path] = {
         "name": Property("name", b"disp0\x00"),
         "device_type": Property("device_type", b"display-subsystem\x00"),
-        "compatible": Property("compatible", b"ravyn,pi5-display\x00"),
+        "compatible": Property("compatible", b"malum,pi5-display\x00"),
     }
     dt.children.setdefault("/device-tree/arm-io", []).append(disp_path)
     dt.children[disp_path] = []

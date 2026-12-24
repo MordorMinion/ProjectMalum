@@ -148,7 +148,7 @@ struct FdtBuilder {
 };
 
 void test_edid_lpcm() {
-    using namespace ravyn::hdmi_audio;
+    using namespace malum::hdmi_audio;
 
     // Basic audio flag (0x40) sets 32/44.1/48 kHz (bits 0..2 = 0x07).
     {
@@ -208,7 +208,7 @@ void test_edid_lpcm() {
 }
 
 void test_tmds_and_cts() {
-    using namespace ravyn::hdmi_audio;
+    using namespace malum::hdmi_audio;
 
     // 1080p60: TMDS = 148.5 MHz, divider = 6 => VCO = 8.91 GHz.
     // offset = VCO / (2 * 54 MHz) = 8910 / 108 = 82.5 -> 82.5 * 2^22 = 0x14a00000.
@@ -238,7 +238,7 @@ void test_tmds_and_cts() {
 }
 
 void test_pcm16_conversion() {
-    using namespace ravyn::hdmi_audio;
+    using namespace malum::hdmi_audio;
 
     CHECK(pcm16(f32_bits(0.0f)) == 0);
     CHECK(pcm16(f32_bits(-0.0f)) == 0);
@@ -257,7 +257,7 @@ void test_pcm16_conversion() {
 }
 
 void test_subframe_and_infoframe() {
-    using namespace ravyn::hdmi_audio;
+    using namespace malum::hdmi_audio;
 
     // Preambles: frame 0 left = 8 (B), frame 1 left = 2 (M), any right = 4 (W).
     const uint32_t sf0_l = subframe(0x1234, 0, 0, 2);
@@ -296,7 +296,7 @@ void test_subframe_and_infoframe() {
 }
 
 void test_dma_block() {
-    using namespace ravyn::hdmi_audio;
+    using namespace malum::hdmi_audio;
 
     const uint64_t samples = 0x100000000ULL; // 4 GiB, 16-byte aligned
     const uint64_t cb_pa = samples + kDmaBytes;
@@ -328,8 +328,8 @@ void test_dma_block() {
 }
 
 void test_fdt_hdmi_audio_route() {
-    using namespace ravyn::hdmi_audio;
-    using ravyn::firmware::Tree;
+    using namespace malum::hdmi_audio;
+    using malum::firmware::Tree;
 
     // Valid Pi 5 FDT with DMA40 (phandle 0x2a, channel 10 enabled) and HDMI0/HDMI1.
     FdtBuilder b;

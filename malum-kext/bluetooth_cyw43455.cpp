@@ -12,7 +12,7 @@
 #include "vc_mailbox.hpp"
 #include "vma2_kpi.hpp"
 
-namespace ravyn::bt {
+namespace malum::bt {
 
 namespace {
 
@@ -55,7 +55,7 @@ inline constexpr uint32_t kThreadUnint = 0u;
 inline constexpr uint32_t kThreadAbortsafe = 2u;
 inline constexpr int kThreadInterrupted = 1;
 
-using namespace ravyn::serial;
+using namespace malum::serial;
 
 /* Dynamic ring buffer capacities (allocated via IOMallocData to keep static RW tiny) */
 inline constexpr uint32_t kRxRingSize = 16384u;
@@ -315,7 +315,7 @@ bool map_hcd(MmioRegion &hcd, boot::BluetoothHcdDescriptor &desc) noexcept {
     if (!hcd.map(desc.pa, map_size)) return false;
     const auto crc = boot::firmware_crc32([&hcd](uint32_t off) { return hcd.rd32(off); }, desc.size);
     if (crc != desc.crc32) return false;
-    klog("[RAVYN-BT] HCD handoff verified (bytes=%u crc32=%08x)\n", desc.size, crc);
+    klog("[MALUM-BT] HCD handoff verified (bytes=%u crc32=%08x)\n", desc.size, crc);
     return true;
 }
 
@@ -325,18 +325,18 @@ bool upload_cyw43455_firmware(const MmioRegion &uarta, const MmioRegion &hcd, ui
 
     /* 1. Initial HCI_Reset in ROM at 115200 */
     if (!hci_reset_retry(uarta, 6u)) {
-        klog("[RAVYN-BT] CYW43455 ROM HCI_Reset failed (LSR=0x%x MSR=0x%x)\n", uarta.rd32(kUartLsr),
+        klog("[MALUM-BT] CYW43455 ROM HCI_Reset failed (LSR=0x%x MSR=0x%x)\n", uarta.rd32(kUartLsr),
              uarta.rd32(kUartMsr));
         return false;
     }
 
     /* 2. Switch ROM UART to 3 Mbps for fast (~250 ms) firmware upload */
     const bool fast_dl = hci_set_baud(uarta, kBaudHigh);
-    klog("[RAVYN-BT] CYW43455 ROM ready (download baud=%u)\n", fast_dl ? kBaudHigh : kBaudInit);
+    klog("[MALUM-BT] CYW43455 ROM ready (download baud=%u)\n", fast_dl ? kBaudHigh : kBaudInit);
 
     /* 3. Enter Broadcom minidriver download mode (0xfc2e) + required 50 ms settle */
     if (!hci_cmd_sync(uarta, 0xfc2eu, nullptr, 0u, resp, sizeof(resp), &rlen, 500u)) {
-        klog("[RAVYN-BT] BCM_DOWNLOAD_MINIDRIVER (0xfc2e) failed\n");
+        klog("[MALUM-BT] BCM_DOWNLOAD_MINIDRIVER (0xfc2e) failed\n");
         return false;
     }
     kpi_IOSleep(50u);
@@ -353,12 +353,12 @@ bool upload_cyw43455_firmware(const MmioRegion &uarta, const MmioRegion &hcd, ui
         const uint16_t op = static_cast<uint16_t>(header[0]) | (static_cast<uint16_t>(header[1]) << 8);
         const uint8_t plen = header[2];
         if (off + 3u + plen > hcd_bytes) {
-            klog("[RAVYN-BT] HCD truncated at rec=%u off=%u\n", rec, off);
+            klog("[MALUM-BT] HCD truncated at rec=%u off=%u\n", rec, off);
             return false;
         }
         boot::copy_bytes(word, off + 3u, parameter, plen);
         if (!hci_cmd_sync(uarta, op, parameter, plen, resp, sizeof(resp), &rlen, 1000u)) {
-            klog("[RAVYN-BT] HCD record %u (op=0x%04x len=%u) failed\n", rec, op, plen);
+            klog("[MALUM-BT] HCD record %u (op=0x%04x len=%u) failed\n", rec, op, plen);
             return false;
         }
         off += 3u + plen;
@@ -371,7 +371,7 @@ bool upload_cyw43455_firmware(const MmioRegion &uarta, const MmioRegion &hcd, ui
     uarta_set_baud(uarta, kBaudInit);
 
     if (!hci_reset_retry(uarta, 6u)) {
-        klog("[RAVYN-BT] Post-firmware HCI_Reset failed at 115200\n");
+        klog("[MALUM-BT] Post-firmware HCI_Reset failed at 115200\n");
         return false;
     }
 
@@ -380,7 +380,7 @@ bool upload_cyw43455_firmware(const MmioRegion &uarta, const MmioRegion &hcd, ui
         const uint16_t hci_rev = static_cast<uint16_t>(resp[5]) | (static_cast<uint16_t>(resp[6]) << 8);
         const uint16_t mfr = static_cast<uint16_t>(resp[8]) | (static_cast<uint16_t>(resp[9]) << 8);
         const uint16_t lmp_sub = static_cast<uint16_t>(resp[10]) | (static_cast<uint16_t>(resp[11]) << 8);
-        klog("[RAVYN-BT] CYW43455 firmware live (%u records, %u B): HCI=0x%02x rev=0x%04x mfr=0x%04x "
+        klog("[MALUM-BT] CYW43455 firmware live (%u records, %u B): HCI=0x%02x rev=0x%04x mfr=0x%04x "
              "LMP_sub=0x%04x\n",
              rec, hcd_bytes, resp[4], hci_rev, mfr, lmp_sub);
     }
@@ -401,20 +401,20 @@ bool upload_cyw43455_firmware(const MmioRegion &uarta, const MmioRegion &hcd, ui
     }
     const uint8_t bd_le[6] = {mac[5], mac[4], mac[3], mac[2], mac[1], mac[0]};
     if (hci_cmd_sync(uarta, 0xfc01u, bd_le, 6u, resp, sizeof(resp), &rlen, 500u)) {
-        klog("[RAVYN-BT] BD_ADDR=%02x:%02x:%02x:%02x:%02x:%02x\n", mac[0], mac[1], mac[2], mac[3], mac[4],
+        klog("[MALUM-BT] BD_ADDR=%02x:%02x:%02x:%02x:%02x:%02x\n", mac[0], mac[1], mac[2], mac[3], mac[4],
              mac[5]);
     }
 
     /* 8. Switch operational H4 UART link to 3,000,000 baud (matches macOS BM3UART) */
     if (!hci_set_baud(uarta, kBaudHigh)) {
-        klog("[RAVYN-BT] Failed to switch CYW43455 operational baud to 3000000\n");
+        klog("[MALUM-BT] Failed to switch CYW43455 operational baud to 3000000\n");
         return false;
     }
     if (!hci_reset_retry(uarta, 4u)) {
-        klog("[RAVYN-BT] HCI_Reset verification failed at 3000000 baud\n");
+        klog("[MALUM-BT] HCI_Reset verification failed at 3000000 baud\n");
         return false;
     }
-    klog("[RAVYN-BT] Operational 3,000,000 baud H4 link verified\n");
+    klog("[MALUM-BT] Operational 3,000,000 baud H4 link verified\n");
     return true;
 }
 
@@ -498,13 +498,13 @@ void handle_bluetool_tx_locked(BtUartService *s, const uint8_t *data, uint32_t l
                 static constexpr uint8_t kRspVerInfo[13] = {0x04u, 0x0eu, 0x0au, 0x01u, 0x79u, 0xfcu, 0x00u,
                                                             0x5cu, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u};
                 rx_push_locked(s, kRspVerInfo, sizeof(kRspVerInfo));
-                klog("[RAVYN-BT] BlueTool probe 0xfc79 -> chip=0x5c (fw already loaded)\n");
+                klog("[MALUM-BT] BlueTool probe 0xfc79 -> chip=0x5c (fw already loaded)\n");
             } else if (opcode == 0x1001u) {
                 static constexpr uint8_t kRspLocalVer[15] = {0x04u, 0x0eu, 0x0cu, 0x01u, 0x01u,
                                                              0x10u, 0x00u, 0x08u, 0x00u, 0x00u,
                                                              0x08u, 0x0fu, 0x00u, 0x86u, 0x00u};
                 rx_push_locked(s, kRspLocalVer, sizeof(kRspLocalVer));
-                klog("[RAVYN-BT] BlueTool probe 0x1001 -> LMP_sub=0x0086 (no flash needed)\n");
+                klog("[MALUM-BT] BlueTool probe 0x1001 -> LMP_sub=0x0086 (no flash needed)\n");
             } else {
                 /* Forward any other command transparently to CYW43455 */
                 for (uint32_t j = 0; j < pkt_len && s->tx_count < kTxRingSize; ++j) {
@@ -647,7 +647,7 @@ IOReturn bt_acquire_port(void *self, bool sleep) {
     kpi_IOLockWakeup(s->lock, &s->worker_chan, false);
     kpi_IOLockUnlock(s->lock);
 
-    klog("[RAVYN-BT] acquirePort by '%s' (bluetool_shim=%u)\n", pname[0] ? pname : "?",
+    klog("[MALUM-BT] acquirePort by '%s' (bluetool_shim=%u)\n", pname[0] ? pname : "?",
          s->is_bluetool ? 1u : 0u);
     return kIOReturnSuccess;
 }
@@ -672,7 +672,7 @@ IOReturn bt_release_port(void *self) {
     kpi_IOLockWakeup(s->lock, &s->tx_chan, false);
     kpi_IOLockWakeup(s->lock, &s->acquire_chan, false);
     kpi_IOLockUnlock(s->lock);
-    klog("[RAVYN-BT] releasePort (tx=%llu rx=%llu)\n", static_cast<unsigned long long>(s->total_tx_bytes),
+    klog("[MALUM-BT] releasePort (tx=%llu rx=%llu)\n", static_cast<unsigned long long>(s->total_tx_bytes),
          static_cast<unsigned long long>(s->total_rx_bytes));
     return kIOReturnSuccess;
 }
@@ -1043,14 +1043,14 @@ void bt_bringup_thread(void *arg) {
     MmioRegion hcd;
     boot::BluetoothHcdDescriptor desc{};
     if (!map_hcd(hcd, desc)) {
-        klog("[RAVYN-BT] HCD handoff missing or invalid (stage via malum_pack.py --bt-hcd)\n");
+        klog("[MALUM-BT] HCD handoff missing or invalid (stage via malum_pack.py --bt-hcd)\n");
         return;
     }
 
     mbox::Telemetry tel{};
     mbox::query_telemetry(tel);
     const bool is_d0 = board::is_bcm2712_d0(tel.board_rev);
-    klog("[RAVYN-BT] Bringing up CYW43455 Bluetooth (BCM2712 %s, board_rev=0x%x)\n", is_d0 ? "D0" : "C0",
+    klog("[MALUM-BT] Bringing up CYW43455 Bluetooth (BCM2712 %s, board_rev=0x%x)\n", is_d0 ? "D0" : "C0",
          tel.board_rev);
 
     configure_pinctrl(s->pinctrl, is_d0);
@@ -1058,7 +1058,7 @@ void bt_bringup_thread(void *arg) {
     uarta_set_baud(s->uarta, kBaudInit);
 
     if (!upload_cyw43455_firmware(s->uarta, hcd, desc.size)) {
-        klog("[RAVYN-BT] CYW43455 bringup failed; BLTH serial port not registered\n");
+        klog("[MALUM-BT] CYW43455 bringup failed; BLTH serial port not registered\n");
         return;
     }
     s->hw_ready = true;
@@ -1066,14 +1066,14 @@ void bt_bringup_thread(void *arg) {
     auto *svc = reinterpret_cast<IOService *>(s);
     IOService *resources = kpi_IOService_getResourceService();
     if (!resources || !kpi_IOService_attach(svc, resources)) {
-        klog("[RAVYN-BT] Failed to attach BLTH to IOResources\n");
+        klog("[MALUM-BT] Failed to attach BLTH to IOResources\n");
         return;
     }
 
     /* Start UART RX/TX pump thread before publishing BLTH to IOSerialBSDClient */
     kpi_IOCreateThread(bt_io_worker, s);
     kpi_IOService_registerService(svc, 0u);
-    klog("[RAVYN-BT] Registered IORS232SerialStreamSync 'BLTH' -> /dev/cu.BLTH ready\n");
+    klog("[MALUM-BT] Registered IORS232SerialStreamSync 'BLTH' -> /dev/cu.BLTH ready\n");
 }
 
 } // namespace
@@ -1098,13 +1098,13 @@ bool register_bluetooth() noexcept {
     s->rx_buf = static_cast<uint8_t *>(kpi_IOMallocData(kRxRingSize));
     s->tx_buf = static_cast<uint8_t *>(kpi_IOMallocData(kTxRingSize));
     if (!s->lock || !s->rx_buf || !s->tx_buf) {
-        klog("[RAVYN-BT] Failed to allocate lock/ring buffers\n");
+        klog("[MALUM-BT] Failed to allocate lock/ring buffers\n");
         return false;
     }
 
     if (!s->pinctrl.map(kPinctrlPhys, 0x40u) || !s->gio.map(kGioPhys, 0x40u) ||
         !s->uarta.map(kUartaPhys, 0x40u)) {
-        klog("[RAVYN-BT] Failed to map BCM2712 pinctrl/gio/uarta MMIO\n");
+        klog("[MALUM-BT] Failed to map BCM2712 pinctrl/gio/uarta MMIO\n");
         return false;
     }
 
@@ -1112,17 +1112,17 @@ bool register_bluetooth() noexcept {
      * FairPlayIOKit (the host kext module), so postModLoad converts className
      * from raw C-string to OSSymbol* cleanly with zero concurrent kext-load races. */
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
-    const bool meta_ok = g_bt_meta.init("RavynPi5BluetoothUART", &kpi_gMetaClass_IORS232SerialStreamSync,
+    const bool meta_ok = g_bt_meta.init("MalumPi5BluetoothUART", &kpi_gMetaClass_IORS232SerialStreamSync,
                                         static_cast<uint32_t>(sizeof(BtUartService)), bt_meta_alloc);
     kpi_OSMetaClass_postModLoad(mod);
     if (!meta_ok) {
-        klog("[RAVYN-BT] Failed to initialize OSMetaClass\n");
+        klog("[MALUM-BT] Failed to initialize OSMetaClass\n");
         return false;
     }
 
     g_bt_vptr = clone_vtable(kpi_vtable_IORS232SerialStreamSync, kpi::kVtableSlotsIORS232SerialStreamSync);
     if (!g_bt_vptr) {
-        klog("[RAVYN-BT] Failed to clone IORS232SerialStreamSync vtable\n");
+        klog("[MALUM-BT] Failed to clone IORS232SerialStreamSync vtable\n");
         return false;
     }
 
@@ -1148,7 +1148,7 @@ bool register_bluetooth() noexcept {
 
     auto *svc = reinterpret_cast<IOService *>(s);
     if (!kpi_IOService_init(svc, nullptr)) {
-        klog("[RAVYN-BT] IOService::init failed\n");
+        klog("[MALUM-BT] IOService::init failed\n");
         return false;
     }
 
@@ -1170,23 +1170,23 @@ bool register_bluetooth() noexcept {
     return true;
 }
 
-} // namespace ravyn::bt
+} // namespace malum::bt
 
 /* Hooked at sysctl_hv_vmm_present (resolved dynamically from the kernelcache by
  * gen_vma2_kpi.find_sysctl_hv_vmm_present in build_malum_kext.py).
  * Returns 0 ONLY for /usr/sbin/bluetoothd when malum_bt=1 is active so stock macOS bluetoothd
  * enables real hardware UART transport (H4BC) while every other process continues to see
  * the global /defaults vmm-present value unchanged. */
-extern "C" int ravyn_hv_vmm_present_hook(void *oidp, void *arg1, int arg2, void *req) {
+extern "C" int malum_hv_vmm_present_hook(void *oidp, void *arg1, int arg2, void *req) {
     (void)arg1;
     (void)arg2;
     int vmm_present = 0;
     bool hide = false;
-    if (ravyn::bt::g_vmm_hide_for_bluetoothd) {
+    if (malum::bt::g_vmm_hide_for_bluetoothd) {
         char pname[32];
-        ravyn::mem_zero(pname, sizeof(pname));
+        malum::mem_zero(pname, sizeof(pname));
         kpi_proc_selfname(pname, static_cast<int>(sizeof(pname)));
-        hide = ravyn::bt::str_eq(pname, "bluetoothd");
+        hide = malum::bt::str_eq(pname, "bluetoothd");
     }
     if (!hide) {
         uint32_t def_val = 0u;

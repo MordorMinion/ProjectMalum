@@ -6,7 +6,7 @@
 #include "cyw43455_station.hpp"
 #include "wifi_sdio_dat1.hpp"
 
-namespace ravyn::wifi_native {
+namespace malum::wifi_native {
 
 class ControlLink {
   public:
@@ -134,4 +134,4 @@ class ControlLink {
     uint16_t strongest_chanspec_ = 0;
 };
 
-} // namespace ravyn::wifi_native
+} // namespace malum::wifi_native

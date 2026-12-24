@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-namespace ravyn::hdmi_audio {
+namespace malum::hdmi_audio {
 
 bool enabled() noexcept;
 void capture_boot_sink(uint32_t port, const uint8_t *edid, size_t length, uint32_t hvs_version,
@@ -26,4 +26,4 @@ void log_transport_state(bool hdmi_active) noexcept;
 void write_frame(uint32_t frame, int16_t left, int16_t right) noexcept;
 void write_barrier() noexcept;
 
-} // namespace ravyn::hdmi_audio
+} // namespace malum::hdmi_audio

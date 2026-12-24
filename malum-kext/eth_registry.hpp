@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::ethreg {
+namespace malum::ethreg {
 
 using IfnetFn = void *(*)();
 
@@ -11,4 +11,4 @@ using IfnetFn = void *(*)();
 bool register_en0(const uint8_t *mac, IfnetFn ifnet) noexcept;
 void update_en0_link(bool up, uint32_t speed_mbps) noexcept;
 
-} // namespace ravyn::ethreg
+} // namespace malum::ethreg

@@ -4,7 +4,7 @@
 
 #include <stdint.h>
 
-namespace ravyn::xhci {
+namespace malum::xhci {
 
 bool register_usb() noexcept;
 
@@ -12,4 +12,4 @@ bool register_usb() noexcept;
  * low_dma: 4 MiB of unused RAM below 4 GiB for controllers with 32-bit DMA (0: none). */
 bool register_usb_at(uint64_t bar0, uint64_t bar1, uint64_t low_dma) noexcept;
 
-}  // namespace ravyn::xhci
+}  // namespace malum::xhci
