@@ -36,12 +36,12 @@ constexpr uint32_t kFwWrite = 1u << 1, kFwExec = 1u << 2, kFwCacheMask = 3u << 3
                    kFwProtected = 1u << 5;
 constexpr uint32_t kSharedVa = 0x04000000u, kSharedEnd = 0x08000000u;
 
-constexpr uintptr_t kKernelOwner = 1u;
 constexpr uint32_t kSliceMs = 10u; /* how long a group may work while others have no place */
-constexpr uint32_t kHeapContextSize = 64u, kMaxRing = 0x40000u;
+constexpr uint32_t kMaxRing = 0x40000u;
 constexpr uint64_t kMaxUserRange = 1ULL << 47;
 
 IOLock *g_lock = nullptr;
+uint32_t g_work = 0u; /* attend() sleeps on its address */
 Block g_shared{};
 volatile GlobalInput *g_in = nullptr;
 volatile GlobalOutput *g_out = nullptr;
@@ -419,29 +419,7 @@ void answer_page_fault(uint32_t vm) noexcept {
     if (!stopped || !as_enable(as, vm)) report("no recovery from a page fault");
 }
 
-/* Nobody grows the tiler heap: tell the firmware to go on without, by the client's exception handler. */
-/* One more chunk, which begins with the address of the next one. False: no memory. */
-bool heap_extend(Heap &heap, uint64_t link) noexcept {
-    const uint64_t va = heap.first_va + heap.chunk_count * heap.chunk_stride;
-    const uint32_t chunk = bo_alloc(kKernelOwner, heap.chunk_size, link);
-    if (chunk == 0u) return false;
-    heap.chunks[heap.chunk_count++] = chunk;
-    return map_range(heap.vm, va, heap.chunk_size, g->bo[chunk - 1u].pa, kLeafGpuCached);
-}
-
-/* A job has filled its heap: a new chunk for it, or 0. Then the firmware waits for memory that finished pictures give back,
- * or runs the client's handler, which draws what there is so far. As Panthor's group_process_tiler_oom. */
-uint64_t heap_grow(uint32_t vm, const volatile StreamOutput &out) noexcept {
-    const uint64_t slot = (out.heap_address - g->vm[vm].heap_contexts_va) / kHeapContextSize;
-    if (out.heap_frag_end > out.heap_vt_end || out.heap_vt_end >= out.heap_vt_start) return 0u;
-    for (Heap &heap : g->heap) {
-        if (heap.owner == 0u || heap.vm != vm || heap.slot != slot) continue;
-        if (heap.chunk_count >= heap.max_chunks || !heap_extend(heap, 0u) || !vm_flush(vm)) return 0u;
-        return (heap.first_va + (heap.chunk_count - 1u) * heap.chunk_stride) | heap.chunk_size >> 12;
-    }
-    return 0u;
-}
-
+/* What the firmware asks of the driver for this group: memory for a full tiler heap, and to take note of faults */
 void answer_events(uint32_t index) noexcept {
     Group &group = g->group[index];
     SlotView view{};
@@ -454,9 +432,13 @@ void answer_events(uint32_t index) noexcept {
         const uint32_t events = stream.in->req ^ stream.out->ack;
         if ((events & kStreamFatal) != 0u) group.fatal |= 1u << q;
         if ((events & kStreamTilerOom) != 0u) {
-            const uint64_t chunk = heap_grow(group.vm, *stream.out);
-            stream.in->heap_start = chunk;
-            stream.in->heap_end = chunk;
+            HeapAnswer &answer = group.answer[group.answers++ % 4u];
+            answer = {stream.out->heap_vt_start, stream.out->heap_vt_end, stream.out->heap_frag_end, 0u,
+                      now_usec()};
+            uint64_t first, last;
+            heap_grow(group.vm, answer, stream.out->heap_address, first, last);
+            stream.in->heap_start = first;
+            stream.in->heap_end = last;
             stream.in->req = (stream.in->req & ~kStreamTilerOom) | (stream.out->ack & kStreamTilerOom);
             answered |= 1u << q;
         }
@@ -519,19 +501,6 @@ void bo_close(Bo &bo) noexcept {
         bo.closed = true;
         bo.owner = kKernelOwner;
     }
-}
-
-void heap_free(Heap &heap) noexcept {
-    Vm &vm = g->vm[heap.vm];
-    for (uint32_t i = 0u; i < heap.chunk_count; ++i) {
-        Bo &bo = g->bo[heap.chunks[i] - 1u];
-        if (!bo.closed) ++g->closed;
-        bo.closed = true;
-        (void)map_range(heap.vm, heap.first_va + i * heap.chunk_stride, bo.size, 0u, 0u);
-    }
-    (void)flush_and_sweep(heap.vm);
-    vm.heaps &= ~(1ULL << heap.slot);
-    heap = {};
 }
 
 /* Its groups are gone. */
@@ -623,6 +592,7 @@ IOReturn vm_create(uintptr_t owner, mali_vm &args) noexcept {
         return kIOReturnNoMemory;
     }
     vm.owner = owner;
+    vm.pid = kpi_proc_selfpid();
     vm.user_range = args.user_va_range;
     vm.heap_contexts_va = round_up(vm.user_range, kBlock);
     vm.next_va = vm.heap_contexts_va + kBlock;
@@ -643,6 +613,32 @@ IOReturn vm_destroy(uintptr_t owner, uint32_t handle) noexcept {
     return kIOReturnSuccess;
 }
 
+/* Who has the memory, when there is none left */
+void report_memory(uint64_t asked) noexcept {
+    static uint64_t told;
+    if (told != 0u && now_usec() - told < 5000000u) return;
+    told = now_usec();
+    klog("[MALUM-MALI] no memory for %llu KiB: %llu of %llu MiB free in %u pieces, %u closed buffers\n",
+         asked >> 10, pool_free(g_bo_pool) >> 20, (g_bo_pool.end - g_bo_pool.base) >> 20, g_bo_pool.count,
+         g->closed);
+    for (const Vm &vm : g->vm) {
+        uint64_t buffers = 0u, closed = 0u, heaps = 0u;
+        uint32_t count = 0u;
+        if (vm.owner <= kKernelOwner) continue;
+        for (const Bo &bo : g->bo) {
+            if (bo.owner != vm.owner || bo.import != 0u) continue;
+            ++count;
+            buffers += bo.size;
+            if (bo.closed) closed += bo.size;
+        }
+        for (const Heap &heap : g->heap)
+            if (heap.owner == vm.owner) heaps += uint64_t{heap.chunk_count} * heap.chunk_size;
+        if (buffers + heaps >= 16u << 20)
+            klog("[MALUM-MALI]  process %d: %u buffers with %llu MiB, of these closed %llu, heaps %llu MiB\n",
+                 vm.pid, count, buffers >> 20, closed >> 20, heaps >> 20);
+    }
+}
+
 IOReturn bo_create(uintptr_t owner, mali_bo &args) noexcept {
     const platform::ScopedIoLock lock(g_lock);
     args.handle = bo_alloc(owner, args.size, 0u);
@@ -650,7 +646,10 @@ IOReturn bo_create(uintptr_t owner, mali_bo &args) noexcept {
         sweep();
         args.handle = bo_alloc(owner, args.size, 0u);
     }
-    if (args.handle == 0u) return kIOReturnNoMemory;
+    if (args.handle == 0u) {
+        if (args.size - 1u < g_bo_pool.end - g_bo_pool.base) report_memory(args.size);
+        return kIOReturnNoMemory;
+    }
     args.size = g->bo[args.handle - 1u].size;
     return kIOReturnSuccess;
 }
@@ -769,38 +768,69 @@ IOReturn group_destroy(uintptr_t owner, uint32_t handle) noexcept {
 /* What a group that has not finished a job for a second is waiting for */
 void report_stuck(uint32_t index) noexcept {
     Group &group = g->group[index];
+    const uint64_t now = now_usec();
     const auto *done = reinterpret_cast<const volatile uint64_t *>(group.sync.va);
-    SlotView view{};
-    StreamView stream{};
-    if (done[0] != group.seen || group_idle(group)) {
+    if (done[0] != group.seen || group.seen_at == 0u || group_idle(group)) {
         group.seen = done[0];
-        group.seen_at = now_usec();
+        group.seen_at = now;
         return;
     }
-    if (now_usec() - group.seen_at < 1000000u || group.fatal != 0u) return;
-    group.seen_at = now_usec();
+    if (now - group.seen_at < 1000000u || group.fatal != 0u) return;
+    group.seen_at = now;
     klog("[MALUM-MALI] group %u stands still at job %llu of %llu, slot %u, address space %u, parked %u\n",
          index + 1u, done[0], group.queue[0].seqno, group.slot, g->vm[group.vm].as, group.parked);
-    if (group.slot == 0u || !slot_view(group.slot - 1u, view) || !stream_view(view, 0u, stream)) return;
-    klog("[MALUM-MALI]  group req 0x%x ack 0x%x, doorbells 0x%x 0x%x; stream req 0x%x ack 0x%x, at 0x%llx, "
-         "wait 0x%x, "
-         "blocked %u, scoreboards 0x%x\n",
-         view.in->req, view.out->ack, view.in->doorbell_req, view.out->doorbell_ack, stream.in->req,
-         stream.out->ack, stream.out->command_pointer, stream.out->wait, stream.out->blocked_reason,
-         stream.out->scoreboards);
-    klog("[MALUM-MALI]  heap 0x%llx given 0x%llx, rendered %u %u %u\n", stream.out->heap_address,
-         stream.in->heap_start, stream.out->heap_vt_start, stream.out->heap_vt_end,
-         stream.out->heap_frag_end);
+    for (uint32_t i = group.answers > 4u ? group.answers - 4u : 0u; i < group.answers; ++i) {
+        const HeapAnswer &a = group.answer[i % 4u];
+        klog("[MALUM-MALI]  heap answer %u, %llu ms ago: pictures %u %u %u, %u chunks\n", i,
+             (now - a.at) / 1000u, a.started, a.tiled, a.rendered, a.chunks);
+    }
+    for (uint32_t slot = 0u; slot < kSlots; ++slot) {
+        SlotView view{};
+        StreamView stream{};
+        if (g->slot[slot] == 0u || !slot_view(slot, view) || !stream_view(view, 0u, stream)) continue;
+        const uint32_t wanted =
+            ~view.out->ack & kReqStatus; /* the status is only as new as the last request for it */
+        view.in->req = (view.in->req & ~kReqStatus) | wanted;
+        ring_slot(slot);
+        const bool fresh = wait_ms(10u, [&] { return (view.out->ack & kReqStatus) == wanted; });
+        klog("[MALUM-MALI]  slot %u group %u%s%s: req 0x%x ack 0x%x, stream req 0x%x ack 0x%x, at 0x%llx, "
+             "wait 0x%x, blocked "
+             "%u, resources 0x%x, scoreboards 0x%x, pictures %u %u %u\n",
+             slot, g->slot[slot], group_idle(g->group[g->slot[slot] - 1u]) ? " idle" : "",
+             fresh ? "" : " old", view.in->req, view.out->ack, stream.in->req, stream.out->ack,
+             stream.out->command_pointer, stream.out->wait, stream.out->blocked_reason, stream.out->resource,
+             stream.out->scoreboards, stream.out->heap_vt_start, stream.out->heap_vt_end,
+             stream.out->heap_frag_end);
+    }
+}
+
+/* What Panthor does on interrupts and in its ticks, once per millisecond while there is work: groups that had to pause go on,
+ * and requests are answered. A job that waits for more memory keeps the tiler, so all other programs wait with it. When its
+ * own client had to ask for the answer, and got no processor time for that, a picture took longer than the client waits. */
+void attend(void *) noexcept {
+    (void)make_current_thread_realtime(4000u, 2000u);
+    for (;;) {
+        kpi_IOLockLock(g_lock);
+        bool work = false;
+        for (uint32_t i = 0u; i < kGroups; ++i) {
+            const Group &group = g->group[i];
+            if (group.owner == 0u || group.fatal != 0u || group_idle(group)) continue;
+            work = true;
+            if (group.slot == 0u) (void)group_on(i, false);
+            answer_events(i);
+            report_stuck(i);
+        }
+        if (!work) (void)kpi_IOLockSleep(g_lock, &g_work, 0u);
+        kpi_IOLockUnlock(g_lock);
+        kpi_IOSleep(1u);
+    }
 }
 
 IOReturn group_state(uintptr_t owner, uint32_t handle, uint32_t &fatal_queues) noexcept {
     const platform::ScopedIoLock lock(g_lock);
     const Group *group = entry_for(g->group, owner, handle);
     if (!group) return kIOReturnNotFound;
-    /* A group that had to pause in the middle of its work goes on when its client, which waits for it, asks. */
-    if (group->fatal == 0u && group->slot == 0u && !group_idle(*group)) (void)group_on(handle - 1u, false);
-    answer_events(handle - 1u);
-    report_stuck(handle - 1u);
+    answer_events(handle - 1u); /* attend() would do it a little later */
     fatal_queues = group->fatal;
     return kIOReturnSuccess;
 }
@@ -853,6 +883,7 @@ IOReturn group_submit(uintptr_t owner, const mali_group_submit &args, uint64_t &
     input[0] = queue.insert;
     dsb_sy();
     g_gpu.wr32(doorbell(group->slot), 1u);
+    kpi_IOLockWakeup(g_lock, &g_work, true);
     return kIOReturnSuccess;
 }
 
@@ -863,7 +894,7 @@ IOReturn heap_create(uintptr_t owner, const mali_heap_create &args, mali_heap &o
     if (!vm) return kIOReturnNotFound;
     const uint32_t max_chunks =
         args.max_chunk_count > args.initial_chunk_count ? args.max_chunk_count : args.initial_chunk_count;
-    if (args.initial_chunk_count == 0u || max_chunks > 64u || args.chunk_size < 0x20000u ||
+    if (args.initial_chunk_count == 0u || max_chunks > kHeapChunks || args.chunk_size < 0x20000u ||
         args.chunk_size > 0x800000u || (args.chunk_size & (args.chunk_size - 1u)) != 0u)
         return kIOReturnBadArgument;
     uint32_t index = 0u, slot = 0u;
@@ -955,7 +986,7 @@ bool start(uint64_t memory, uint64_t pool, uint64_t pool_size, uint32_t mhz) noe
         report("the firmware did not start");
         return false;
     }
-    return true;
+    return kpi_IOCreateThread(attend, nullptr) != nullptr;
 }
 
 } // namespace malum::mali

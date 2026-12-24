@@ -8,7 +8,9 @@ struct Extent {
     uint64_t pa, size;
     uint32_t tag;
 };
-/* Physical memory that macOS does not manage, handed out first fit from a list sorted by address. No locks. */
+/* Physical memory that macOS does not manage, handed out first fit from a list sorted by address: large pieces from the
+ * bottom, small ones from the top, so that these do not divide the room for the large ones. No locks. */
+constexpr uint64_t kLarge = 1u << 20;
 struct Pool {
     uint64_t base, end;
     Extent *used;
@@ -24,6 +26,7 @@ bool pool_init(Pool &pool, uint64_t base, uint64_t end) noexcept;
 uint64_t pool_take(Pool &pool, uint64_t size, uint64_t align, uint32_t tag) noexcept;
 /* The piece that holds `pa`, or null */
 Extent *pool_find(Pool &pool, uint64_t pa) noexcept;
+uint64_t pool_free(const Pool &pool) noexcept;
 void pool_give(Pool &pool, uint64_t pa) noexcept;
 
 } // namespace malum::mali

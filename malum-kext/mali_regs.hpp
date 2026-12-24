@@ -22,7 +22,10 @@ constexpr uint32_t as_reg(uint32_t as, uint32_t off) noexcept {
 }
 constexpr uint32_t kAsTable = 0x0u, kAsMemAttr = 0x8u, kAsLock = 0x10u, kAsCommand = 0x18u, kAsFault = 0x1cu;
 constexpr uint32_t kAsFaultAddress = 0x20u, kAsStatus = 0x28u, kAsConfig = 0x30u;
-constexpr uint32_t kAsUpdate = 1u, kAsLockCmd = 2u, kAsFlush = 5u;
+constexpr uint32_t kAsUpdate = 1u, kAsLockCmd = 2u, kAsUnlock = 3u;
+constexpr uint32_t kFlushCaches =
+    0x3304u; /* write back and forget: the L2 and the shader cores' load/store caches */
+constexpr uint32_t kCachesFlushed = 1u << 17;
 
 /* AArch64 stage 1 tables, 4 KiB granule, four levels. The GPU does not see the CPU's caches: index 0 is non-cached,
  * index 1 cached inside the GPU only. */

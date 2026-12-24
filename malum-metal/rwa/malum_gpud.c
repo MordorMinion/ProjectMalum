@@ -232,6 +232,7 @@ struct tex {
     int rt, surface;              /* surface: it, or a video picture's planes, in an IOSurface's memory */
     uint64_t last_use, converted; /* converted: when a video picture was last made from its planes */
     unsigned dx0, dy0, dx1, dy1;
+    struct mg_ycbcr video; /* a video picture in a surface (w is not 0): how to make `t` again */
 };
 static void dirty_full(struct tex *t) {
     t->dx0 = 0;
@@ -258,7 +259,8 @@ static void dirty_add(struct tex *t, long x, long y, long w, long h) {
     if ((unsigned)x1 > t->dx1) t->dx1 = (unsigned)x1;
     if ((unsigned)y1 > t->dy1) t->dy1 = (unsigned)y1;
 }
-static struct tex texs[1024];
+enum { TEXTURES = 4096 }; /* a desktop with ten programs has 700 */
+static struct tex texs[TEXTURES];
 static unsigned ntex;
 static uint64_t frame_no;
 static uint32_t client_caps;
@@ -266,8 +268,14 @@ static uint64_t textures_released;
 static int dirty_since_finish;
 
 static struct tex *tex_find(uint64_t id) {
+    static uint16_t seen[TEXTURES]; /* where an entry was last time */
+    uint16_t *at = &seen[id % TEXTURES];
+    if (*at < ntex && texs[*at].id == id) return &texs[*at];
     for (unsigned i = 0; i < ntex; i++)
-        if (texs[i].id == id) return &texs[i];
+        if (texs[i].id == id) {
+            *at = (uint16_t)i;
+            return &texs[i];
+        }
     return NULL;
 }
 
@@ -285,13 +293,20 @@ static void finish(void) {
     dirty_since_finish = 0;
 }
 
-static void tex_drop(struct tex *e) {
-    finish();
-    rwa_texture_destroy(e->t);
+static void tex_empty(struct tex *e) {
+    if (e->t) rwa_texture_destroy(e->t);
     for (int i = 0; i < 2; i++)
         if (e->plane[i]) rwa_texture_destroy(e->plane[i]);
+    e->t = e->plane[0] = e->plane[1] = NULL;
+}
+
+static void tex_drop(struct tex *e) {
+    finish();
+    tex_empty(e);
     *e = texs[--ntex];
 }
+
+static struct rwa_texture *tex_ready(struct tex *e);
 
 static struct tex *tex_add(uint64_t id, struct rwa_texture *t, unsigned w, unsigned h, unsigned fmt,
                            unsigned levels, int rt) {
@@ -308,12 +323,8 @@ static struct tex *tex_add(uint64_t id, struct rwa_texture *t, unsigned w, unsig
     return e;
 }
 
-static struct tex *tex_make(uint64_t id, unsigned w, unsigned h, unsigned fmt, unsigned levels, int rt,
-                            char *why, size_t ws) {
-    if (ntex >= 1024) {
-        snprintf(why, ws, "texture table full");
-        return NULL;
-    }
+static struct rwa_texture *texture_make(unsigned w, unsigned h, unsigned fmt, unsigned levels, char *why,
+                                        size_t ws) {
     struct rwa_texture_shape sh = {
         .pixel_format = fmt,
         .type = 2,
@@ -324,14 +335,23 @@ static struct tex *tex_make(uint64_t id, unsigned w, unsigned h, unsigned fmt, u
         .mip_levels = levels,
         .sample_count = 1,
         .usage = 1 | 4}; /* read + render target: a texture CoreAnimation sent may be drawn into later */
-    struct rwa_texture *t = rwa_texture_create(dev, &sh, why, ws);
+    return rwa_texture_create(dev, &sh, why, ws);
+}
+
+static struct tex *tex_make(uint64_t id, unsigned w, unsigned h, unsigned fmt, unsigned levels, int rt,
+                            char *why, size_t ws) {
+    if (ntex >= TEXTURES) {
+        snprintf(why, ws, "texture table full");
+        return NULL;
+    }
+    struct rwa_texture *t = texture_make(w, h, fmt, levels, why, ws);
     return t ? tex_add(id, t, w, h, fmt, levels, rt) : NULL;
 }
 
 static uint64_t tex_bytes(void) {
     uint64_t n = 0;
     for (unsigned i = 0; i < ntex; i++)
-        n += (uint64_t)texs[i].w * texs[i].h * texs[i].bpp;
+        if (texs[i].t) n += (uint64_t)texs[i].w * texs[i].h * texs[i].bpp;
     return n;
 }
 
@@ -483,7 +503,7 @@ static void on_pass(const struct mg_pass *m, const uint8_t *init) {
         printf("pass target with level %u of %u\n", level, levels);
         return;
     }
-    if (e && (e->w != m->w || e->h != m->h || e->fmt != m->fmt || e->levels < levels)) {
+    if (e && (e->w != m->w || e->h != m->h || e->fmt != m->fmt || e->levels < levels || e->video.w)) {
         tex_drop(e);
         e = NULL;
     }
@@ -521,7 +541,7 @@ static void on_surface(const struct mg_surface *m) {
     char why[600] = "";
     struct tex *e = tex_find(m->id);
     if (e) tex_drop(e);
-    if (ntex >= 1024) return;
+    if (ntex >= TEXTURES) return;
     const struct rwa_texture_shape sh = {
         .pixel_format = m->fmt, .type = 2, .width = m->w, .height = m->h, .usage = 1 | 4};
     malum_drm_surface_owner(m->pid);
@@ -539,7 +559,7 @@ static void on_surface(const struct mg_surface *m) {
 static struct tex *tex_for_contents(uint64_t id, unsigned w, unsigned h, unsigned fmt, unsigned levels) {
     char why[600] = "";
     struct tex *e = tex_find(id);
-    if (e && (e->w != w || e->h != h || e->fmt != fmt || e->levels != levels || e->rt)) {
+    if (e && (e->w != w || e->h != h || e->fmt != fmt || e->levels != levels || e->rt || e->video.w)) {
         tex_drop(e);
         e = NULL;
     }
@@ -877,9 +897,9 @@ static void draw_ready(const struct mg_draw *m, const uint8_t *data, struct tex 
         if (!m->ft_kind[i]) continue;
         struct tex *t = tex_find(m->ft_id[i]);
         if (t) {
-            ftex[i] = t->t;
-            nft = i + 1;
             t->last_use = frame_no;
+            ftex[i] = tex_ready(t);
+            nft = i + 1;
         }
     }
     for (unsigned k = 0; k < rc->ntd; k++) {
@@ -1015,6 +1035,17 @@ static int ycbcr_forget_planes(void) {
     return 1;
 }
 
+/* WindowServer keeps a texture for every surface of a video, some 10 to 30, but shows each only for a moment, and has to
+ * convert it again when it holds the next picture. With 12 videos the RGB textures took 1.4 GB. One that was not drawn
+ * lately is given up; a draw that needs it after all makes it again. */
+static void ycbcr_give_up(void) {
+    for (unsigned i = 0; i < ntex; i++)
+        if (texs[i].video.w && texs[i].t && texs[i].last_use + 3 < frame_no) {
+            finish();
+            tex_empty(&texs[i]);
+        }
+}
+
 static int on_ycbcr(const struct mg_ycbcr *m, const uint8_t *planes, size_t len) {
     if (!m->w || !m->h || m->w > 16384 || m->h > 16384 || m->across - 1 > 1 || m->down - 1 > 1 ||
         m->ten > 1 || m->luma_pitch > 1u << 20 || m->chroma_pitch > 1u << 20)
@@ -1035,6 +1066,11 @@ static int on_ycbcr(const struct mg_ycbcr *m, const uint8_t *planes, size_t len)
     if (!e) e = tex_for_contents(m->id, m->w, m->h, fmt, 1);
     struct rwa_render *r = e ? ycbcr_pipeline[m->ten] : NULL;
     if (!r) return 0;
+    if (!e->t && !(e->t = texture_make(m->w, m->h, fmt, 1, why, sizeof why))) {
+        note("video picture", why);
+        return 0;
+    }
+    if (m->surface) e->video = *m;
     e->last_use = frame_no;
     e->surface = !!m->surface;
     e->converted = frame_no;
@@ -1043,6 +1079,7 @@ static int on_ycbcr(const struct mg_ycbcr *m, const uint8_t *planes, size_t len)
         while (!(e->plane[i] = ycbcr_plane(e->plane[i], m, i, bytes, why, sizeof why)))
             if (!m->surface || !ycbcr_forget_planes()) {
                 note("video plane", why);
+                tex_empty(e); /* rather nothing than an old picture */
                 return 0;
             }
     }
@@ -1073,6 +1110,15 @@ static int on_ycbcr(const struct mg_ycbcr *m, const uint8_t *planes, size_t len)
     else
         dirty_since_finish = 1;
     return 0;
+}
+
+/* The texture for use by the GPU; a video picture that was given up is made again. */
+static struct rwa_texture *tex_ready(struct tex *e) {
+    if (!e->t && e->video.w) {
+        const struct mg_ycbcr m = e->video;
+        (void)on_ycbcr(&m, NULL, 0);
+    }
+    return e->t;
 }
 
 static void on_draw(const struct mg_draw *m, const uint8_t *data) {
@@ -1191,7 +1237,8 @@ static void on_copy(const struct mg_copy *m) {
         return;
     }
     const unsigned from[3] = {m->sx, m->sy, 0}, to[3] = {m->dx, m->dy, 0}, size[3] = {m->w, m->h, 1};
-    if (rwa_texture_copy(src->t, 0, 0, from, size, dst->t, 0, 0, to, why, sizeof why)) {
+    struct rwa_texture *const source = tex_ready(src), *const target = tex_ready(dst);
+    if (!source || !target || rwa_texture_copy(source, 0, 0, from, size, target, 0, 0, to, why, sizeof why)) {
         n_refused++;
         note("copy", why);
         return;
@@ -1263,14 +1310,14 @@ static void on_present(const struct mg_present *m, struct mg_reply *rep) {
                ntex, (unsigned long long)(tex_bytes() >> 20), (unsigned long long)textures_released);
     if (rep->drawn) logged_drawn = 1;
     pool_reset();
+    ycbcr_give_up();
     evict();
 }
 
 static void reset_state(void) {
     finish();
-    while (ntex) {
-        rwa_texture_destroy(texs[--ntex].t);
-    }
+    while (ntex)
+        tex_empty(&texs[--ntex]);
     pool_reset();
     memset(&samplers, 0, sizeof samplers);
     textures_released = 0;

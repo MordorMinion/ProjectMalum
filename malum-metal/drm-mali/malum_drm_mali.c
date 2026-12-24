@@ -900,7 +900,7 @@ static int ioctl_panthor(unsigned long request, void *arg) {
         return group_state(arg);
     case DRM_IOCTL_PANTHOR_TILER_HEAP_CREATE: {
         struct drm_panthor_tiler_heap_create *a = arg;
-        const uint32_t most = a->max_chunks < 64 ? a->max_chunks : 64; /* what the service keeps track of */
+        const uint32_t most = a->max_chunks < 256 ? a->max_chunks : 256; /* what the service keeps track of */
         const struct mali_heap_create in = {a->vm_id, a->initial_chunk_count, a->chunk_size, most};
         struct mali_heap heap = {0};
         const int ret = call(MALI_HEAP_CREATE, &in, sizeof in, &heap, sizeof heap);

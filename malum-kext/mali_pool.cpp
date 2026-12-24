@@ -14,15 +14,20 @@ bool pool_init(Pool &pool, uint64_t base, uint64_t end) noexcept {
 
 uint64_t pool_take(Pool &pool, uint64_t size, uint64_t align, uint32_t tag) noexcept {
     if (pool.count == pool.capacity || size == 0u || size > pool.end - pool.base) return 0u;
-    uint64_t at = round_up(pool.base, align);
-    uint32_t i = 0u;
-    for (; i < pool.count && pool.used[i].pa < at + size; ++i)
-        at = round_up(pool.used[i].pa + pool.used[i].size, align);
-    if (at + size > pool.end) return 0u;
-    for (uint32_t k = pool.count++; k > i; --k)
-        pool.used[k] = pool.used[k - 1u];
-    pool.used[i] = {at, size, tag};
-    return at;
+    const bool low = size >= kLarge;
+    for (uint32_t n = 0u; n <= pool.count; ++n) {
+        const uint32_t i = low ? n : pool.count - n; /* the gap before used[i] */
+        const uint64_t start = i == 0u ? pool.base : pool.used[i - 1u].pa + pool.used[i - 1u].size;
+        const uint64_t end = i == pool.count ? pool.end : pool.used[i].pa;
+        if (end - start < size) continue;
+        const uint64_t at = low ? round_up(start, align) : (end - size) & ~(align - 1u);
+        if (at < start || at + size > end) continue;
+        for (uint32_t k = pool.count++; k > i; --k)
+            pool.used[k] = pool.used[k - 1u];
+        pool.used[i] = {at, size, tag};
+        return at;
+    }
+    return 0u;
 }
 
 Extent *pool_find(Pool &pool, uint64_t pa) noexcept {
@@ -38,6 +43,13 @@ Extent *pool_find(Pool &pool, uint64_t pa) noexcept {
             return &extent;
     }
     return nullptr;
+}
+
+uint64_t pool_free(const Pool &pool) noexcept {
+    uint64_t free = pool.end - pool.base;
+    for (uint32_t i = 0u; i < pool.count; ++i)
+        free -= pool.used[i].size;
+    return free;
 }
 
 void pool_give(Pool &pool, uint64_t pa) noexcept {

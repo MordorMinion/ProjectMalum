@@ -9,6 +9,8 @@
 namespace malum::mali {
 
 constexpr size_t kPage = 0x1000u, kUserPage = 0x4000u, kBlock = 0x200000u;
+constexpr uintptr_t kKernelOwner = 1u;
+constexpr uint32_t kHeapContextSize = 64u;
 constexpr size_t kFirmwareMax = 1u << 20;
 constexpr uint32_t kMapAnywhere = 1u, kMapWriteCombined = 0x400u;
 
@@ -39,5 +41,10 @@ bool vm_flush(uint32_t vm) noexcept;
 bool vm_off(uint32_t vm) noexcept;
 void sweep() noexcept;
 bool flush_and_sweep(uint32_t vm) noexcept;
+
+bool heap_extend(Heap &heap, uint64_t link) noexcept;
+void heap_grow(uint32_t vm, HeapAnswer &answer, uint64_t heap_address, uint64_t &first,
+               uint64_t &last) noexcept;
+void heap_free(Heap &heap) noexcept;
 
 } // namespace malum::mali

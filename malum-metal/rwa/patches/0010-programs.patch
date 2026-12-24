@@ -12,7 +12,22 @@ Why: programs other than WindowServer draw with this library too (../../programs
 
 --- a/src/compiler/air/air_metal.c
 +++ b/src/compiler/air/air_metal.c
-@@ -116,6 +116,7 @@
+@@ -88,11 +88,9 @@
+ #define RWA_DRM_CLOSE close
+ #endif
+ 
+-/* Two seconds, the same wait air_run uses, and for the same reason: a dispatch nobody
+- * waited for is not a result, and on this GPU one timeout wedges the core for the rest
+- * of the boot, so every later dispatch would be vacuous too (docs/air.md section 5).
+- */
+-#define RWA_FENCE_TIMEOUT_NS 2000000000ull
++/* The group's own limit, five seconds without any progress, decides whether a job is lost. This one is longer, because
++ * programs share the GPU: a job may have to wait for those of others first. */
++#define RWA_FENCE_TIMEOUT_NS 10000000000ull
+ /* A CPU rasterizer competes with everything else on the machine; its fence always signals in the end. */
+ #define RWA_SOFTWARE_FENCE_TIMEOUT_NS 15000000000ull
+ 
+@@ -116,6 +114,7 @@
  struct rwa_device {
     struct pipe_screen *screen;
     struct pipe_context *pipe;
@@ -20,7 +35,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  #if defined(GALLIUM_V3D) || defined(GALLIUM_PANFROST)
     int drm_fd;
     driOptionCache option_info;
-@@ -244,6 +245,9 @@
+@@ -244,6 +243,9 @@
     struct rwa_argbuf_encoding *encodings;
     struct rwa_buffer *next_encoded;
     bool listed;
@@ -30,7 +45,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  };
  
  /* A texture, with the shape Metal asked for kept as it was given rather than as it was
-@@ -1716,9 +1720,9 @@
+@@ -1716,9 +1718,9 @@
        static const driOptionDescription panfrost_driconf[] = {
  #include "panfrost/driinfo_panfrost.h"
        };
@@ -43,7 +58,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        driParseOptionInfo(&device->option_info, panfrost_driconf, ARRAY_SIZE(panfrost_driconf));
        device->options_initialized = true;
        struct pipe_screen_config config = {
-@@ -1822,6 +1826,10 @@
+@@ -1822,6 +1824,10 @@
  void
  rwa_device_close(struct rwa_device *device)
  {
@@ -54,7 +69,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     if (!device)
        return;
     if (device->default_sampler)
-@@ -1929,6 +1937,81 @@
+@@ -1929,6 +1935,81 @@
     return buffer->map;
  }
  
@@ -136,7 +151,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  size_t
  rwa_buffer_size(struct rwa_buffer *buffer)
  {
-@@ -1947,7 +2030,8 @@
+@@ -1947,7 +2028,8 @@
      */
     argbuf_scrub(buffer->device, buffer, NULL, NULL);
     argbuf_forget_all(buffer);
@@ -146,7 +161,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     pipe_resource_reference(&buffer->res, NULL);
     free(buffer);
  }
-@@ -2137,7 +2221,12 @@
+@@ -2137,7 +2219,12 @@
      */
     { 250, "MTLPixelFormatDepth16Unorm",    PIPE_FORMAT_Z16_UNORM },
     { 252, "MTLPixelFormatDepth32Float",    PIPE_FORMAT_Z32_FLOAT },
@@ -159,7 +174,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     { 260, "MTLPixelFormatDepth32Float_Stencil8", PIPE_FORMAT_Z32_FLOAT_S8X24_UINT },
  };
  
-@@ -3952,6 +4041,19 @@
+@@ -3952,6 +4039,19 @@
     /* Encoded, but not this member: Metal would have written a handle of zero there and
      * the GPU would read descriptor zero of the device, which is some other resource.
      */
@@ -179,7 +194,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     if (!sl || !sl->set) {
        say(why, why_size, "%s reads %s `%s` at id %u of the argument buffer at Metal "
                           "buffer index %u, and that id was never set on the encoder "
-@@ -4890,12 +4992,9 @@
+@@ -4890,12 +4990,9 @@
           struct rwa_buffer *b = mbuffer;
  
           if (!member) {
@@ -195,7 +210,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
              b = bindings->buffers[r->index];
              /* METAL'S OWN `offset:` on a buffer argument, which this contract used to
               * have nowhere to put: an application that packs several uniform blocks
-@@ -4937,8 +5036,8 @@
+@@ -4937,8 +5034,8 @@
           }
           /* (another level of an image is the texture bound at that image's slot) */
           unsigned src = r->alias ? r->alias_of : r->index;
@@ -206,7 +221,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
              break;      /* sampled from a slot left empty: null_view stands in (bind_stage) */
           if (!member && (src >= bindings->texture_count || !bindings->textures[src])) {
              say(why, why_size, "%s %s texture %u and %u texture%s bound", name,
-@@ -5153,7 +5252,13 @@
+@@ -5153,7 +5250,13 @@
           switch (r->kind) {
           case AIR_RESOURCE_DEVICE_BUFFER:
           case AIR_RESOURCE_CONSTANT_BUFFER:
@@ -221,7 +236,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
              /* and Metal's own offset on it, which check_bindings has already judged */
              if (direct_buffer_offset(r, bindings, table, table_count, name, &boffset, why,
                                       why_size) != 0)
-@@ -5436,9 +5541,13 @@
+@@ -5436,9 +5539,13 @@
     /* A sampler in every slot a sampler view went into, whether a sampler was declared
      * for it or not: see default_sampler() -- softpipe dereferences the state of every
      * unit the shader touches, so a slot left empty is a crash rather than a default.
@@ -236,7 +251,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
           continue;
        samplers[i] = stage == MESA_SHADER_COMPUTE ? default_sampler(device) : null_sampler(device);
        if (!samplers[i]) {
-@@ -6076,8 +6185,8 @@
+@@ -6076,8 +6183,8 @@
   * larger of the two by far.
   */
  static void
@@ -247,7 +262,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  {
     unsigned min = UINT32_MAX, max = 0;
     for (unsigned i = 0; i < count; i++) {
-@@ -6091,12 +6200,14 @@
+@@ -6091,12 +6198,14 @@
           memcpy(&u, indices + (size_t)i * 4, sizeof(u));
           v = u;
        }
@@ -263,7 +278,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     *max_out = max;
  }
  
-@@ -9415,6 +9526,8 @@
+@@ -9415,6 +9524,8 @@
      * the draw at the bottom reads one field and not a flag plus a field.
      */
     unsigned index_size = 0, index_start = 0;
@@ -272,7 +287,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     unsigned min_index = draw->vertex_start;
     unsigned max_index = draw->vertex_start + draw->vertex_count - 1;
     if (!draw->index_buffer) {
-@@ -9473,7 +9586,7 @@
+@@ -9473,7 +9584,7 @@
        }
        index_start = (unsigned)(draw->index_buffer_offset / index_size);
        index_range((const uint8_t *)rwa_buffer_map(draw->index_buffer) +
@@ -281,7 +296,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
                    &max_index);
        /* The generated vertex stage's own quad has four corners and this library owns the
         * buffer they are in, so an index past it is not the application's mistake to make
-@@ -9919,9 +10032,10 @@
+@@ -9919,9 +10030,10 @@
         * buffer's base), and `index_bias` is the base vertex. Nothing below is
         * conditional except what the index buffer itself provides.
         *
@@ -295,7 +310,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
         *
         * take_index_buffer_ownership stays off as well: the reference belongs to the
         * caller's rwa_buffer, which outlives this draw and may be drawn with again.
-@@ -9929,6 +10043,8 @@
+@@ -9929,6 +10041,8 @@
        struct pipe_draw_info info = {
           .mode = prim, .index_bounds_valid = true,
           .index_size = (uint16_t)index_size,

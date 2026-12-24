@@ -7,6 +7,8 @@
 
 namespace malum::mali {
 
+constexpr uint64_t kSpare = 256u << 20; /* no heap grows into the last part of the memory for buffers */
+
 using platform::dsb_sy;
 
 MmioRegion g_gpu{};
@@ -35,10 +37,28 @@ bool as_command(uint32_t as, uint32_t command) noexcept {
     return wait_ms(100u, [as] { return (g_gpu.rd32(as_reg(as, kAsStatus)) & 1u) == 0u; });
 }
 
-/* Lock all addresses, then flush, which also unlocks: makes changed page table entries visible. */
-bool as_flush(uint32_t as) noexcept {
-    write64(as_reg(as, kAsLock), 63u);
-    return as_command(as, kAsLockCmd) && as_command(as, kAsFlush);
+bool caches_flush() noexcept {
+    g_gpu.wr32(kIrqClear, kCachesFlushed);
+    g_gpu.wr32(kCommand, kFlushCaches);
+    return wait_ms(100u, [] { return (g_gpu.rd32(kIrqRaw) & kCachesFlushed) != 0u; });
+}
+
+/* Make changed page table entries for `start` to `end` visible. Work that uses these addresses waits meanwhile, so no others
+ * are locked. The order is that of Linux's Panthor, which does not use the MMU's own flush commands any more. */
+bool as_flush(uint32_t as, uint64_t start, uint64_t end) noexcept {
+    /* The lock is on an aligned power of two, at least 32 KiB, given as its exponent minus one. */
+    const uint64_t differ = (start ^ (end - 1u)) | 0x7fffu;
+    const uint32_t width = 63u - static_cast<uint32_t>(__builtin_clzll(differ));
+    write64(as_reg(as, kAsLock), (start & ~((2ULL << width) - 1u)) | width);
+    if (!as_command(as, kAsLockCmd)) return false;
+    const bool flushed = caches_flush();
+    return as_command(as, kAsUnlock) && flushed;
+}
+
+/* The next vm_flush() is for these addresses too. */
+void changed(Vm &vm, uint64_t start, uint64_t end) noexcept {
+    if (vm.changed_end == 0u || start < vm.changed) vm.changed = start;
+    if (end > vm.changed_end) vm.changed_end = end;
 }
 
 } // namespace
@@ -125,7 +145,8 @@ bool map_range(uint32_t vm, uint64_t va, uint64_t size, uint64_t pa, uint64_t le
     const auto table_at = [](uint64_t entry) {
         return reinterpret_cast<volatile uint64_t *>(kernel_va(entry & kPteAddress));
     };
-    const uint64_t end = va + size;
+    const uint64_t first = va, end = va + size;
+    if (size != 0u) changed(g->vm[vm], first, end);
     while (va < end) {
         const uint64_t window = (va & ~(uint64_t{kBlock} - 1u)) + kBlock;
         const uint64_t stop = window < end ? window : end;
@@ -164,7 +185,9 @@ bool map_range(uint32_t vm, uint64_t va, uint64_t size, uint64_t pa, uint64_t le
                 if (old != 0u) {
                     entry = 0u;
                     dsb_sy();
+                    changed(g->vm[vm], window - kBlock, window);
                     if (!vm_flush(vm)) return false;
+                    changed(g->vm[vm], first, end);
                 }
                 entry = next.pa | kPteTable;
             }
@@ -201,11 +224,10 @@ void free_tables(Block &root) noexcept {
 }
 
 bool as_set(uint32_t as, uint64_t table, uint64_t attributes, uint64_t config) noexcept {
-    if (!as_flush(as)) return false;
     write64(as_reg(as, kAsTable), table);
     write64(as_reg(as, kAsMemAttr), attributes);
     write64(as_reg(as, kAsConfig), config);
-    return as_command(as, kAsUpdate);
+    return as_command(as, kAsUpdate) && caches_flush();
 }
 
 /* Switch a Vm on in a hardware address space. */
@@ -216,8 +238,11 @@ bool as_enable(uint32_t as, uint32_t vm) noexcept {
 
 /* Changed page table entries are visible after this. A Vm that has no address space now gets a clean one later. */
 bool vm_flush(uint32_t vm) noexcept {
-    const uint32_t as = g->vm[vm].as;
-    return (vm != 0u && as == 0u) || as_flush(as);
+    Vm &space = g->vm[vm];
+    const bool needed = (vm == 0u || space.as != 0u) && space.changed_end != 0u;
+    if (needed && !as_flush(space.as, space.changed, space.changed_end)) return false;
+    space.changed = space.changed_end = 0u;
+    return true;
 }
 
 /* Take the hardware address space away. The groups in it have no slot. */
@@ -240,6 +265,51 @@ bool flush_and_sweep(uint32_t vm) noexcept {
     if (!vm_flush(vm)) return false; /* the GPU may still use the memory: keep it */
     sweep();
     return true;
+}
+
+/* One more chunk, which begins with the address of the next one. False: no memory. */
+bool heap_extend(Heap &heap, uint64_t link) noexcept {
+    const uint64_t va = heap.first_va + heap.chunk_count * heap.chunk_stride;
+    const uint32_t chunk = bo_alloc(kKernelOwner, heap.chunk_size, link);
+    if (chunk == 0u) return false;
+    heap.chunks[heap.chunk_count++] = chunk;
+    return map_range(heap.vm, va, heap.chunk_size, g->bo[chunk - 1u].pa, kLeafGpuCached);
+}
+
+/* A job has filled its heap: more chunks for it, half as many as it has but no more than 8 at once. `first` leads to the
+ * others up to `last`, as the chunks of heap_create() do. Both 0: the firmware waits for memory that finished pictures give
+ * back, or runs the client's handler, which draws what there is so far. As Panthor's group_process_tiler_oom, which gives
+ * one chunk. */
+void heap_grow(uint32_t vm, HeapAnswer &answer, uint64_t heap_address, uint64_t &first,
+               uint64_t &last) noexcept {
+    const uint64_t slot = (heap_address - g->vm[vm].heap_contexts_va) / kHeapContextSize;
+    first = last = 0u;
+    if (answer.rendered > answer.tiled || answer.tiled >= answer.started) return;
+    for (Heap &heap : g->heap) {
+        if (heap.owner == 0u || heap.vm != vm || heap.slot != slot) continue;
+        const uint32_t wanted = heap.chunk_count / 2u < 8u ? heap.chunk_count / 2u + 1u : 8u;
+        for (; answer.chunks < wanted && heap.chunk_count < heap.max_chunks && pool_free(g_bo_pool) >= kSpare;
+             ++answer.chunks) {
+            if (!heap_extend(heap, first)) break;
+            first = (heap.first_va + (heap.chunk_count - 1u) * heap.chunk_stride) | heap.chunk_size >> 12;
+            if (last == 0u) last = first;
+        }
+        if (!vm_flush(vm)) first = last = 0u;
+        return;
+    }
+}
+
+void heap_free(Heap &heap) noexcept {
+    Vm &vm = g->vm[heap.vm];
+    for (uint32_t i = 0u; i < heap.chunk_count; ++i) {
+        Bo &bo = g->bo[heap.chunks[i] - 1u];
+        if (!bo.closed) ++g->closed;
+        bo.closed = true;
+        (void)map_range(heap.vm, heap.first_va + i * heap.chunk_stride, bo.size, 0u, 0u);
+    }
+    (void)flush_and_sweep(heap.vm);
+    vm.heaps &= ~(1ULL << heap.slot);
+    heap = {};
 }
 
 } // namespace malum::mali
