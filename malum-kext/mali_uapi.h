@@ -29,6 +29,7 @@ enum mali_selector {
     MALI_GROUP_STATE,   /* in: mali_handle, out: mali_group_state */
     MALI_HEAP_CREATE,   /* in: mali_heap_create, out: mali_heap */
     MALI_HEAP_DESTROY,  /* in: mali_handle */
+    MALI_BO_IMPORT,     /* in: mali_bo_import, out: mali_bo; mapped once and as a whole */
     MALI_SELECTOR_COUNT
 };
 
@@ -56,6 +57,11 @@ struct mali_vm {
 struct mali_bo {
     uint32_t handle, pad;
     uint64_t size;
+};
+
+/* An IOSurface that the process `pid` made or uses, by its number (IOSurfaceGetID) */
+struct mali_bo_import {
+    uint32_t surface, pid;
 };
 
 enum {

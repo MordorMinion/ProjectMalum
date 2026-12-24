@@ -3,7 +3,8 @@
  * Turns the GPU on, loads Arm's firmware into the GPU's microcontroller (MCU), and gives clients buffers, address
  * spaces, command queues and tiler heaps (the calls of mali_uapi.h; the user client is mali_service.cpp).
  *
- * All GPU memory comes from RAM that macOS does not use, so a buffer is one contiguous piece. Every group keeps a
+ * GPU memory comes from RAM that macOS does not use, so a buffer is one contiguous piece; only the IOSurfaces of
+ * mali_surface.cpp are macOS' own memory. Every group keeps a
  * firmware slot and every address space a hardware one, which allows 8 groups and 7 address spaces at a time. There are
  * no interrupts: clients watch the job counters. A tiler heap does not grow.
  *
@@ -14,6 +15,9 @@
 #include "mali_rk3588.hpp"
 #include "mali_csf_abi.hpp"
 #include "mali_pool.hpp"
+#include "mali_regs.hpp"
+#include "mali_state.hpp"
+#include "mali_surface.hpp"
 #include "mali_uapi.h"
 #include "malum_platform.hpp"
 #include "vma2_kpi.hpp"
@@ -33,94 +37,15 @@ constexpr size_t kUserPage = 0x4000u;
 constexpr size_t kFirmwareMax = 1u << 20;
 constexpr size_t kPage = 0x1000u;
 
-constexpr uint32_t kGpuId = 0x0u, kMmuFeatures = 0x14u, kAsPresent = 0x18u, kIrqRaw = 0x20u,
-                   kIrqClear = 0x24u, kIrqMask = 0x28u;
-constexpr uint32_t kCommand = 0x30u, kFaultStatus = 0x3cu, kFaultAddress = 0x40u;
-constexpr uint32_t kShaderPresent = 0x100u, kTilerPresent = 0x110u, kL2Present = 0x120u, kL2Ready = 0x160u;
-constexpr uint32_t kL2PowerOn = 0x1a0u, kMcuControl = 0x700u, kMcuStatus = 0x704u;
-constexpr uint32_t kJobIrqRaw = 0x1000u, kJobIrqClear = 0x1004u, kJobIrqMask = 0x1008u;
-constexpr uint32_t kMmuIrqRaw = 0x2000u, kMmuIrqClear = 0x2004u, kMmuIrqMask = 0x2008u;
-constexpr uint32_t kMaliG610 = 0xa867u, kSoftReset = 0x101u, kResetDone = 1u << 8, kJobGlobal = 1u << 31;
-
-constexpr uint32_t doorbell(uint32_t id) noexcept {
-    return 0x80000u + 0x10000u * id;
-}
-constexpr uint32_t as_reg(uint32_t as, uint32_t off) noexcept {
-    return 0x2400u + (as << 6) + off;
-}
-constexpr uint32_t kAsTable = 0x0u, kAsMemAttr = 0x8u, kAsLock = 0x10u, kAsCommand = 0x18u, kAsFault = 0x1cu;
-constexpr uint32_t kAsFaultAddress = 0x20u, kAsStatus = 0x28u, kAsConfig = 0x30u;
-constexpr uint32_t kAsUpdate = 1u, kAsLockCmd = 2u, kAsFlush = 5u;
-
-/* AArch64 stage 1 tables, 4 KiB granule, four levels. The GPU does not see the CPU's caches: index 0 is non-cached,
- * index 1 cached inside the GPU only. */
-constexpr uint64_t kPteTable = 3u, kPteBlock = 1u, kPteUser = 1u << 6, kPteReadOnly = 1u << 7,
-                   kPteAccessed = 1u << 10, kPteNotGlobal = 1u << 11;
-constexpr uint64_t kPteOuter = 2u << 8, kPteInner = 3u << 8, kPteCached = 1u << 2, kPteNoExec = 1ULL << 54;
-constexpr uint64_t kPteAddress = 0x0000fffffffff000ULL;
-constexpr uint64_t kLeaf = kPteAccessed | kPteNotGlobal | kPteUser;
-constexpr uint64_t kLeafData = kLeaf | kPteOuter | kPteNoExec;
-constexpr uint64_t kLeafGpuCached = kLeaf | kPteInner | kPteCached | kPteNoExec;
-constexpr uint64_t kMemAttr = 0x4c4c4c4c9c4c9f4cULL;
-
 constexpr uint32_t kFwMagic = 0xc3f13a6eu, kFwHeader = 20u;
 constexpr uint32_t kFwWrite = 1u << 1, kFwExec = 1u << 2, kFwCacheMask = 3u << 3, kFwCached = 1u << 3,
                    kFwProtected = 1u << 5;
 constexpr uint32_t kSharedVa = 0x04000000u, kSharedEnd = 0x08000000u;
 
-struct Block {
-    uint8_t *va;
-    uint64_t pa;
-    size_t size;
-};
-struct Bo {
-    uintptr_t owner; /* 0: free entry */
-    uint64_t pa, size, mapped;
-    IOMemoryDescriptor *md;
-    bool closed;
-};
-struct Vm {
-    uintptr_t owner;
-    Block root, heap_contexts;
-    uint64_t user_range, next_va, heap_contexts_va;
-    uint64_t heaps; /* used slots of heap_contexts */
-};
-struct Heap {
-    uintptr_t owner;
-    uint32_t vm, slot, chunk_count, chunks[64];
-    uint64_t first_va, chunk_stride;
-};
-struct Queue {
-    Block ring;
-    uint64_t insert, seqno;
-};
-struct Group {
-    uintptr_t owner;
-    uint32_t vm, queues;
-    uint32_t fatal; /* queues that will not run again */
-    Block sync;
-    uint64_t sync_va;
-    Queue queue[MALI_MAX_QUEUES];
-};
-/* What a firmware slot keeps in the MCU's address space, made at its first use */
-struct Slot {
-    Block pointers, suspend, protect;
-    bool ready, stuck;
-};
-
-constexpr uint32_t kBos = 4096u, kVms = 8u, kGroups = 8u, kHeaps = 16u;
 constexpr uintptr_t kKernelOwner = 1u;
 constexpr uint32_t kHeapContextSize = 64u, kMaxRing = 0x40000u;
 constexpr uint64_t kMaxUserRange = 1ULL << 47;
 constexpr uint32_t kMapAnywhere = 1u, kMapWriteCombined = 0x400u;
-
-struct State {
-    Bo bo[kBos];
-    Vm vm[kVms]; /* the index is the hardware address space; 0 is the MCU's */
-    Heap heap[kHeaps];
-    Group group[kGroups];
-    Slot slot[kGroups];
-};
 
 MmioRegion g_gpu{};
 MmioRegion g_kernel{};
@@ -163,24 +88,33 @@ void give(Block &block) noexcept {
 
 /* The caller has made sure that no address space maps it any more. */
 void bo_free(Bo &bo) noexcept {
-    if (bo.md) kpi_OSObject_release(reinterpret_cast<const OSObject *>(bo.md));
-    pool_give(g_bo_pool, bo.pa);
+    if (bo.import != 0u) {
+        surface_close(g->import[bo.import - 1u].surface);
+    } else {
+        if (bo.md) kpi_OSObject_release(reinterpret_cast<const OSObject *>(bo.md));
+        pool_give(g_bo_pool, bo.pa);
+    }
     bo = {};
+}
+
+uint32_t bo_free_entry() noexcept {
+    uint32_t i = 0u;
+    while (i < kBos && g->bo[i].owner != 0u)
+        ++i;
+    return i;
 }
 
 /* Cleared, except for `first_word`. Returns the handle, 0 when there is no memory. */
 uint32_t bo_alloc(uintptr_t owner, uint64_t size, uint64_t first_word) noexcept {
     if (size == 0u || size > g_bo_pool.end - g_bo_pool.base) return 0u;
     size = round_up(size, kUserPage);
-    uint32_t i = 0u;
-    while (i < kBos && g->bo[i].owner != 0u)
-        ++i;
+    const uint32_t i = bo_free_entry();
     if (i == kBos) return 0u;
     const uint64_t pa = pool_take(g_bo_pool, size, size >= kBlock ? kBlock : kUserPage, i);
     if (pa == 0u) return 0u;
     Bo &bo = g->bo[i];
     bo = {owner, pa, size, 0u, kpi_IOMemoryDescriptor_withPhysicalAddress(pa, size, kIODirectionInOut),
-          false};
+          false, 0u};
     IOMemoryMap *map = bo.md ? kpi_IOMemoryDescriptor_map(bo.md, kMapAnywhere | kMapWriteCombined) : nullptr;
     const uintptr_t va = map ? kpi_IOMemoryMap_getVirtualAddress(map) : 0u;
     if (va != 0u) {
@@ -612,6 +546,35 @@ template <typename T, uint32_t N> T *entry_for(T (&table)[N], uintptr_t owner, u
     return handle != 0u && handle <= N && table[handle - 1u].owner == owner ? &table[handle - 1u] : nullptr;
 }
 
+/* The addresses are about to be unmapped or mapped anew. False when that would cut an imported buffer: its pages are not
+ * in the pool's list, so how much of them is mapped is only known for all or nothing. */
+bool forget_imports(uint32_t as, uint64_t va, uint64_t size) noexcept {
+    constexpr bool kCheckThenDo[] = {true, false};
+    for (bool check : kCheckThenDo)
+        for (Bo &bo : g->bo) {
+            if (bo.import == 0u || bo.mapped == 0u) continue;
+            const Import &import = g->import[bo.import - 1u];
+            if (import.vm != as || import.va >= va + size || import.va + bo.size <= va) continue;
+            if (check && (import.va < va || import.va + bo.size > va + size)) return false;
+            if (!check) bo.mapped = 0u;
+        }
+    return true;
+}
+
+bool map_import(uint32_t as, uint64_t va, Bo &bo, uint64_t leaf) noexcept {
+    Import &import = g->import[bo.import - 1u];
+    import.vm = as;
+    import.va = va;
+    bo.mapped = bo.size;
+    uint64_t offset = 0u, pa = 0u, size = 0u;
+    while (offset < bo.size) {
+        if (!surface_piece(import.surface, offset, pa, size) || !map_range(as, va + offset, size, pa, leaf))
+            return false;
+        offset += size;
+    }
+    return true;
+}
+
 void bo_close(Bo &bo) noexcept {
     if (bo.mapped == 0u) {
         bo_free(bo);
@@ -638,6 +601,7 @@ void vm_free(uint32_t as) noexcept {
     Vm &vm = g->vm[as];
     for (Heap &heap : g->heap)
         if (heap.owner != 0u && heap.vm == as) heap_free(heap);
+    (void)forget_imports(as, 0u, 1ULL << 48);
     (void)map_range(as, 0u, 1ULL << 48, 0u, 0u);
     /* Without its address space switched off the GPU might still walk the tables. */
     if (flush_and_sweep(as) && as_set(as, 0u, 0u, 1u)) {
@@ -734,6 +698,27 @@ IOReturn bo_create(uintptr_t owner, mali_bo &args) noexcept {
     return kIOReturnSuccess;
 }
 
+IOReturn bo_import(uintptr_t owner, const mali_bo_import &args, mali_bo &out) noexcept {
+    Surface surface{};
+    if (!surface_open(args.surface, args.pid, surface)) return kIOReturnNotFound;
+    const platform::ScopedIoLock lock(g_lock);
+    uint64_t used = 0u;
+    for (const Bo &bo : g->bo)
+        if (bo.import != 0u) used |= 1ULL << (bo.import - 1u);
+    uint32_t import = 0u;
+    while (import < kImports && (used >> import & 1u) != 0u)
+        ++import;
+    const uint32_t i = bo_free_entry();
+    if (import == kImports || i == kBos) {
+        surface_close(surface);
+        return kIOReturnNoMemory;
+    }
+    g->import[import] = {surface, 0u, 0u};
+    g->bo[i] = {owner, 0u, surface.size, 0u, surface.memory, false, import + 1u};
+    out = {i + 1u, 0u, surface.size};
+    return kIOReturnSuccess;
+}
+
 IOReturn bo_destroy(uintptr_t owner, uint32_t handle) noexcept {
     const platform::ScopedIoLock lock(g_lock);
     Bo *bo = entry_for(g->bo, owner, handle);
@@ -750,17 +735,27 @@ IOReturn vm_bind(uintptr_t owner, const mali_vm_bind &args) noexcept {
         args.va >= vm->user_range || args.size > vm->user_range - args.va)
         return kIOReturnBadArgument;
     uint64_t pa = 0u, leaf = 0u;
+    Bo *import = nullptr;
     if (args.bo != 0u) {
-        const Bo *bo = entry_for(g->bo, owner, args.bo);
+        Bo *bo = entry_for(g->bo, owner, args.bo);
         if (!bo) return kIOReturnNotFound;
         if (args.bo_offset > bo->size || args.size > bo->size - args.bo_offset) return kIOReturnBadArgument;
+        if (bo->import != 0u) {
+            if (bo->mapped != 0u || args.size != bo->size) return kIOReturnBadArgument;
+            import = bo;
+        }
         pa = bo->pa + args.bo_offset;
         leaf = (args.flags & MALI_BIND_UNCACHED) != 0u ? kLeafData : kLeafGpuCached;
         if ((args.flags & MALI_BIND_READONLY) != 0u) leaf |= kPteReadOnly;
         if ((args.flags & MALI_BIND_NOEXEC) == 0u) leaf &= ~kPteNoExec;
     }
-    const bool mapped = map_range(args.vm, args.va, args.size, pa, leaf);
-    if (!mapped) (void)map_range(args.vm, args.va, args.size, 0u, 0u);
+    if (!forget_imports(args.vm, args.va, args.size)) return kIOReturnBadArgument;
+    const bool mapped = import ? map_import(args.vm, args.va, *import, leaf)
+                               : map_range(args.vm, args.va, args.size, pa, leaf);
+    if (!mapped) {
+        (void)map_range(args.vm, args.va, args.size, 0u, 0u);
+        if (import) import->mapped = 0u;
+    }
     if (!flush_and_sweep(args.vm)) return kIOReturnIOError;
     return mapped ? kIOReturnSuccess : kIOReturnNoMemory;
 }

@@ -237,6 +237,8 @@ uint64_t g_window_start_us = 0u;
 uint32_t g_window_swaps = 0u;
 uint32_t g_window_pictures = 0u;
 uint32_t g_window_full = 0u;
+uint32_t g_window_surfaces =
+    0u; // pictures with another surface than the one before: what an application changed
 bool g_logged_fourcc = false;
 
 /* ------------------------------------------------------------ drawing */
@@ -720,18 +722,22 @@ void show_swaps() noexcept {
     if (g_out.lock) kpi_IOLockUnlock(g_out.lock);
 
     ++g_window_pictures;
+    static const IOSurface *shown = nullptr;
+    if (g_l0_surf != shown) ++g_window_surfaces;
+    shown = g_l0_surf;
     if (g_window_start_us == 0u) g_window_start_us = t0;
     if (t2 - g_window_start_us >= 10000000u) {
         const uint64_t span = t2 - g_window_start_us;
-        klog("[MALUM-IOMFB] %u swaps, %u pictures in %llu ms (%u full frames), compose avg %llu us, "
-             "vsync=%s\n",
+        klog("[MALUM-IOMFB] %u swaps, %u pictures in %llu ms (%u full frames, %u new surfaces), compose avg "
+             "%llu us, vsync=%s\n",
              g_window_swaps, g_window_pictures, static_cast<unsigned long long>(span / 1000u), g_window_full,
-             static_cast<unsigned long long>(g_compose_us / g_window_pictures),
+             g_window_surfaces, static_cast<unsigned long long>(g_compose_us / g_window_pictures),
              g_vsync_hw ? "firmware" : "clock");
         g_window_start_us = t2;
         g_window_swaps = 0u;
         g_window_pictures = 0u;
         g_window_full = 0u;
+        g_window_surfaces = 0u;
         g_compose_us = 0u;
     }
 }

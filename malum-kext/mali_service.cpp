@@ -91,6 +91,13 @@ IOReturn client_method(void *self, uint32_t selector, IOExternalMethodArguments 
         const IOReturn result = bo_create(owner, bo);
         return output(args, bo, result);
     }
+    case MALI_BO_IMPORT: {
+        mali_bo_import import{};
+        mali_bo bo{};
+        if (!input(args, import) || !has_output<mali_bo>(args)) return kIOReturnBadArgument;
+        const IOReturn result = bo_import(owner, import, bo);
+        return output(args, bo, result);
+    }
     case MALI_BO_DESTROY:
         return input(args, handle) ? bo_destroy(owner, handle.handle) : kIOReturnBadArgument;
     case MALI_VM_BIND: {

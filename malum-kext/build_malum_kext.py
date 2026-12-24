@@ -46,6 +46,7 @@ SOURCES = [
     "display_bcm2712.cpp",
     "display_rk3588.cpp",
     "mali_pool.cpp",
+    "mali_surface.cpp",
     "mali_rk3588.cpp",
     "mali_service.cpp",
     "mali_supply_rk3588.cpp",

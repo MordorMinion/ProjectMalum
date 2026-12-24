@@ -365,6 +365,9 @@ void kpi_IOUserClient_setAsyncReference64(uint64_t *asyncRef, void *wakePort, ui
 void kpi_ipc_port_release_send(void *port);
 int kpi_copyout(const void *kaddr, uint64_t uaddr, size_t nbytes);
 uint32_t kpi_kauth_getuid(void);
+void *kpi_proc_find(int32_t pid); /* with a reference, which kpi_proc_rele() gives back */
+ravyn::task_t kpi_proc_task(void *proc);
+int32_t kpi_proc_rele(void *proc);
 void *kpi_kauth_cred_get(void);
 uint32_t kpi_kauth_cred_getuid(void *cred);
 bool kpi_IOUserClient_initWithTask4(void *self, ravyn::task_t task, void *securityID, uint32_t type,

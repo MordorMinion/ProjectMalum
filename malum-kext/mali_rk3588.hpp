@@ -21,6 +21,7 @@ IOReturn dev_query(mali_dev_info &info) noexcept;
 IOReturn vm_create(uintptr_t owner, mali_vm &args) noexcept;
 IOReturn vm_destroy(uintptr_t owner, uint32_t handle) noexcept;
 IOReturn bo_create(uintptr_t owner, mali_bo &args) noexcept;
+IOReturn bo_import(uintptr_t owner, const mali_bo_import &args, mali_bo &out) noexcept;
 IOReturn bo_destroy(uintptr_t owner, uint32_t handle) noexcept;
 IOReturn vm_bind(uintptr_t owner, const mali_vm_bind &args) noexcept;
 IOReturn group_create(uintptr_t owner, const mali_group_create &args, uint32_t &handle) noexcept;
