@@ -8,7 +8,8 @@
  * Tier 1 (Fast Path): On the first EL0 PAC/ARMv8.3 fault in a 16 KiB code page, rewrites all
  *   1-to-1 PAC instructions in that physical page in place via XNU's phystokv direct map,
  *   flushes D/I caches, and returns 0 with PC unchanged. Every 16 KiB code page traps AT MOST
- *   ONCE and runs at 100% native Cortex-A76 speed forever!
+ *   ONCE and runs at 100% native Cortex-A76 speed forever! In execute-only pages (JIT compilers) only the
+ *   instruction that trapped is rewritten.
  * Tier 3 (Fallback): Emulates non-1:1 instructions (LDRAA/LDRAB, LDAPUR/STLUR, etc.) in place
  *   and advances PC += 4.
  */
@@ -142,6 +143,19 @@ static inline uint64_t translate_el0_read(uint64_t va) {
         "mrs %0, par_el1\n"
         : "=r"(par) : "r"(va) : "memory"
     );
+    if (par & 1ULL) return 0ULL;
+    return (par & 0x0000fffffffff000ULL) | (va & 0xfffULL);
+}
+
+/* With the kernel's rights: also for pages that an application may only execute */
+static inline uint64_t translate_el1_read(uint64_t va) {
+    uint64_t par = 1;
+    __asm__ volatile("at s1e1r, %1\n"
+                     "isb\n"
+                     "mrs %0, par_el1\n"
+                     : "=r"(par)
+                     : "r"(va)
+                     : "memory");
     if (par & 1ULL) return 0ULL;
     return (par & 0x0000fffffffff000ULL) | (va & 0xfffULL);
 }
@@ -366,6 +380,10 @@ int ravyn_arm64e_el1_shim(arm_saved_state64_t *ss, uint32_t esr) {
     if ((pc & 3ULL) != 0ULL) return 1;
 
     uint64_t pa = translate_el0_read(pc);
+    /* JavaScriptCore maps the output of its JIT compiler execute-only here, and keeps writing to such pages through
+     * another mapping. */
+    const int execute_only = pa == 0ULL;
+    if (execute_only) pa = translate_el1_read(pc);
     if (pa == 0ULL) return 1;
 
     uint64_t kva = call_phystokv(pa);
@@ -383,7 +401,10 @@ int ravyn_arm64e_el1_shim(arm_saved_state64_t *ss, uint32_t esr) {
         if ((par_w & 1ULL) == 0ULL) {
             volatile uint32_t *p = (volatile uint32_t *)kva_page;
             uint32_t cnt = 0;
-            for (uint32_t i = 0; i < 4096u; ++i) {
+            /* Of a page that is still being written only the instruction that was executed is known to be one. */
+            const uint32_t at = (uint32_t)(kva & 0x3fffULL) / 4u;
+            const uint32_t end = execute_only ? at + 1u : 4096u;
+            for (uint32_t i = execute_only ? at : 0u; i < end; ++i) {
                 uint32_t iw = p[i];
                 uint32_t ir = 0;
                 if (tier1_rewrite_word(iw, &ir)) {
