@@ -97,6 +97,10 @@ extern void CFRelease(void *cf);
 @class NSString, NSArray, NSError, Protocol, NSMethodSignature, NSInvocation;
 extern const char *protocol_getName(Protocol *p);
 extern id objc_getClass(const char *name);
+extern id objc_getMetaClass(const char *name);
+extern void objc_addLoadImageFunc(void (*func)(const void *header));
+extern void *dispatch_get_global_queue(long priority, unsigned long flags);
+extern void dispatch_async_f(void *queue, void *context, void (*work)(void *));
 extern const char *sel_getName(SEL sel);
 extern SEL sel_registerName(const char *name);
 extern id objc_msgSend(id self, SEL op, ...);
@@ -2385,6 +2389,7 @@ static const char *malum_url_path(id url) {
 typedef void (*MalumIMP)(void);
 extern void *class_getInstanceMethod(id cls, SEL sel);
 extern MalumIMP method_setImplementation(void *m, MalumIMP imp);
+extern MalumIMP method_getImplementation(void *m);
 
 typedef struct {
     int32_t index; /* -1: set by name */
@@ -2487,6 +2492,73 @@ static void malum_fc_range(id self, SEL cmd, const void *vals, NSUInteger type, 
         malum_fc_record(self, (const uint8_t *)vals + i * sz, type, (int32_t)(r.location + i), NULL);
     MalumFCRangeFn f = gOrigFCRange[malum_fc_slot(self, 2)];
     if (f) f(self, cmd, vals, type, r);
+}
+
+/* ---- Core Image in programs without a Metal device ----
+ * Core Image draws with Metal, or gives no context at all, and then macOS shows nothing in its place: icons that it
+ * composes from a symbol, for example (iconservicesagent). It also has a renderer for the CPU, which it only uses when
+ * the option "software_renderer" is 2. This plug-in is loaded into every program that asks for a Metal device, so where
+ * it refuses one it adds that option. */
+@interface NSObject (MalumCoreImage)
+- (id)dictionaryWithDictionary:(id)dict;
+- (id)numberWithInt:(int)value;
+- (void)setObject:(id)object forKey:(id)key;
+- (id)internalSWContextWithOptions:(id)options;
+@end
+typedef id (*MalumCIInitFn)(id, SEL, id);
+static MalumCIInitFn gOrigCIInit;
+
+static id malum_ci_software_options(id options) {
+    id dict = [objc_getClass("NSMutableDictionary") dictionaryWithDictionary:options];
+    id two = [objc_getClass("NSNumber") numberWithInt:2];
+    [dict setObject:two forKey:[NSString stringWithUTF8String:"software_renderer"]];
+    return dict;
+}
+static id malum_ci_init(id self, SEL sel, id options) {
+    return gOrigCIInit(self, sel, malum_ci_software_options(options));
+}
+/* The first context is on its way when Core Image asks for a device and so loads this plug-in. It goes on to ask for
+ * OpenCL, which arm64 never has, and then for an OpenGL context: give it the CPU's instead. */
+static BOOL malum_ci_opencl(id self, SEL sel) {
+    (void)self;
+    (void)sel;
+    return YES;
+}
+static void *malum_ci_gl_context(id self, SEL sel, id options) {
+    (void)sel;
+    return (void *)[self internalSWContextWithOptions:malum_ci_software_options(options)];
+}
+static int gCIUsesCpu;
+static void malum_ci_use_cpu(void) {
+    id ci = objc_getClass("CIContext");
+    if (!ci || __atomic_load_n(&gCIUsesCpu, __ATOMIC_ACQUIRE)) return;
+    id meta = objc_getMetaClass("CIContext");
+    void *init = class_getInstanceMethod(ci, sel_registerName("initWithOptions:"));
+    void *cl = class_getInstanceMethod(meta, sel_registerName("isOpenCLAvailable"));
+    void *gl = class_getInstanceMethod(meta, sel_registerName("internalGLContextWithOptions:"));
+    if (!init || !cl || !gl ||
+        !class_getInstanceMethod(meta, sel_registerName("internalSWContextWithOptions:")))
+        return;
+    if (__atomic_exchange_n(&gCIUsesCpu, 1, __ATOMIC_ACQ_REL)) return;
+    gOrigCIInit = (MalumCIInitFn)method_getImplementation(init);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    method_setImplementation(gl, (MalumIMP)malum_ci_gl_context);
+    method_setImplementation(cl, (MalumIMP)malum_ci_opencl);
+    method_setImplementation(init, (MalumIMP)malum_ci_init);
+}
+/* Core Image may be loaded after Metal. objc_addLoadImageFunc() calls for every library, now and later, with the
+ * runtime's lock held, so look for the class outside of the call. */
+static int gCILookPending;
+static void malum_ci_look(void *context) {
+    (void)context;
+    __atomic_store_n(&gCILookPending, 0, __ATOMIC_RELEASE);
+    malum_ci_use_cpu();
+}
+static void malum_ci_library_loaded(const void *header) {
+    (void)header;
+    if (__atomic_load_n(&gCIUsesCpu, __ATOMIC_ACQUIRE)) return;
+    if (!__atomic_exchange_n(&gCILookPending, 1, __ATOMIC_ACQ_REL))
+        dispatch_async_f(dispatch_get_global_queue(0, 0), NULL, malum_ci_look);
 }
 
 static void malum_install_fc_hooks(void) {
@@ -5741,6 +5813,11 @@ MALUM_RESOLVE_FALLBACK
     } else if (!getenv("MALUM_METAL_APP") && !getenv("MALUM_METAL_APP")) {
         /* Let client apps use macOS's native CPU CoreGraphics / CoreImage software renderers!
          * Do NOT call [self release] before [super init], as -[_MTLDevice dealloc] calls dispatch_release() on NULL ivars. */
+        static int asked = 0;
+        if (!getenv("MALUM_NO_CI_CPU") && !__atomic_exchange_n(&asked, 1, __ATOMIC_ACQ_REL)) {
+            malum_ci_use_cpu();
+            objc_addLoadImageFunc(malum_ci_library_loaded);
+        }
         return nil;
     }
     self = [super init];

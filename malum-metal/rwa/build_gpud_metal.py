@@ -97,6 +97,8 @@ exports:
       - __NSConcreteGlobalBlock
       - __NSConcreteStackBlock
       - _bzero
+      - _dispatch_get_global_queue
+      - _dispatch_async_f
 ...
 """,
     "libobjc.A.tbd": """--- !tapi-tbd
@@ -111,6 +113,9 @@ exports:
       - _objc_getClass
       - _class_getInstanceMethod
       - _method_setImplementation
+      - _method_getImplementation
+      - _objc_getMetaClass
+      - _objc_addLoadImageFunc
       - _objc_alloc
       - _objc_alloc_init
       - _objc_retain

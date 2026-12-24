@@ -57,3 +57,15 @@ video, applications that use Metal themselves.
 
 `MALUM_GPUD_RECORD=FILE` in the daemon's environment appends every message to that file, for finding a drawing fault
 later on another machine. It grows by hundreds of megabytes during a login and holds what was on the screen.
+
+## Programs other than WindowServer
+
+They get no Metal device from this plug-in. Most of macOS then draws with the CPU by itself, but Core Image gives no
+context at all, and what it should have drawn is missing: small icons that macOS composes from a symbol and a colour, in
+System Settings for example. So the plug-in, which is loaded into every program that asks for a device, switches Core Image
+in that program to its own CPU renderer. `MALUM_NO_CI_CPU=1` in a program's environment leaves it out. Programs whose
+sandbox keeps them from reading `/Library/GPUBundles`, such as Safari's page processes, are not reached.
+
+macOS keeps finished icons, empty ones too. After installing this plug-in over an older one, move the contents of
+`/Library/Caches/com.apple.iconservices.store` and of `com.apple.iconservices` in each `/private/var/folders/*/*/C` away
+once and restart.
