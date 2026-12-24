@@ -1,10 +1,12 @@
-U-Boot v2026.10: Cortex-A76 clock and over-temperature reset on the RK3588
+U-Boot v2026.10: Cortex-A76 clock, over-temperature reset and fan on the RK3588
 
 Adds the command `rkcpu`. `rkcpu 1608 95` makes the temperature sensors reset the chip at 95 degrees C, checks that they
 answer, and then asks TF-A for 1608 MHz on the four A76 cores, which U-Boot leaves at 816 MHz; `rkcpu` alone prints
-temperatures, clocks and supply voltages. The voltage stays as it is. Sensor registers and code table are those of the
-Linux v6.12 driver drivers/thermal/rockchip_thermal.c (GPL-2.0). Apply with patch -p1 after
-v2026.10-rk3588-hdmi.patch.
+temperatures, clocks and supply voltages. The voltage stays as it is unless a third number gives it: `rkcpu 2400 95
+1000` sets 1000 mV, the highest in Linux' rk3588-opp.dtsi, for boards whose A76 supplies are an RK8602 and an RK8603 on
+I2C bus 0. Only with a heat sink and a fan. `rkfan 40` runs the fan of the board's "pwm-fan" node at 40 percent. Sensor
+registers and code table are those of the Linux v6.12 driver drivers/thermal/rockchip_thermal.c (GPL-2.0). Apply with
+patch -p1 after v2026.10-rk3588-hdmi.patch.
 
 --- a/arch/arm/mach-rockchip/rk3588/Makefile
 +++ b/arch/arm/mach-rockchip/rk3588/Makefile
@@ -16,13 +18,14 @@ v2026.10-rk3588-hdmi.patch.
  endif
 --- /dev/null
 +++ b/arch/arm/mach-rockchip/rk3588/rkcpu.c
-@@ -0,0 +1,164 @@
+@@ -0,0 +1,236 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * rkcpu: clock of the Cortex-A76 cores and the over-temperature reset, for systems that manage neither.
 + *
 + * U-Boot leaves the A76 cores at 816 MHz. From 1608 MHz up, TF-A clocks them from a ring oscillator (PVTPLL) that slows
-+ * down with the supply voltage, so the rate asked for is an upper limit. This command does not change the voltage.
++ * down with the supply voltage, so the rate asked for is an upper limit. The voltage stays as it is unless one is given;
++ * for more than about 1750 MHz it has to be raised (Linux: 925 mV for 2016 MHz, 1000 mV for 2400 MHz).
 + * Sensor registers and code table: Linux v6.12 drivers/thermal/rockchip_thermal.c (rk3588_tsadc_data).
 + */
 +#include <command.h>
@@ -30,6 +33,7 @@ v2026.10-rk3588-hdmi.patch.
 +#include <dm.h>
 +#include <dt-bindings/clock/rockchip,rk3588-cru.h>
 +#include <i2c.h>
++#include <pwm.h>
 +#include <vsprintf.h>
 +#include <asm/io.h>
 +#include <linux/bitops.h>
@@ -51,6 +55,10 @@ v2026.10-rk3588-hdmi.patch.
 +#define SOFTRST12	0xfd7c0a30UL	/* bits 0 and 1: the sensor block and its bus */
 +#define ALL		GENMASK(CHANNELS - 1, 0)
 +#define MAX_RATE	2400000000UL
++#define MIN_MV		800
++#define MAX_MV		1000	/* the highest in Linux' rk3588-opp.dtsi */
++#define SUPPLY(i)	(0x42 + (i))	/* RK8602 and RK8603 on I2C bus 0 */
++#define SUPPLY_VSEL	6	/* 500 mV + 6.25 mV for each step */
 +
 +static const char * const names[CHANNELS] = { "top", "A76 0-1", "A76 2-3", "A55", "center", "GPU", "NPU" };
 +static const struct { int code, mc; } table[] = { { 215, -40000 }, { 285, 25000 }, { 350, 85000 }, { 395, 125000 } };
@@ -124,10 +132,38 @@ v2026.10-rk3588-hdmi.patch.
 +	return clk;
 +}
 +
++static struct udevice *supply(int i)
++{
++	struct udevice *bus, *chip;
++
++	if (uclass_get_device_by_seq(UCLASS_I2C, 0, &bus) || dm_i2c_probe(bus, SUPPLY(i), 0, &chip))
++		return NULL;
++	return chip;
++}
++
++/* Up only: the cores may already run at a clock that needs the present voltage */
++static int raise_supplies(int mv)
++{
++	int want = (mv - 500) * 4 / 25, i;
++
++	for (i = 0; i < 2; i++) {
++		struct udevice *chip = supply(i);
++		int have = chip ? dm_i2c_reg_read(chip, SUPPLY_VSEL) : -1;
++
++		if (have < 0 || have > want)
++			return -EINVAL;
++		if (dm_i2c_reg_write(chip, SUPPLY_VSEL, want))
++			return -EIO;
++		mdelay(2);
++		if (dm_i2c_reg_read(chip, SUPPLY_VSEL) != want)
++			return -EIO;
++	}
++	return 0;
++}
++
 +static void status(void)
 +{
 +	static const char * const clocks[] = { "A55", "L3", "A76 0-1", "A76 2-3" };
-+	struct udevice *bus, *chip;
 +	struct clk clk;
 +	int i;
 +
@@ -139,18 +175,20 @@ v2026.10-rk3588-hdmi.patch.
 +		if (cpu_clk(i, &clk))
 +			printf("%s %lu MHz, ", clocks[i], clk_get_rate(&clk) / 1000000);
 +	printf("\n");
-+	if (uclass_get_device_by_seq(UCLASS_I2C, 0, &bus))
-+		return;
 +	for (i = 0; i < 2; i++) {
-+		int v = dm_i2c_probe(bus, 0x42 + i, 0, &chip) ? -1 : dm_i2c_reg_read(chip, 6);
++		struct udevice *chip = supply(i);
++		int v = chip ? dm_i2c_reg_read(chip, SUPPLY_VSEL) : -1;
 +
-+		printf("A76 %d-%d supply register %02x = %d mV\n", i * 2, i * 2 + 1, v & 0xff, 500 + v * 25 / 4);
++		if (v < 0)
++			printf("A76 %d-%d supply does not answer\n", i * 2, i * 2 + 1);
++		else
++			printf("A76 %d-%d supply %d mV\n", i * 2, i * 2 + 1, 500 + v * 25 / 4);
 +	}
 +}
 +
 +static int do_rkcpu(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
 +{
-+	ulong rate, degrees;
++	ulong rate, degrees, mv = 0;
 +	struct clk clk;
 +	int i;
 +
@@ -158,14 +196,21 @@ v2026.10-rk3588-hdmi.patch.
 +		status();
 +		return 0;
 +	}
-+	if (argc != 3)
++	if (argc != 3 && argc != 4)
 +		return CMD_RET_USAGE;
 +	rate = dectoul(argv[1], NULL) * 1000000;
 +	degrees = dectoul(argv[2], NULL);
-+	if (rate > MAX_RATE || degrees > 100)
++	if (argc == 4)
++		mv = dectoul(argv[3], NULL);
++	if (rate > MAX_RATE || degrees > 100 || (argc == 4 && (mv < MIN_MV || mv > MAX_MV)))
 +		return CMD_RET_USAGE;
 +	if (guard(degrees)) {
 +		printf("temperature sensors do not answer: clock unchanged\n");
++		return 1;
++	}
++	if (mv && raise_supplies(mv)) {
++		printf("cannot set the supplies to %lu mV: clock unchanged\n", mv);
++		status();
 +		return 1;
 +	}
 +	for (i = 2; rate && i < 4; i++) {
@@ -178,6 +223,35 @@ v2026.10-rk3588-hdmi.patch.
 +	return 0;
 +}
 +
-+U_BOOT_CMD(rkcpu, 3, 0, do_rkcpu, "Cortex-A76 clock and over-temperature reset",
++U_BOOT_CMD(rkcpu, 4, 0, do_rkcpu, "Cortex-A76 clock and over-temperature reset",
 +	   "- show temperatures, clocks and supplies\n"
-+	   "rkcpu MHZ DEGREES - reset the chip at DEGREES (at most 100), then set the clock (0: leave it)");
++	   "rkcpu MHZ DEGREES [MILLIVOLTS] - reset the chip at DEGREES (at most 100), then raise the\n"
++	   "    supplies (at most 1000) and set the clock (0: leave it)");
++
++/* The fan of the board's "pwm-fan" node; it keeps turning after the next system has started */
++static int do_rkfan(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
++{
++	struct ofnode_phandle_args pwm;
++	struct udevice *dev;
++	ulong percent;
++	int ret;
++
++	if (argc != 2)
++		return CMD_RET_USAGE;
++	percent = dectoul(argv[1], NULL);
++	if (percent > 100)
++		return CMD_RET_USAGE;
++	ret = ofnode_parse_phandle_with_args(ofnode_by_compatible(ofnode_null(), "pwm-fan"), "pwms",
++					     "#pwm-cells", 0, 0, &pwm);
++	if (!ret)
++		ret = uclass_get_device_by_ofnode(UCLASS_PWM, pwm.node, &dev);
++	if (!ret)
++		ret = pwm_set_config(dev, pwm.args[0], pwm.args[1], pwm.args[1] / 100 * percent);
++	if (!ret)
++		ret = pwm_set_enable(dev, pwm.args[0], true);
++	if (ret)
++		printf("cannot set the fan: %d\n", ret);
++	return ret ? CMD_RET_FAILURE : 0;
++}
++
++U_BOOT_CMD(rkfan, 2, 0, do_rkfan, "speed of the RK3588 board's fan", "PERCENT");
