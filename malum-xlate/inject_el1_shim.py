@@ -31,6 +31,11 @@ FALL_VA = 0xFFFFFE000A0A4534
 TRAMP_STRIDE = 32
 TRAMP_COUNT = 4  # pe_fiq_init, sleh_fiq IAR0, sleh_fiq EOIR0, sleh_irq
 
+# Where XNU saves an application's vector registers on an exception and loads them again: saved_q() in the shim
+SAVE_Q_VA, SAVE_Q = 0xFFFFFE0009ECE420, 0xAD0A0400  # stp q0, q1, [x0, #0x140]
+SAVE_FPCR_VA, SAVE_FPCR = 0xFFFFFE0009ECE46C, 0xB9034419  # str w25, [x0, #0x344]
+LOAD_Q_VA, LOAD_Q = 0xFFFFFE0009ECEB24, 0xAD4A0400  # ldp q0, q1, [x0, #0x140]
+
 # arm_saved_state64 offsets (flavor/count header + x[29], fp, lr, sp, pc, cpsr, aspsr, far, esr)
 SS_FAR_OFF = 0x118
 SS_ESR_OFF = 0x120
@@ -157,6 +162,9 @@ def hook_block(syms: dict[str, int]) -> list[int]:
 
 def install(kc: bytearray, shim: bytes, syms: dict[str, int]) -> None:
     """Write shim, trampolines and the seven redirections. Callers verify site state first."""
+    for va, exp in ((SAVE_Q_VA, SAVE_Q), (SAVE_FPCR_VA, SAVE_FPCR), (LOAD_Q_VA, LOAD_Q)):
+        if rd32(kc, va) != exp:
+            raise RuntimeError(f"vector registers are not saved as the shim expects: {rd32(kc, va):#010x} at {va:#x}")
     kc[off(SHIM_VA):off(SHIM_VA) + len(shim)] = shim
     tramp = (SHIM_VA + len(shim) + 63) & ~63
     pe_t, iar_t, eoir_t, irq_t = (tramp + i * TRAMP_STRIDE for i in range(TRAMP_COUNT))

@@ -15,6 +15,8 @@
  */
 #include <stdint.h>
 
+#include "frint.h"
+
 typedef struct {
     uint32_t flavor;
     uint32_t count;
@@ -60,79 +62,20 @@ static inline void set_reg_sp(arm_saved_state64_t *ss, uint32_t r, uint64_t v) {
     else ss->sp = v;
 }
 
-/* Read/write live EL0 128-bit SIMD register Q0..Q31 safely under -mgeneral-regs-only */
-static void read_qreg(uint32_t r, uint64_t out[2]) {
-    switch (r & 31u) {
-        case  0: __asm__ volatile("str q0,  [%0]" :: "r"(out) : "memory"); break;
-        case  1: __asm__ volatile("str q1,  [%0]" :: "r"(out) : "memory"); break;
-        case  2: __asm__ volatile("str q2,  [%0]" :: "r"(out) : "memory"); break;
-        case  3: __asm__ volatile("str q3,  [%0]" :: "r"(out) : "memory"); break;
-        case  4: __asm__ volatile("str q4,  [%0]" :: "r"(out) : "memory"); break;
-        case  5: __asm__ volatile("str q5,  [%0]" :: "r"(out) : "memory"); break;
-        case  6: __asm__ volatile("str q6,  [%0]" :: "r"(out) : "memory"); break;
-        case  7: __asm__ volatile("str q7,  [%0]" :: "r"(out) : "memory"); break;
-        case  8: __asm__ volatile("str q8,  [%0]" :: "r"(out) : "memory"); break;
-        case  9: __asm__ volatile("str q9,  [%0]" :: "r"(out) : "memory"); break;
-        case 10: __asm__ volatile("str q10, [%0]" :: "r"(out) : "memory"); break;
-        case 11: __asm__ volatile("str q11, [%0]" :: "r"(out) : "memory"); break;
-        case 12: __asm__ volatile("str q12, [%0]" :: "r"(out) : "memory"); break;
-        case 13: __asm__ volatile("str q13, [%0]" :: "r"(out) : "memory"); break;
-        case 14: __asm__ volatile("str q14, [%0]" :: "r"(out) : "memory"); break;
-        case 15: __asm__ volatile("str q15, [%0]" :: "r"(out) : "memory"); break;
-        case 16: __asm__ volatile("str q16, [%0]" :: "r"(out) : "memory"); break;
-        case 17: __asm__ volatile("str q17, [%0]" :: "r"(out) : "memory"); break;
-        case 18: __asm__ volatile("str q18, [%0]" :: "r"(out) : "memory"); break;
-        case 19: __asm__ volatile("str q19, [%0]" :: "r"(out) : "memory"); break;
-        case 20: __asm__ volatile("str q20, [%0]" :: "r"(out) : "memory"); break;
-        case 21: __asm__ volatile("str q21, [%0]" :: "r"(out) : "memory"); break;
-        case 22: __asm__ volatile("str q22, [%0]" :: "r"(out) : "memory"); break;
-        case 23: __asm__ volatile("str q23, [%0]" :: "r"(out) : "memory"); break;
-        case 24: __asm__ volatile("str q24, [%0]" :: "r"(out) : "memory"); break;
-        case 25: __asm__ volatile("str q25, [%0]" :: "r"(out) : "memory"); break;
-        case 26: __asm__ volatile("str q26, [%0]" :: "r"(out) : "memory"); break;
-        case 27: __asm__ volatile("str q27, [%0]" :: "r"(out) : "memory"); break;
-        case 28: __asm__ volatile("str q28, [%0]" :: "r"(out) : "memory"); break;
-        case 29: __asm__ volatile("str q29, [%0]" :: "r"(out) : "memory"); break;
-        case 30: __asm__ volatile("str q30, [%0]" :: "r"(out) : "memory"); break;
-        case 31: __asm__ volatile("str q31, [%0]" :: "r"(out) : "memory"); break;
-    }
+/* On every exception XNU saves the application's vector registers behind the general ones and loads them again from there
+ * when it returns (checked by inject_el1_shim.py). The registers themselves may already hold the kernel's values. */
+#define SAVED_Q0 0x140u
+#define SAVED_FPCR 0x344u
+static inline volatile uint64_t *saved_q(arm_saved_state64_t *ss, uint32_t r) {
+    return (volatile uint64_t *)((uintptr_t)ss + SAVED_Q0 + 16u * (r & 31u));
 }
-
-static void write_qreg(uint32_t r, const uint64_t in[2]) {
-    switch (r & 31u) {
-        case  0: __asm__ volatile("ldr q0,  [%0]" :: "r"(in) : "memory"); break;
-        case  1: __asm__ volatile("ldr q1,  [%0]" :: "r"(in) : "memory"); break;
-        case  2: __asm__ volatile("ldr q2,  [%0]" :: "r"(in) : "memory"); break;
-        case  3: __asm__ volatile("ldr q3,  [%0]" :: "r"(in) : "memory"); break;
-        case  4: __asm__ volatile("ldr q4,  [%0]" :: "r"(in) : "memory"); break;
-        case  5: __asm__ volatile("ldr q5,  [%0]" :: "r"(in) : "memory"); break;
-        case  6: __asm__ volatile("ldr q6,  [%0]" :: "r"(in) : "memory"); break;
-        case  7: __asm__ volatile("ldr q7,  [%0]" :: "r"(in) : "memory"); break;
-        case  8: __asm__ volatile("ldr q8,  [%0]" :: "r"(in) : "memory"); break;
-        case  9: __asm__ volatile("ldr q9,  [%0]" :: "r"(in) : "memory"); break;
-        case 10: __asm__ volatile("ldr q10, [%0]" :: "r"(in) : "memory"); break;
-        case 11: __asm__ volatile("ldr q11, [%0]" :: "r"(in) : "memory"); break;
-        case 12: __asm__ volatile("ldr q12, [%0]" :: "r"(in) : "memory"); break;
-        case 13: __asm__ volatile("ldr q13, [%0]" :: "r"(in) : "memory"); break;
-        case 14: __asm__ volatile("ldr q14, [%0]" :: "r"(in) : "memory"); break;
-        case 15: __asm__ volatile("ldr q15, [%0]" :: "r"(in) : "memory"); break;
-        case 16: __asm__ volatile("ldr q16, [%0]" :: "r"(in) : "memory"); break;
-        case 17: __asm__ volatile("ldr q17, [%0]" :: "r"(in) : "memory"); break;
-        case 18: __asm__ volatile("ldr q18, [%0]" :: "r"(in) : "memory"); break;
-        case 19: __asm__ volatile("ldr q19, [%0]" :: "r"(in) : "memory"); break;
-        case 20: __asm__ volatile("ldr q20, [%0]" :: "r"(in) : "memory"); break;
-        case 21: __asm__ volatile("ldr q21, [%0]" :: "r"(in) : "memory"); break;
-        case 22: __asm__ volatile("ldr q22, [%0]" :: "r"(in) : "memory"); break;
-        case 23: __asm__ volatile("ldr q23, [%0]" :: "r"(in) : "memory"); break;
-        case 24: __asm__ volatile("ldr q24, [%0]" :: "r"(in) : "memory"); break;
-        case 25: __asm__ volatile("ldr q25, [%0]" :: "r"(in) : "memory"); break;
-        case 26: __asm__ volatile("ldr q26, [%0]" :: "r"(in) : "memory"); break;
-        case 27: __asm__ volatile("ldr q27, [%0]" :: "r"(in) : "memory"); break;
-        case 28: __asm__ volatile("ldr q28, [%0]" :: "r"(in) : "memory"); break;
-        case 29: __asm__ volatile("ldr q29, [%0]" :: "r"(in) : "memory"); break;
-        case 30: __asm__ volatile("ldr q30, [%0]" :: "r"(in) : "memory"); break;
-        case 31: __asm__ volatile("ldr q31, [%0]" :: "r"(in) : "memory"); break;
-    }
+static inline void read_qreg(arm_saved_state64_t *ss, uint32_t r, uint64_t out[2]) {
+    out[0] = saved_q(ss, r)[0];
+    out[1] = saved_q(ss, r)[1];
+}
+static inline void write_qreg(arm_saved_state64_t *ss, uint32_t r, const uint64_t in[2]) {
+    saved_q(ss, r)[0] = in[0];
+    saved_q(ss, r)[1] = in[1];
 }
 
 static inline uint64_t translate_el0_read(uint64_t va) {
@@ -479,15 +422,10 @@ int ravyn_arm64e_el1_shim(arm_saved_state64_t *ss, uint32_t esr) {
      *    NZCV = 0Z00 with Z set only when the conversion is exact and fits in int32
      *    (no fraction, no overflow, not -0.0, not NaN/Inf). */
     if ((w & 0xfffffc00u) == 0x1e7e0000u) {
-        uint64_t cpacr = 0;
-        __asm__ volatile("mrs %0, cpacr_el1" : "=r"(cpacr));
-        if (((cpacr >> 20) & 3u) != 3u) {
-            __asm__ volatile("msr cpacr_el1, %0\nisb" :: "r"(cpacr | (3ULL << 20)));
-        }
         uint32_t rd = w & 31u;
         uint32_t rn = (w >> 5) & 31u;
         uint64_t qv[2];
-        read_qreg(rn, qv);
+        read_qreg(ss, rn, qv);
         uint64_t bits = qv[0];
         uint32_t sign = (uint32_t)(bits >> 63);
         int32_t exp = (int32_t)((bits >> 52) & 0x7ffu) - 1023;
@@ -511,6 +449,22 @@ int ravyn_arm64e_el1_shim(arm_saved_state64_t *ss, uint32_t esr) {
         }
         set_reg(ss, rd, (uint64_t)res);
         ss->cpsr = (ss->cpsr & ~0xf0000000u) | (zflag ? 0x40000000u : 0u);
+        ss->pc = pc + 4ULL;
+        return SHIM_HANDLED;
+    }
+
+    /* 1c. FEAT_FRINTTS: FRINT32Z, FRINT32X, FRINT64Z, FRINT64X of S and D registers. JavaScriptCore emits them without
+     * asking for the feature. */
+    if ((w & 0xffbe7c00u) == 0x1e284000u) {
+        const uint32_t fpcr = *(volatile uint32_t *)((uintptr_t)ss + SAVED_FPCR);
+        uint64_t qv[2];
+        const uint32_t width = (w & 0x10000u) != 0u ? 64u : 32u;
+        const uint32_t mode = (w & 0x8000u) != 0u ? (fpcr >> 22) & 3u : FRINT_ZERO;
+        read_qreg(ss, (w >> 5) & 31u, qv);
+        qv[0] = (w & 0x400000u) != 0u ? frint_double(qv[0], width, mode)
+                                      : frint_single((uint32_t)qv[0], width, mode);
+        qv[1] = 0ULL;
+        write_qreg(ss, w & 31u, qv);
         ss->pc = pc + 4ULL;
         return SHIM_HANDLED;
     }
@@ -560,11 +514,6 @@ int ravyn_arm64e_el1_shim(arm_saved_state64_t *ss, uint32_t esr) {
      *    - RAX1 Vd.2D,  Vn.2D,  Vm.2D          : 1100_1110_011_mmmmm_100011_nnnnn_ddddd  (mask 0xffe0fc00, match 0xce608c00)
      *    - XAR  Vd.2D,  Vn.2D,  Vm.2D, #imm6   : 1100_1110_100_mmmmm_iiiiii_nnnnn_ddddd  (mask 0xffe00000, match 0xce800000) */
     if ((w & 0xff000000u) == 0xce000000u) {
-        uint64_t cpacr = 0;
-        __asm__ volatile("mrs %0, cpacr_el1" : "=r"(cpacr));
-        if (((cpacr >> 20) & 3u) != 3u) {
-            __asm__ volatile("msr cpacr_el1, %0\nisb" :: "r"(cpacr | (3ULL << 20)));
-        }
         uint32_t rd = w & 31u;
         uint32_t rn = (w >> 5) & 31u;
         uint32_t rm = (w >> 16) & 31u;
@@ -572,42 +521,42 @@ int ravyn_arm64e_el1_shim(arm_saved_state64_t *ss, uint32_t esr) {
         if ((w & 0xffe08000u) == 0xce000000u) {
             /* EOR3: Vd = Vn ^ Vm ^ Va */
             uint32_t ra = (w >> 10) & 31u;
-            read_qreg(rn, vn);
-            read_qreg(rm, vm);
-            read_qreg(ra, va);
+            read_qreg(ss, rn, vn);
+            read_qreg(ss, rm, vm);
+            read_qreg(ss, ra, va);
             vd[0] = vn[0] ^ vm[0] ^ va[0];
             vd[1] = vn[1] ^ vm[1] ^ va[1];
-            write_qreg(rd, vd);
+            write_qreg(ss, rd, vd);
             ss->pc = pc + 4ULL;
             return 0;
         }
         if ((w & 0xffe08000u) == 0xce200000u) {
             /* BCAX: Vd = Vn ^ (Vm & ~Va) */
             uint32_t ra = (w >> 10) & 31u;
-            read_qreg(rn, vn);
-            read_qreg(rm, vm);
-            read_qreg(ra, va);
+            read_qreg(ss, rn, vn);
+            read_qreg(ss, rm, vm);
+            read_qreg(ss, ra, va);
             vd[0] = vn[0] ^ (vm[0] & ~va[0]);
             vd[1] = vn[1] ^ (vm[1] & ~va[1]);
-            write_qreg(rd, vd);
+            write_qreg(ss, rd, vd);
             ss->pc = pc + 4ULL;
             return 0;
         }
         if ((w & 0xffe0fc00u) == 0xce608c00u) {
             /* RAX1: Vd[i] = Vn[i] ^ ROL64(Vm[i], 1) */
-            read_qreg(rn, vn);
-            read_qreg(rm, vm);
+            read_qreg(ss, rn, vn);
+            read_qreg(ss, rm, vm);
             vd[0] = vn[0] ^ ((vm[0] << 1) | (vm[0] >> 63));
             vd[1] = vn[1] ^ ((vm[1] << 1) | (vm[1] >> 63));
-            write_qreg(rd, vd);
+            write_qreg(ss, rd, vd);
             ss->pc = pc + 4ULL;
             return 0;
         }
         if ((w & 0xffe00000u) == 0xce800000u) {
             /* XAR: Vd[i] = ROR64(Vn[i] ^ Vm[i], imm6) */
             uint32_t imm6 = (w >> 10) & 63u;
-            read_qreg(rn, vn);
-            read_qreg(rm, vm);
+            read_qreg(ss, rn, vn);
+            read_qreg(ss, rm, vm);
             uint64_t t0 = vn[0] ^ vm[0];
             uint64_t t1 = vn[1] ^ vm[1];
             if (imm6 == 0u) {
@@ -617,7 +566,7 @@ int ravyn_arm64e_el1_shim(arm_saved_state64_t *ss, uint32_t esr) {
                 vd[0] = (t0 >> imm6) | (t0 << (64u - imm6));
                 vd[1] = (t1 >> imm6) | (t1 << (64u - imm6));
             }
-            write_qreg(rd, vd);
+            write_qreg(ss, rd, vd);
             ss->pc = pc + 4ULL;
             return 0;
         }
