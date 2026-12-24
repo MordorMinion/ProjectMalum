@@ -45,9 +45,9 @@ Derived patches and companion source forks preserve their respective upstream li
    - License: MIT License (Copyright Broadcom / Intel / Mesa contributors).
    - Generated V3D 7.1 CLE packet packing headers (`v3d_packet_v71_pack.h`, `v3d_packet_helpers.h`) and offline QPU shader generation (`gen_v3d71_shaders.cpp`, `malum-air2v3d`) use Mesa's MIT-licensed Broadcom V3D 7.1 compiler and CLE definitions.
 
-7. **Ken-u/Mali (`malum-kext/mali_rk3588.cpp`)**
-   - Upstream repository: `https://github.com/Ken-u/Mali`
-   - Ported from `Mali.cpp` at commit `7167b67`: the power-up, firmware, page table and command stream sequences and the self-test programs.
+7. **Ken-u/Mali and Ken-u/MaliMetal (`malum-kext/mali_rk3588.cpp`, `mali_supply_rk3588.cpp`, `mali_uapi.h`; `malum-metal/drm-mali/malum_drm_mali.c`, `mali_selftest.c`)**
+   - Upstream repositories: `https://github.com/Ken-u/Mali`, `https://github.com/Ken-u/MaliMetal`
+   - Ported from `Mali.cpp` and `mali_uapi.h` of Mali at commit `7167b67`: the power-up, firmware, page table and command stream sequences, the interface and the self-test programs. `malum_drm_mali.c` is derived from `darwin-drm/drm_darwin.c` of MaliMetal at commit `ed4d549`.
    - License: `BSD-2-Clause-Patent`:
 
      Copyright (c) 2026, Ken-u. All rights reserved.

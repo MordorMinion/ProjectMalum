@@ -305,6 +305,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--high-memory", action="store_true",
                     help=f"16 GB boards: run the kernel from the DRAM above 4 GiB, with "
                          f"{rk.HIGH_MEM_SIZE / 2**30:.1f} instead of {rk.MEM_SIZE / 2**30:.1f} GiB of memory")
+    ap.add_argument("--gpu-memory", type=lambda s: int(s, 0), default=0, metavar="BYTES",
+                    help="keep this much RAM from macOS for the Mali's buffers")
     ap.add_argument("--reserved", type=rk.parse_region, action="append", default=[],
                     help="firmware region BASE:SIZE from the M1 report; repeatable")
     ap.add_argument("--boot-uuid", type=uuid.UUID, help="with --system-root: UUID of the APFS volume group to start "
@@ -341,6 +343,9 @@ def main(argv: list[str] | None = None) -> int:
     rd_len = len(ramdisk) if ramdisk is not None else 0
     try:
         rk.check_layout(args.mem_size, rd_len, args.reserved, shift)
+        if args.gpu_memory:
+            used_end = rk.RD_PA + shift + rd_len
+            args.extra_args += " " + rk.gpu_pool_args(args.mem_size, args.gpu_memory, shift, used_end)
         tc_blob = (system_root.build_trustcache(args.system_root, args.trust_tool) if args.system_root
                    else harness.build_trustcache())
         kernel = gicv3_timer_irq.patch_image(args.kernel.read_bytes())

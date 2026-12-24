@@ -35,6 +35,19 @@ class Layout(unittest.TestCase):
             with self.subTest(size=size, shift=shift), self.assertRaises(rk.LayoutError):
                 rk.check_layout(size, 0, [], shift)
 
+    def test_gpu_pool_is_kept_from_the_kernel(self):
+        end = rk.PHYS_BASE + rk.HIGH_SHIFT + rk.HIGH_MEM_SIZE
+        for want in (0x4000_0000, 0x7000_0000):
+            args = dict(a.split("=") for a in rk.gpu_pool_args(rk.HIGH_MEM_SIZE, want, rk.HIGH_SHIFT, 0).split())
+            base, size = int(args["malum_mali_pool"], 0), int(args["malum_mali_pool_size"], 0)
+            self.assertEqual((base % rk.GPU_BLOCK, size % rk.GPU_BLOCK), (0, 0))
+            self.assertLessEqual(rk.PHYS_BASE + rk.HIGH_SHIFT + (int(args["maxmem"]) << 20), base)
+            self.assertLessEqual(base + size, end)
+            self.assertGreater(size, want - 2 * rk.GPU_BLOCK)
+        for bad in (0, rk.HIGH_MEM_SIZE, rk.HIGH_MEM_SIZE - 0x100_0000):
+            with self.assertRaises(rk.LayoutError):
+                rk.gpu_pool_args(rk.HIGH_MEM_SIZE, bad, rk.HIGH_SHIFT, rk.RD_PA + rk.HIGH_SHIFT + RD_LEN)
+
     def test_high_memory_moves_every_physical_address(self):
         low, high = (rk.build_boot_args(1000, rk.MEM_SIZE, RD_LEN, "", s) for s in (0, rk.HIGH_SHIFT))
         diff = [i for i in range(0, 0x1000, 8) if low[i:i + 8] != high[i:i + 8]]

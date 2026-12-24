@@ -137,9 +137,14 @@ extern "C" int ravyn_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
         (void)kpi_PE_parse_boot_argn("malum_vop_fb", &vop_fb, sizeof(vop_fb));
         if (kpi_PE_parse_boot_argn("malum_vop", &vop, sizeof(vop)) && vop != 0u)
             (void)ravyn::display::register_rk3588_display(vop, vop_fb);
-        uint64_t mali_mem = 0u;
+        uint64_t mali_mem = 0u, mali_pool = 0u, mali_pool_size = 0u;
+        uint32_t mali_mhz = 198u;
+        (void)kpi_PE_parse_boot_argn("malum_mali_mhz", &mali_mhz, sizeof(mali_mhz));
+        (void)kpi_PE_parse_boot_argn("malum_mali_pool", &mali_pool, sizeof(mali_pool));
+        (void)kpi_PE_parse_boot_argn("malum_mali_pool_size", &mali_pool_size, sizeof(mali_pool_size));
         if (kpi_PE_parse_boot_argn("malum_mali_mem", &mali_mem, sizeof(mali_mem)) && mali_mem != 0u)
-            (void)ravyn::mali::start(mali_mem);
+            (void)(ravyn::mali::start(mali_mem, mali_pool, mali_pool_size, mali_mhz) &&
+                   ravyn::mali::register_service());
         uint32_t cpu_gfx = 0u;
         if (kpi_PE_parse_boot_argn("malum_cpu_gfx", &cpu_gfx, sizeof(cpu_gfx)) && cpu_gfx == 1u)
             (void)ravyn::v3d_svc::register_service(true);

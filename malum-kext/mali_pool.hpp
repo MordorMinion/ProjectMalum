@@ -1,0 +1,29 @@
+#pragma once
+
+#include <stdint.h>
+
+namespace ravyn::mali {
+
+struct Extent {
+    uint64_t pa, size;
+    uint32_t tag;
+};
+/* Physical memory that macOS does not manage, handed out first fit from a list sorted by address. No locks. */
+struct Pool {
+    uint64_t base, end;
+    Extent *used;
+    uint32_t count, capacity;
+};
+
+constexpr uint64_t round_up(uint64_t value, uint64_t align) noexcept {
+    return (value + align - 1u) & ~(align - 1u);
+}
+
+bool pool_init(Pool &pool, uint64_t base, uint64_t end) noexcept;
+/* The address, 0 if there is no room. `align` is a power of two. */
+uint64_t pool_take(Pool &pool, uint64_t size, uint64_t align, uint32_t tag) noexcept;
+/* The piece that holds `pa`, or null */
+Extent *pool_find(Pool &pool, uint64_t pa) noexcept;
+void pool_give(Pool &pool, uint64_t pa) noexcept;
+
+} // namespace ravyn::mali

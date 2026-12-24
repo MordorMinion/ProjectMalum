@@ -1,0 +1,98 @@
+/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* Calls of the RK3588 Mali-G610 driver (mali_rk3588.cpp, service "MalumMali"), shared with the libdrm stand-in that Mesa
+ * is linked against. It is Linux' Panthor interface (panthor_drm.h) cut into calls without user pointers, after
+ * mali_uapi.h of https://github.com/Ken-u/Mali at 7167b67. Every call is an IOConnectCallStructMethod.
+ *
+ * IOConnectMapMemory64 types: a buffer's handle maps the buffer; MALI_MAP_SYNC | group maps that group's job counters,
+ * read-only: queue q's job n is done when the 64-bit word 2 * q is at least n. All mappings are write-combined. */
+#ifndef MALUM_MALI_UAPI_H
+#define MALUM_MALI_UAPI_H
+
+#include <stdint.h>
+
+#define MALI_SERVICE "MalumMali"
+#define MALI_MAP_SYNC 0x80000000u
+#define MALI_MAX_QUEUES 4
+
+enum mali_selector {
+    MALI_DEV_QUERY = 0, /* out: mali_dev_info */
+    MALI_VM_CREATE,     /* in and out: mali_vm */
+    MALI_VM_DESTROY,    /* in: mali_handle */
+    MALI_BO_CREATE,     /* in and out: mali_bo */
+    MALI_BO_DESTROY,    /* in: mali_handle; the memory is kept while an address space maps it */
+    MALI_VM_BIND,       /* in: mali_vm_bind */
+    MALI_GROUP_CREATE,  /* in: mali_group_create, out: mali_handle */
+    MALI_GROUP_DESTROY, /* in: mali_handle */
+    MALI_GROUP_SUBMIT,  /* in: mali_group_submit, out: mali_group_job; kIOReturnBusy while the ring is full */
+    MALI_GROUP_STATE,   /* in: mali_handle, out: mali_group_state */
+    MALI_HEAP_CREATE,   /* in: mali_heap_create, out: mali_heap */
+    MALI_HEAP_DESTROY,  /* in: mali_handle */
+    MALI_SELECTOR_COUNT
+};
+
+struct mali_handle {
+    uint32_t handle, pad;
+};
+
+/* drm_panthor_gpu_info and drm_panthor_csif_info */
+struct mali_dev_info {
+    uint32_t gpu_id, gpu_rev, csf_id, l2_features, tiler_features, mem_features, mmu_features,
+        thread_features;
+    uint32_t max_threads, thread_max_workgroup_size, thread_max_barrier_size, coherency_features;
+    uint32_t texture_features[4];
+    uint32_t as_present, core_features;
+    uint64_t shader_present, l2_present, tiler_present;
+    uint32_t csg_slot_count, cs_slot_count, cs_reg_count, scoreboard_slot_count, unpreserved_cs_reg_count,
+        fw_version;
+};
+
+struct mali_vm {
+    uint32_t handle, pad;
+    uint64_t user_va_range; /* the client maps below this address, the driver above */
+};
+
+struct mali_bo {
+    uint32_t handle, pad;
+    uint64_t size;
+};
+
+enum {
+    MALI_BIND_READONLY = 1,
+    MALI_BIND_NOEXEC = 2,
+    MALI_BIND_UNCACHED = 4
+}; /* as DRM_PANTHOR_VM_BIND_OP_MAP_* */
+struct mali_vm_bind {
+    uint32_t vm, bo; /* bo 0: unmap */
+    uint32_t flags, pad;
+    uint64_t bo_offset, va, size;
+};
+
+struct mali_group_create {
+    uint32_t vm, queue_count;
+    uint32_t ring_size[MALI_MAX_QUEUES];
+    uint8_t queue_priority[MALI_MAX_QUEUES];
+    uint8_t max_compute_cores, max_fragment_cores, max_tiler_cores, group_priority;
+    uint64_t compute_core_mask, fragment_core_mask, tiler_core_mask;
+};
+
+struct mali_group_submit {
+    uint32_t group, queue;
+    uint64_t cs_va;
+    uint32_t cs_size, latest_flush;
+};
+struct mali_group_job {
+    uint64_t seqno; /* counted from 1 for each queue */
+};
+struct mali_group_state {
+    uint32_t fatal_queues, pad;
+};
+
+struct mali_heap_create {
+    uint32_t vm, initial_chunk_count, chunk_size, pad;
+};
+struct mali_heap {
+    uint32_t handle, pad;
+    uint64_t ctx_va, first_chunk_va;
+};
+
+#endif
