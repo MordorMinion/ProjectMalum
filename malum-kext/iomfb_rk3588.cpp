@@ -693,8 +693,9 @@ void show_swaps() noexcept {
         if (g_out.double_buffered) {
             uint8_t *fb = g_out.pixels + static_cast<size_t>(g_back) * g_out.frame_bytes;
             draw(fb, Rect{0u, 0u, g_out.width, g_out.height});
-            wait_frame();
+            /* In this order: the other frame is on screen until the flip has taken effect, and is drawn into next. */
             if (g_out.flip) g_out.flip(g_back);
+            wait_frame();
             g_back ^= 1u;
             ++g_window_full;
         } else if (full) {

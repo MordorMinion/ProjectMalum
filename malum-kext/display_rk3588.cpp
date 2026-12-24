@@ -26,7 +26,8 @@ constexpr uint32_t kWinSize = 0x1820u;   // (height - 1) << 16 | (width - 1)
 constexpr uint32_t kRk3588Version = 0x40176786u;
 constexpr uint32_t kFrameStart = 1u << 0;
 constexpr uint32_t kVp0Standby = 1u << 31;
-constexpr uint32_t kCommitVp0 = 1u << 15 | 1u << 16 | 1u << 0;
+constexpr uint32_t kVp0 = 1u << 0; // in kCfgDone: set until the frame start that takes the settings over
+constexpr uint32_t kCommitVp0 = 1u << 15 | kVp0 << 16 | kVp0;
 constexpr uint64_t kFramesBytes = 16u << 20;
 constexpr uint32_t kProviderSize = 0x180u;
 
@@ -43,10 +44,14 @@ OSObject *alloc_null(const OSMetaClass *) noexcept {
     return nullptr;
 }
 
+/* The next frame start at which the controller has taken over what flip() set: until then it reads the old frame. */
 bool wait_vsync() noexcept {
     g_vop.wr32(kVp0IntClear, kFrameStart << 16 | kFrameStart);
     for (uint32_t ms = 0u; ms < 50u; ++ms) {
-        if (g_vop.rd32(kVp0IntRaw) & kFrameStart) return true;
+        if (g_vop.rd32(kVp0IntRaw) & kFrameStart) {
+            if ((g_vop.rd32(kCfgDone) & kVp0) == 0u) return true;
+            g_vop.wr32(kVp0IntClear, kFrameStart << 16 | kFrameStart);
+        }
         kpi_IOSleep(1u);
     }
     return false;
