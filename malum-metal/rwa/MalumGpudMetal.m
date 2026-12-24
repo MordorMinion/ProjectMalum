@@ -92,7 +92,11 @@ extern size_t IOSurfaceGetBytesPerRowOfPlane(void *surface, size_t planeIndex);
 extern void *CFRetain(void *cf);
 extern void CFRelease(void *cf);
 
+extern uint32_t IOSurfaceGetPixelFormat(void *surface);
+extern void *IOSurfaceCopyValue(void *surface, void *key);
+
 #include "malum_gpu_proto.h"
+#include "ycbcr_target.h"
 
 @class NSString, NSArray, NSError, Protocol, NSMethodSignature, NSInvocation;
 extern const char *protocol_getName(Protocol *p);
@@ -3627,6 +3631,14 @@ MALUM_RESOLVE_FALLBACK
     _samplers.fragment[idx].lod_min = lo;
     _samplers.fragment[idx].lod_max = hi;
 }
+/* How CoreAnimation binds Y'CbCr textures: on Apple's GPUs the conversion is part of the sampler. */
+- (void)setFragmentTexture:(id)tex
+            atTextureIndex:(NSUInteger)ti
+              samplerState:(id)s
+            atSamplerIndex:(NSUInteger)si {
+    [self setFragmentTexture:tex atIndex:ti];
+    [self setFragmentSamplerState:s atIndex:si];
+}
 
 static MalumV3DMTLTexture *malum_scan_buf_for_tex_retain(const uint8_t *p, NSUInteger len,
                                                          MalumV3DMTLTexture *exclude, NSUInteger *outNz) {
@@ -4693,7 +4705,7 @@ static int malum_gpu_ready(void) {
     gGpuHelloDeadline = now + 250000000ull;
     malum_gpu_ring_open();
     uint32_t caps = MG_CAP_TEX_RELEASE | MG_CAP_COPY | MG_CAP_SAMPLERS | MG_CAP_SURFACE | MG_CAP_PIPELINE |
-                    (gGpuRing ? MG_CAP_RING | MG_CAP_ANSWERED | MG_CAP_NEEDS : 0u);
+                    MG_CAP_YCBCR | (gGpuRing ? MG_CAP_RING | MG_CAP_ANSWERED | MG_CAP_NEEDS : 0u);
     int hok = malum_gpu_msg(MG_HELLO, &caps, sizeof caps, NULL, 0) == 0 && malum_gpu_reply(&rep) == 0 &&
               rep.status == 0;
     gGpuHelloDeadline = 0;
@@ -4758,12 +4770,75 @@ static uint64_t malum_gpu_token(MalumV3DMTLTexture *t) {
     return 3ull << 62 | t->_hash >> 2;
 }
 
+/* The GPU does not see what the CPU's caches still hold. */
+static void malum_write_back(const uint8_t *p, size_t n) {
+    for (uintptr_t line = (uintptr_t)p & ~(uintptr_t)63; line < (uintptr_t)p + n; line += 64)
+        __asm__ volatile("dc cvac, %0" : : "r"(line) : "memory");
+    __asm__ volatile("dsb sy" : : : "memory");
+}
+
+/* A video picture. 0: sent */
+static int malum_gpu_ycbcr(MalumV3DMTLTexture *t) {
+    void *surface = t->_iosurface;
+    const struct malum_ycbcr_format *f =
+        surface ? malum_ycbcr_format(IOSurfaceGetPixelFormat(surface), t->_pixelFormat) : NULL;
+    const uint8_t *base = f ? IOSurfaceGetBaseAddress(surface) : NULL, *luma = t->_contents,
+                  *chroma = f && IOSurfaceGetPlaneCount(surface) == 2
+                                ? IOSurfaceGetBaseAddressOfPlane(surface, 1)
+                                : NULL;
+    if (!chroma || luma < base || chroma < base || !(gGpuCaps & MG_CAP_YCBCR)) return -1;
+    const size_t pitch = IOSurfaceGetBytesPerRowOfPlane(surface, 1),
+                 rows = (t->_height + f->down - 1) / f->down, luma_len = t->_pitch * t->_height;
+    if (IOSurfaceGetHeightOfPlane(surface, 1) < rows || luma_len > t->_bytesLen) return -1;
+    static id key;
+    if (!key) key = [[objc_getClass("NSString") stringWithUTF8String:"IOSurfaceYCbCrMatrix"] retain];
+    id name = key ? (id)IOSurfaceCopyValue(surface, (void *)key) : nil;
+    const char *matrix = name && [name respondsToSelector:sel_registerName("UTF8String")]
+                             ? [(NSString *)name UTF8String]
+                             : NULL;
+    const struct malum_ycbcr_planes p =
+        malum_ycbcr_planes(f, matrix, (uint32_t)t->_width, (uint32_t)t->_height, 0, 0, 0);
+    if (name) CFRelease((void *)name);
+    struct mg_ycbcr m = {.id = malum_gpu_id(t),
+                         .w = (uint32_t)t->_width,
+                         .h = (uint32_t)t->_height,
+                         .luma_pitch = (uint32_t)t->_pitch,
+                         .chroma_pitch = (uint32_t)pitch,
+                         .across = f->across,
+                         .down = f->down,
+                         .ten = f->ten,
+                         .luma_offset = (uint32_t)(luma - base),
+                         .chroma_offset = (uint32_t)(chroma - base)};
+    memcpy(m.red, p.red, sizeof m.red);
+    memcpy(m.green, p.green, sizeof m.green);
+    memcpy(m.blue, p.blue, sizeof m.blue);
+    /* Mali reads linear textures whose rows start at a cache line */
+    if ((gGpuCaps & MG_CAP_SURFACE) &&
+        !((m.luma_offset | m.chroma_offset | m.luma_pitch | m.chroma_pitch) & 63u)) {
+        m.surface = IOSurfaceGetID(surface);
+        m.pid = (uint32_t)getpid();
+        malum_write_back(luma, luma_len);
+        malum_write_back(chroma, pitch * rows);
+        return malum_gpu_msg(MG_YCBCR, &m, sizeof m, NULL, 0);
+    }
+    const struct mg_hdr h = {MG_MAGIC, MG_YCBCR, (uint32_t)(sizeof m + luma_len + pitch * rows), ++gGpuSeq};
+    return malum_gpu_wr(&h, sizeof h) || malum_gpu_wr(&m, sizeof m) || malum_gpu_wr(luma, luma_len) ||
+           malum_gpu_wr(chroma, pitch * rows) || malum_gpu_end();
+}
+
 /* make sure the daemon has t, either as a target it rendered or as texture contents of the moment; 1 target, 2 texture, 0 no */
 static int malum_gpu_texture(MalumV3DMTLTexture *t) {
     if (t->_gpuRT == gGpuEpoch) return 1;
     if (!t->_contents || !t->_bytesLen || t->_bytesLen > (48u << 20)) return 0;
     const uint64_t tok = malum_gpu_token(t);
     if (t->_gpuTX == gGpuEpoch && t->_gpuTok == tok) return 2;
+    if (malum_ycbcr_metal(t->_pixelFormat)) {
+        if (malum_gpu_ycbcr(t)) return 0;
+        t->_gpuTX = gGpuEpoch;
+        t->_gpuTok = tok;
+        ++gGpuStat[0];
+        return 2;
+    }
     const MalumV3DMTLTexture *root = t;
     while (root->_isView && root->_viewParent)
         root = root->_viewParent;

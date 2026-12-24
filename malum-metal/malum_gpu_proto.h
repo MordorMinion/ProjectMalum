@@ -40,6 +40,7 @@ enum {
     MG_SURFACE = 10,    /* a target is an IOSurface: draw into its memory, when MG_CAP_SURFACE was accepted */
     MG_NEEDS = 11,      /* how much of its buffers does a pipeline read, when MG_CAP_NEEDS was accepted */
     MG_PIPELINE = 12,   /* what an unknown pipeline is made of, when MG_CAP_PIPELINE was accepted */
+    MG_YCBCR = 13,      /* contents of a two-plane Y'CbCr texture, when MG_CAP_YCBCR was accepted */
 };
 
 #define MG_CAP_TEX_RELEASE (1u << 0)
@@ -50,6 +51,7 @@ enum {
 #define MG_CAP_ANSWERED (1u << 5)
 #define MG_CAP_NEEDS (1u << 6)
 #define MG_CAP_PIPELINE (1u << 7)
+#define MG_CAP_YCBCR (1u << 8)
 
 /* macOS wakes both ends of a FIFO late and often: with the messages in it, plug-in and daemon spent most of a frame asleep
  * at the same time. When MG_CAP_RING was accepted, everything after MG_HELLO goes through a ring buffer in this file
@@ -109,6 +111,20 @@ static inline uint32_t mg_level_bytes(uint32_t w, uint32_t h, uint32_t bytes_per
     return (w >> level ? w >> level : 1u) * (h >> level ? h >> level : 1u) * bytes_per_pixel;
 }
 
+/* A video picture: MTLPixelFormat 500 and its kin, which Apple's texture unit reads as RGB. For draws it is a texture like
+ * one of MG_TEX. Luma and chroma are in the memory of the IOSurface, where the client has written back its caches, or with
+ * `surface` 0 they follow, each pitch * rows bytes. */
+struct mg_ycbcr {
+    uint64_t id;
+    uint32_t w, h, luma_pitch, chroma_pitch;
+    uint32_t across, down; /* pixels a chroma sample covers */
+    uint32_t ten;          /* 10 bits in the high end of 16 instead of 8 */
+    uint32_t surface, pid; /* as in mg_surface; it needs MG_CAP_SURFACE */
+    uint32_t luma_offset, chroma_offset;
+    float red[4], green[4], blue[4]; /* of Y', Cb, Cr as they are stored and 1: from 0 to 1 */
+    uint32_t pad;
+};
+
 struct mg_copy {
     uint64_t src, dst; /* the daemon has both, in the same format */
     uint32_t sx, sy, dx, dy, w, h;
@@ -164,5 +180,6 @@ struct mg_reply {
 
 /* What older peers and recordings have */
 _Static_assert(sizeof(struct mg_pass) == 56 && sizeof(struct mg_draw) == 768, "message layout");
+_Static_assert(sizeof(struct mg_ycbcr) == 104, "message layout");
 
 #endif

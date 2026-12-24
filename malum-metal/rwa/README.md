@@ -53,10 +53,25 @@ more than 200 ms during a login went from 76 (47 s in all) to 12 (16 s).
 
 Tested on an Orange Pi 5 Plus with macOS 27.2.1: login window, menu bar, Dock, widgets and one application window, with
 no refusals. Known faults: the default (video) wallpaper stays black (a still picture works). Not tested: longer use,
-video, applications that use Metal themselves.
+applications that use Metal themselves.
 
 `MALUM_GPUD_RECORD=FILE` in the daemon's environment appends every message to that file, for finding a drawing fault
 later on another machine. It grows by hundreds of megabytes during a login and holds what was on the screen.
+
+## Video
+
+A decoded picture is an IOSurface with one plane for brightness and one for colour. Apple's texture units read it as RGB,
+and CoreAnimation's shaders expect that. Mesa's do not, so the plug-in describes the picture in `MG_YCBCR`, with the
+conversion from [ycbcr_target.h](../ycbcr_target.h), and the daemon makes an RGB texture of it in a pass with
+`ycbcr_frag.ll`. The GPU reads the planes where the decoder has left them, after the plug-in has written back the CPU's
+caches; without a GPU driver, or with rows that do not start at a multiple of 64 bytes, they are copied. This covers the
+two-plane formats of that header, with 8 and with 10 bits.
+
+`ycbcr_frag.ll` is Metal's intermediate language as LLVM text: the build makes the daemon's copy with `llvm-as`.
+
+The CPU decodes. On an Orange Pi 5 Plus 1080p at 60 pictures a second runs without losses in Safari and QuickTime Player,
+in a window and full screen, and the daemon takes 15% of one core for it. Safari does not start HLS streams while
+`com.apple.lskdd` is enabled, see [DAEMON-DIET.md](../../docs/DAEMON-DIET.md#lskdd-and-protected-video).
 
 ## Programs other than WindowServer
 

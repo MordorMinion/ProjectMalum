@@ -44,7 +44,8 @@ clang++ "${T[@]}" -fuse-ld=lld "$OUT/rwa_smoke.o" "$OUT/libmalum_rwa.a" "${LIBS[
 echo "built $OUT/rwa_smoke"
 
 # malum_gpud: the GPU daemon the WindowServer plug-in talks to (see ../malum_gpu_proto.h)
-clang "${CF[@]}" "${INC[@]}" -c "$HERE/malum_gpud.c" -o "$OUT/malum_gpud.o"
+"${LLVM_AS:-llvm-as}" "$HERE/ycbcr_frag.ll" -o "$OUT/ycbcr_frag.air"
+clang "${CF[@]}" "${INC[@]}" --embed-dir="$OUT" -Wno-c23-extensions -c "$HERE/malum_gpud.c" -o "$OUT/malum_gpud.o"
 clang++ "${T[@]}" -fuse-ld=lld "$OUT/malum_gpud.o" "$OUT/libmalum_rwa.a" "${LIBS[@]/#/$WORK/build/}" \
     -framework IOKit -framework CoreFoundation -lz -o "$OUT/malum_gpud"
 echo "built $OUT/malum_gpud"

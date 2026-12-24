@@ -557,6 +557,8 @@ int malum_drm_munmap(void *address, size_t length) {
 
 static _Atomic uint32_t g_surface_owner;
 static _Atomic uint64_t g_surface_size[MAX_BUFFERS];
+static uint64_t g_surface_of[MAX_BUFFERS]; /* owner and ID of an imported one */
+static pthread_mutex_t g_surface_lock = PTHREAD_MUTEX_INITIALIZER;
 
 void malum_drm_surface_owner(uint32_t pid) {
     atomic_store(&g_surface_owner, pid);
@@ -567,12 +569,22 @@ uint64_t malum_drm_surface_size(uint32_t handle) {
 int drmPrimeFDToHandle(int fd, int prime_fd, uint32_t *handle) {
     (void)fd;
     const struct mali_bo_import in = {(uint32_t)prime_fd, atomic_load(&g_surface_owner)};
+    const uint64_t of = (uint64_t)in.pid << 32 | in.surface;
     struct mali_bo bo = {0};
-    const int ret = call(MALI_BO_IMPORT, &in, sizeof in, &bo, sizeof bo);
-    if (!ret && bo.handle < MAX_BUFFERS) {
-        atomic_store(&g_surface_size[bo.handle], bo.size);
-        atomic_store(&g_cached[bo.handle], 0);
+    int ret = 0;
+    pthread_mutex_lock(&g_surface_lock);
+    /* As on Linux, one buffer has one handle, however often it is imported. An open one keeps its surface's ID taken. */
+    for (uint32_t i = 1; i < MAX_BUFFERS && !bo.handle; ++i)
+        if (g_surface_of[i] == of) bo.handle = i;
+    if (!bo.handle) {
+        ret = call(MALI_BO_IMPORT, &in, sizeof in, &bo, sizeof bo);
+        if (!ret && bo.handle < MAX_BUFFERS) {
+            g_surface_of[bo.handle] = of;
+            atomic_store(&g_surface_size[bo.handle], bo.size);
+            atomic_store(&g_cached[bo.handle], 0);
+        }
     }
+    pthread_mutex_unlock(&g_surface_lock);
     *handle = bo.handle;
     return result(ret);
 }
@@ -884,7 +896,11 @@ int drmIoctl(int fd, unsigned long request, void *arg) {
 
 int drmCloseBufferHandle(int fd, uint32_t handle) {
     (void)fd;
-    return result(call_handle(MALI_BO_DESTROY, handle)) ? -1 : 0;
+    pthread_mutex_lock(&g_surface_lock);
+    if (handle < MAX_BUFFERS) g_surface_of[handle] = 0;
+    const int ret = call_handle(MALI_BO_DESTROY, handle);
+    pthread_mutex_unlock(&g_surface_lock);
+    return result(ret) ? -1 : 0;
 }
 
 int drmGetCap(int fd, uint64_t capability, uint64_t *value) {

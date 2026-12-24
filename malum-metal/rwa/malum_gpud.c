@@ -32,6 +32,7 @@
 #include "util/ralloc.h"
 #include "malum_gpu_proto.h"
 #include "pipeline_text.h"
+#include "ycbcr_pass.h"
 #ifdef GALLIUM_PANFROST
 #include "xf86drm.h" /* ../drm-mali */
 #endif
@@ -226,10 +227,10 @@ static struct rwa_device *dev;
 
 struct tex {
     uint64_t id;
-    struct rwa_texture *t;
+    struct rwa_texture *t, *plane[2]; /* plane: what a video picture is made from */
     unsigned w, h, fmt, bpp, levels;
-    int rt, surface; /* surface: in an IOSurface's memory */
-    uint64_t last_use;
+    int rt, surface;              /* surface: it, or a video picture's planes, in an IOSurface's memory */
+    uint64_t last_use, converted; /* converted: when a video picture was last made from its planes */
     unsigned dx0, dy0, dx1, dy1;
 };
 static void dirty_full(struct tex *t) {
@@ -287,6 +288,8 @@ static void finish(void) {
 static void tex_drop(struct tex *e) {
     finish();
     rwa_texture_destroy(e->t);
+    for (int i = 0; i < 2; i++)
+        if (e->plane[i]) rwa_texture_destroy(e->plane[i]);
     *e = texs[--ntex];
 }
 
@@ -532,26 +535,33 @@ static void on_surface(const struct mg_surface *m) {
 #endif
 }
 
-/* `bytes` holds all m->levels levels. */
-static void on_tex(const struct mg_tex *m, const uint8_t *bytes) {
+/* The texture `id` in this shape, ready for new contents */
+static struct tex *tex_for_contents(uint64_t id, unsigned w, unsigned h, unsigned fmt, unsigned levels) {
     char why[600] = "";
-    const int bake = m->sw && m->sw != 0x05040302u && swizzle_bakes(m->fmt);
-    const unsigned fmt = bake ? 70 : m->fmt, levels = m->levels ? m->levels : 1;
-    struct tex *e = tex_find(m->id);
-    if (e && (e->w != m->w || e->h != m->h || e->fmt != fmt || e->levels != levels || e->rt)) {
+    struct tex *e = tex_find(id);
+    if (e && (e->w != w || e->h != h || e->fmt != fmt || e->levels != levels || e->rt)) {
         tex_drop(e);
         e = NULL;
     }
     if (e) finish(); /* queued draws must not see the new contents */
     if (!e) {
         evict();
-        e = tex_make(m->id, m->w, m->h, fmt, levels, 0, why, sizeof why);
+        e = tex_make(id, w, h, fmt, levels, 0, why, sizeof why);
     }
-    if (!e) {
+    if (e)
+        e->last_use = frame_no;
+    else
         note("texture create", why);
-        return;
-    }
-    e->last_use = frame_no;
+    return e;
+}
+
+/* `bytes` holds all m->levels levels. */
+static void on_tex(const struct mg_tex *m, const uint8_t *bytes) {
+    char why[600] = "";
+    const int bake = m->sw && m->sw != 0x05040302u && swizzle_bakes(m->fmt);
+    const unsigned fmt = bake ? 70 : m->fmt, levels = m->levels ? m->levels : 1;
+    struct tex *e = tex_for_contents(m->id, m->w, m->h, fmt, levels);
+    if (!e) return;
     for (unsigned l = 0; l < levels; l++) {
         const unsigned w = m->w >> l ? m->w >> l : 1, h = m->h >> l ? m->h >> l : 1;
         const unsigned pitch = l ? w * fmt_bpp(m->fmt) : m->pitch, o3[3] = {0, 0, 0}, s3[3] = {w, h, 1};
@@ -942,6 +952,129 @@ static void draw_ready(const struct mg_draw *m, const uint8_t *data, struct tex 
         dirty_full(rt);
 }
 
+/* ---- video pictures ------------------------------------------------------------------------------------------------ */
+static const unsigned char ycbcr_air[] = {
+#embed "ycbcr_frag.air"
+};
+
+/* The library's shaders know nothing of Y'CbCr, so a pass makes the picture RGB: with 8 and with 10 bits. Made at the start,
+ * as rwa_render_create() takes the lock that dispatch() runs under. */
+static struct rwa_render *ycbcr_pipeline[2];
+static void ycbcr_start(void) {
+    for (int ten = 0; ten < 2; ten++) {
+        char why[600] = "";
+        const struct rwa_render_shape shape = {
+            .color_format = {ten ? 90 : 70}, .color_count = 1, .sample_count = 1};
+        struct rwa_render_info info;
+        ycbcr_pipeline[ten] = rwa_render_create(dev, NULL, 0, NULL, ycbcr_air, sizeof ycbcr_air, "ycbcr_frag",
+                                                &shape, &info, why, sizeof why);
+        if (!ycbcr_pipeline[ten]) note("video pipeline", why);
+    }
+}
+
+/* One of the two planes as a texture: the surface's memory, or a texture of its own with `bytes` as contents */
+static struct rwa_texture *ycbcr_plane(struct rwa_texture *t, const struct mg_ycbcr *m, int chroma,
+                                       const uint8_t *bytes, char *why, size_t ws) {
+    const unsigned pitch = chroma ? m->chroma_pitch : m->luma_pitch, o3[3] = {0, 0, 0};
+    const struct rwa_texture_shape sh = {.pixel_format = chroma ? (m->ten ? 60 : 30) : (m->ten ? 20 : 10),
+                                         .type = 2,
+                                         .width = chroma ? (m->w + m->across - 1) / m->across : m->w,
+                                         .height = chroma ? (m->h + m->down - 1) / m->down : m->h,
+                                         .depth = 1,
+                                         .array_length = 1,
+                                         .mip_levels = 1,
+                                         .sample_count = 1,
+                                         .usage = 1};
+    if (m->surface) {
+        if (t) return t;
+#ifdef GALLIUM_PANFROST
+        malum_drm_surface_owner(m->pid);
+#endif
+        return rwa_texture_from_surface(dev, &sh, (int)m->surface, chroma ? m->chroma_offset : m->luma_offset,
+                                        pitch, why, ws);
+    }
+    if (!t) t = rwa_texture_create(dev, &sh, why, ws);
+    const unsigned s3[3] = {sh.width, sh.height, 1};
+    if (t && rwa_texture_write(t, 0, 0, o3, s3, bytes, pitch, why, ws)) note("video plane", why);
+    return t;
+}
+
+/* The kernel imports 64 surfaces at a time, and a video has about ten. The planes of the picture that has not changed for the
+ * longest time can go: its RGB texture stays. 0: there are none */
+static int ycbcr_forget_planes(void) {
+    struct tex *old = NULL;
+    for (unsigned i = 0; i < ntex; i++)
+        if (texs[i].surface && texs[i].plane[1] && (!old || texs[i].converted < old->converted))
+            old = &texs[i];
+    if (!old) return 0;
+    finish();
+    for (int i = 0; i < 2; i++) {
+        rwa_texture_destroy(old->plane[i]);
+        old->plane[i] = NULL;
+    }
+    return 1;
+}
+
+static int on_ycbcr(const struct mg_ycbcr *m, const uint8_t *planes, size_t len) {
+    if (!m->w || !m->h || m->w > 16384 || m->h > 16384 || m->across - 1 > 1 || m->down - 1 > 1 ||
+        m->ten > 1 || m->luma_pitch > 1u << 20 || m->chroma_pitch > 1u << 20)
+        return -1;
+    const unsigned columns = (m->w + m->across - 1) / m->across, rows = (m->h + m->down - 1) / m->down;
+    const size_t luma = (size_t)m->luma_pitch * m->h, chroma = (size_t)m->chroma_pitch * rows;
+    if (m->luma_pitch < m->w << m->ten || m->chroma_pitch < columns << (1 + m->ten) ||
+        len != (m->surface ? 0 : luma + chroma) || (m->surface && !(client_caps & MG_CAP_SURFACE)))
+        return -1;
+    char why[600] = "";
+    /* The pass comes after the draws that are queued, so these still get the old picture. */
+    struct tex *e = tex_find(m->id);
+    const unsigned fmt = m->ten ? 90 : 70;
+    if (e && (e->w != m->w || e->h != m->h || e->fmt != fmt || e->rt || e->surface != !!m->surface)) {
+        tex_drop(e);
+        e = NULL;
+    }
+    if (!e) e = tex_for_contents(m->id, m->w, m->h, fmt, 1);
+    struct rwa_render *r = e ? ycbcr_pipeline[m->ten] : NULL;
+    if (!r) return 0;
+    e->last_use = frame_no;
+    e->surface = !!m->surface;
+    e->converted = frame_no;
+    for (int i = 0; i < 2; i++) {
+        const uint8_t *bytes = planes ? planes + (i ? luma : 0) : NULL;
+        while (!(e->plane[i] = ycbcr_plane(e->plane[i], m, i, bytes, why, sizeof why)))
+            if (!m->surface || !ycbcr_forget_planes()) {
+                note("video plane", why);
+                return 0;
+            }
+    }
+    float k[5][4];
+    ycbcr_constants(m, columns, rows, k);
+    struct rwa_buffer *b[1];
+    struct rwa_buffer_bind at[1] = {{0}};
+    if (pool_alloc(k, sizeof k, &b[0], &at[0].offset)) return 0;
+    at[0].buffer = b[0];
+    struct rwa_texture *const target[1] = {e->t};
+    struct rwa_sampler *const linear[1] = {dflt_sampler()};
+    struct rwa_draw d = {.color = target,
+                         .color_count = 1,
+                         .clear_color = (const float[4]){0}, /* so that the old picture is not read */
+                         .primitive = 4,
+                         .vertex_count = 4,
+                         .instance_count = 1};
+    d.fragment.buffers = b;
+    d.fragment.buffer_count = 1;
+    d.fragment.textures = e->plane;
+    d.fragment.texture_count = 2;
+    d.fragment.samplers = linear;
+    d.fragment.sampler_count = 1;
+    d.fragment_buffer_table = at;
+    d.fragment_buffer_table_count = 1;
+    if (rwa_render_draw(r, &d, why, sizeof why))
+        note("video picture", why);
+    else
+        dirty_since_finish = 1;
+    return 0;
+}
+
 static void on_draw(const struct mg_draw *m, const uint8_t *data) {
     n_draws++;
     struct tex *rt = tex_find(m->rt_id);
@@ -1277,7 +1410,7 @@ static int dispatch(const struct mg_hdr *h, uint8_t *buf, struct mg_reply *rep) 
         if (h->len != 0 && h->len != sizeof client_caps) return -1;
         client_caps = 0;
         if (h->len) memcpy(&client_caps, buf, sizeof client_caps);
-        client_caps &= MG_CAP_TEX_RELEASE | MG_CAP_COPY | MG_CAP_SAMPLERS | MG_CAP_PIPELINE |
+        client_caps &= MG_CAP_TEX_RELEASE | MG_CAP_COPY | MG_CAP_SAMPLERS | MG_CAP_PIPELINE | MG_CAP_YCBCR |
                        (ring ? MG_CAP_RING | MG_CAP_ANSWERED | MG_CAP_NEEDS : 0u) |
                        (surfaces_work() ? MG_CAP_SURFACE : 0u);
         printf("client hello (texture release %s, copies %s, samplers %s, surfaces %s, %s)\n",
@@ -1321,6 +1454,13 @@ static int dispatch(const struct mg_hdr *h, uint8_t *buf, struct mg_reply *rep) 
                 on_tex(&t, buf + sizeof t);
         }
         break;
+    case MG_YCBCR: {
+        struct mg_ycbcr picture;
+        if (!(client_caps & MG_CAP_YCBCR) || h->len < sizeof picture) return -1;
+        memcpy(&picture, buf, sizeof picture);
+        if (on_ycbcr(&picture, buf + sizeof picture, h->len - sizeof picture)) return -1;
+        break;
+    }
     case MG_DRAW:
         if (h->len >= sizeof(struct mg_draw)) {
             struct mg_draw draw;
@@ -1540,6 +1680,7 @@ int main(int argc, char **argv) {
 
     close(ffd);
     rwa_set_pipe_lock(pipe_enter, pipe_leave);
+    ycbcr_start();
     if (start_pipeline_workers()) return 1;
     printf("listening on %s / %s\n", MG_REQ, MG_REP);
     for (;;) {

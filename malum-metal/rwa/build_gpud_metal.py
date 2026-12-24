@@ -195,6 +195,8 @@ exports:
       - _IOSurfaceGetWidthOfPlane
       - _IOSurfaceGetHeightOfPlane
       - _IOSurfaceGetBytesPerRowOfPlane
+      - _IOSurfaceGetPixelFormat
+      - _IOSurfaceCopyValue
 ...
 """,
     "Metal.tbd": """--- !tapi-tbd

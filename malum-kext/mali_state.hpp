@@ -56,7 +56,7 @@ struct Slot {
     bool ready, stuck;
 };
 
-constexpr uint32_t kBos = 4096u, kVms = 8u, kGroups = 8u, kHeaps = 16u, kImports = 32u;
+constexpr uint32_t kBos = 4096u, kVms = 8u, kGroups = 8u, kHeaps = 16u, kImports = 64u;
 
 struct State {
     Bo bo[kBos];

@@ -29,14 +29,14 @@ Known:
 - It quits like this on two different Pis. With it off, five 30-second drags had no gap over 50 ms (geerlingguy).
 - Preview, Calculator and an ordinary web video in Safari work with it off (geerlingguy).
 - Safari's built-in HLS player asks for it even for an unprotected stream: with the service on, Apple's HLS test
-  stream never started playing.
+  stream never started playing. With it off, that stream plays, on an Orange Pi 5 Plus (macOS 27.2.1). This concerns
+  streams with a master playlist, which is nearly all; a media playlist opened directly plays either way.
 
 Not known:
 
 - Why it exits with 92.
 - How protected video fails. Nobody has tried any. It shouldn't play with the service on or off, because the service
   quits before it can hand out a key.
-- Whether unprotected HLS in Safari behaves differently with the service off.
 
 New images have it off. On a running install (undo: add `--undo`; reboot after either):
 

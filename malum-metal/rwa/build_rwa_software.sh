@@ -12,7 +12,8 @@
 # MESA_SRC: meson setup -Dtools=panfrost -Dpanfrost-rust=false -Dllvm=enabled -Dmesa-clc=enabled
 # -Dprecomp-compiler=enabled -Dgallium-drivers= -Dvulkan-drivers= -Dplatforms= -Dglx=disabled
 #
-# Tools: ninja, and in PATH or a venv: meson, mako, pyyaml, packaging, ziglang 0.17.1 (pip).
+# Tools: ninja, llvm-as (or LLVM_AS=, LLVM 15 to 19), and in PATH or a venv: meson, mako, pyyaml, packaging,
+# ziglang 0.17.1 (pip).
 # MESA_SRC is Mesa dba445e0f6bb2e3c8b271dbe20f0bb782d1b920c with DarwinTV's tools/gpu/mesa-patches 0004 and 0006
 # applied and its tools/gpu/air copied to src/compiler/air (elkir0/darwintv, commit in ../air/build_air_host.sh; MIT)
 # with patches/0002-*.patch to patches/0009-*.patch applied to that, in this order, and for Mali those in
@@ -109,7 +110,8 @@ mapfile -t DEFS < <(ninja -C "$B" -t commands src/gallium/drivers/softpipe/libso
 CF=(-O2 -std=gnu11 -Wall -Wno-unused-function -Wno-unused-variable -Wno-unused-but-set-variable -fno-math-errno
     -fno-trapping-math "${RASTER_DEF[@]}" "${DEFS[@]}" "${INC[@]}")
 "$WORK/bin/zcc" "${CF[@]}" -c "$AIR/air_metal.c" -o "$WORK/obj/air_metal.o"
-"$WORK/bin/zcc" "${CF[@]}" -c "$HERE/malum_gpud.c" -o "$WORK/obj/malum_gpud.o"
+"${LLVM_AS:-llvm-as}" "$HERE/ycbcr_frag.ll" -o "$WORK/obj/ycbcr_frag.air"
+"$WORK/bin/zcc" "${CF[@]}" --embed-dir="$WORK/obj" -Wno-c23-extensions -c "$HERE/malum_gpud.c" -o "$WORK/obj/malum_gpud.o"
 LINK=("${LIBS[@]/#/$B/}" "${LLVM_LIBS[@]}" -L"$WORK/lib" -lz)
 if [ -n "${MALI_TOOLS:-}" ]; then
     "$WORK/bin/zcc" "${CF[@]}" -c "$MALI/malum_drm_mali.c" -o "$WORK/obj/malum_drm_mali.o"
