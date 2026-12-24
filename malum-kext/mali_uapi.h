@@ -109,7 +109,8 @@ struct mali_group_state {
 };
 
 struct mali_heap_create {
-    uint32_t vm, initial_chunk_count, chunk_size, pad;
+    uint32_t vm, initial_chunk_count, chunk_size;
+    uint32_t max_chunk_count; /* it grows up to this while a job runs; 0: not at all */
 };
 struct mali_heap {
     uint32_t handle, pad;

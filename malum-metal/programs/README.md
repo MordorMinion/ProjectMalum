@@ -47,6 +47,7 @@ They run on the board, after the driver was installed or with `MALUM_PROGRAM_DRI
 | `mtlstat` | Reading texels in a compute kernel |
 | `mtlpong` | Textures drawn into and read again within a command buffer; two threads that draw |
 | `planes` | The planes of video pictures and JPEGs as textures |
+| `mtlheap` | Two million triangles in a picture |
 | `mtlfetch` | Shaders that read the framebuffer, front faces, strips with restarts |
 | `regid` | Metal finds the device by its registry ID |
 | `cifilters` | 24 Core Image filters against the CPU's pictures: `MALUM_APP_METAL=0 cifilters ref FILE`, then `cifilters FILE` |

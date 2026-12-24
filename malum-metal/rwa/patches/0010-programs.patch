@@ -30,6 +30,19 @@ Why: programs other than WindowServer draw with this library too (../../programs
  };
  
  /* A texture, with the shape Metal asked for kept as it was given rather than as it was
+@@ -1716,9 +1720,9 @@
+       static const driOptionDescription panfrost_driconf[] = {
+ #include "panfrost/driinfo_panfrost.h"
+       };
+-      /* The MalumMali driver does not grow a tiler heap, so begin with a large one: 64 MiB. An option's
+-       * environment variable is its default for this process. */
+-      setenv("pan_csf_initial_chunks", "32", 0);
++      /* 8 MiB of tiler heap to begin with; it grows up to 128 MiB, and dozens of programs have one.
++       * An option's environment variable is its default for this process. */
++      setenv("pan_csf_initial_chunks", "4", 0);
+       driParseOptionInfo(&device->option_info, panfrost_driconf, ARRAY_SIZE(panfrost_driconf));
+       device->options_initialized = true;
+       struct pipe_screen_config config = {
 @@ -1822,6 +1826,10 @@
  void
  rwa_device_close(struct rwa_device *device)

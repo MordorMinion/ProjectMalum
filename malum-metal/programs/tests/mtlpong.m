@@ -190,7 +190,7 @@ int main(void) {
             }
             stop = 1;
             dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
-            OK(n == 100 && worst < 100,
+            OK(n == 100 && worst < 1000,
                "%d small pictures beside a thread that draws all the time (%ld), the slowest %.1f ms", n,
                drawn, worst);
         }

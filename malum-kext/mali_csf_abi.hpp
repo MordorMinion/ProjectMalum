@@ -44,11 +44,14 @@ struct StreamOutput {
     uint64_t wait_pointer;
     uint32_t wait_value, scoreboards, blocked_reason, wait_value_high, reserved2[6], fault, fatal;
     uint64_t fault_info, fatal_info;
+    uint32_t reserved3[10], heap_vt_start, heap_vt_end, reserved4, heap_frag_end;
+    uint64_t heap_address;
 };
 static_assert(__builtin_offsetof(GlobalInput, core_mask) == 0x18u &&
               __builtin_offsetof(GroupInput, suspend) == 0x40u);
 static_assert(__builtin_offsetof(StreamInput, ring_output) == 0x38u &&
-              __builtin_offsetof(StreamOutput, fault) == 0x80u);
+              __builtin_offsetof(StreamOutput, fault) == 0x80u &&
+              __builtin_offsetof(StreamOutput, heap_address) == 0xd0u);
 
 constexpr uint32_t kReqProgress = 1u << 1, kReqAlloc = 1u << 2, kReqPoweroff = 1u << 3, kReqPing = 1u << 8;
 constexpr uint32_t kStateMask = 7u, kStateStart = 1u, kStateSuspend = 2u, kStateResume = 3u,

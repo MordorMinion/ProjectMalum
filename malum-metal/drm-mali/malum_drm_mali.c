@@ -500,7 +500,7 @@ static struct mapping {
 } *g_mappings;
 static unsigned g_mapping_count;
 
-#define MAX_BUFFERS 16385         /* mali_state.hpp has 16384 */
+#define MAX_BUFFERS 32769         /* mali_state.hpp has 32768 */
 #define CACHED_OFFSET 0x40000000u /* beside the handle in a buffer's mmap offset: map it cached */
 static _Atomic uint8_t g_cached[MAX_BUFFERS];
 
@@ -900,7 +900,8 @@ static int ioctl_panthor(unsigned long request, void *arg) {
         return group_state(arg);
     case DRM_IOCTL_PANTHOR_TILER_HEAP_CREATE: {
         struct drm_panthor_tiler_heap_create *a = arg;
-        const struct mali_heap_create in = {a->vm_id, a->initial_chunk_count, a->chunk_size, 0};
+        const uint32_t most = a->max_chunks < 64 ? a->max_chunks : 64; /* what the service keeps track of */
+        const struct mali_heap_create in = {a->vm_id, a->initial_chunk_count, a->chunk_size, most};
         struct mali_heap heap = {0};
         const int ret = call(MALI_HEAP_CREATE, &in, sizeof in, &heap, sizeof heap);
         a->handle = heap.handle;

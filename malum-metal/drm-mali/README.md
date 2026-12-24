@@ -26,9 +26,10 @@ For the desktop, install `malum_gpud` as `/usr/local/malum/malum_gpud.mali` and 
 `gpud.plist`: `start-desktop.sh` uses them when the service is there, and the CPU daemon otherwise. Make
 `/usr/local/malum/cache-mali` first, owned by root.
 
-Limits: 32 command queue groups and 39 address spaces for all programs together. The firmware runs 8 groups at a time and
-the hardware has 7 address spaces to spare, so an idle group gives its place to one that has work. A tiler heap does not
-grow (64 MiB from the start; a frame with more geometry fails). No compute through `malum_gpud`.
+Limits: 128 command queue groups and 135 address spaces for all programs together. The firmware runs 8 groups at a time and
+the hardware has 7 address spaces to spare, so an idle group gives its place to one that has work. A tiler heap
+begins with 8 MiB and grows to 128 MiB, a chunk per millisecond at most: the driver has no interrupts and looks when a client
+that waits asks it to. No compute through `malum_gpud`.
 
 Of other processes' memory the GPU only reaches IOSurfaces: `MALI_BO_IMPORT` takes a surface's number and the process that
 made or uses it. The daemon draws the display's buffers that way, straight into WindowServer's memory. The kernel lets

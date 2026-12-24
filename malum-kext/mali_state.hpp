@@ -38,7 +38,7 @@ struct Vm {
 };
 struct Heap {
     uintptr_t owner;
-    uint32_t vm, slot, chunk_count, chunks[64];
+    uint32_t vm, slot, max_chunks, chunk_size, chunk_count, chunks[64];
     uint64_t first_va, chunk_stride;
 };
 struct Queue {
@@ -51,7 +51,9 @@ struct Group {
     uint32_t fatal; /* queues that will not run again */
     uint32_t slot;  /* 1 + the firmware's slot it has now, 0: parked, or not started yet */
     bool parked, privileged;
-    uint64_t used;
+    uint64_t used;          /* State::clock at its last use */
+    uint64_t since;         /* when it got its slot, in microseconds */
+    uint64_t seen, seen_at; /* the jobs done when last looked at, and since when */
     mali_group_create args;
     Block sync;
     uint64_t sync_va;
@@ -66,7 +68,7 @@ struct Place {
 
 /* The hardware has 8 address spaces, of which the MCU has one, and the firmware 8 slots for groups. Programs may have more:
  * who needs one takes that of a group that is idle, whose state the firmware saves. */
-constexpr uint32_t kBos = 16384u, kVms = 40u, kGroups = 32u, kHeaps = 64u, kImports = 512u;
+constexpr uint32_t kBos = 32768u, kVms = 136u, kGroups = 128u, kHeaps = 136u, kImports = 2048u;
 constexpr uint32_t kSpaces = 8u, kSlots = 8u;
 
 struct State {
