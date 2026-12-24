@@ -8,11 +8,17 @@
 
 #include "nvme_bcm2712.hpp"
 #include "boot_device.hpp"
+#include "device_memory.hpp"
+#include "nvme_host_memory.hpp"
+#include "nvme_io_slots.hpp"
 #include "nvme_smart_uc.hpp"
 #include "led_bcm2712.hpp"
 #include "malum_platform.hpp"
 #include "partition_map.hpp"
 #include "pcie_bcm2712.hpp"
+#include "pcie_link_wait.hpp"
+#include "quiesce_policy.hpp"
+#include "request_memory.hpp"
 #include "storage_props.hpp"
 #include "vma2_kpi.hpp"
 
@@ -54,24 +60,17 @@ inline constexpr uint32_t kAdminQDepth = 32u;
 inline constexpr uint32_t kIoQDepth = 64u;
 inline constexpr uint32_t kPrpPageSize = 4096u;
 inline constexpr uint32_t kMaxPrpListEntries = 512u;
+/* I/O commands in flight at once: an SQ of N entries holds N - 1. */
+inline constexpr uint32_t kIoSlots = kIoQDepth - 1u;
 inline constexpr uint32_t kBlkInstanceSize = 0x400u;
 inline constexpr uint32_t kProvInstanceSize = 0x200u;
 
 #ifndef MALUM_NVME_ONLY
 inline constexpr uint32_t kPcieStatusPhylinkup = (1u << 4);
 inline constexpr uint32_t kPcieStatusDlActive = (1u << 5);
+inline constexpr uint32_t kPciBusMaster = 1u << 2; /* PCI Command register */
 inline constexpr uint32_t kPcieCapLinkStatusOff = 0xBCu;
 #endif
-
-/* PCIe address of a host physical address. With MALUM_NVME_ONLY the root complex passes device addresses
- * through unchanged (register_nvme_at); the Raspberry Pi 5 uses the BCM2712 inbound window. */
-inline constexpr uint64_t nvme_dma(uint64_t phys) noexcept {
-#ifdef MALUM_NVME_ONLY
-    return phys;
-#else
-    return platform::phys_to_bcm2712_dma(phys);
-#endif
-}
 
 struct alignas(64) NvmeSqe {
     uint8_t opc;
@@ -119,17 +118,49 @@ struct QueuePair {
     uint8_t cq_phase;
 };
 
+/* Host memory buffer chunks stay allocated for the life of the driver (heap, inside
+ * NvmeDriver: ~6 KiB, no static RW). Free them only while the controller is not using them. */
+struct HostMemory {
+    platform::UncachedDmaRegion list;
+    platform::DeviceDmaRegion chunks[hmb::kMaxEntries];
+    uint32_t count;
+    uint64_t bytes;
+    bool enabled;
+
+    void release() noexcept {
+        for (uint32_t i = 0; i < count; ++i)
+            chunks[i].release();
+        list.release();
+        count = 0u;
+        bytes = 0ULL;
+        enabled = false;
+    }
+};
+
 struct NvmeDriver {
     bool online;
     bool needs_reset; /* a command timed out or completed out of order: queues are out of sync */
     IOLock *lock;
+    MmioRegion rc;
     MmioRegion bar0;
     uint32_t db_stride_bytes;
     uint32_t timeout_ms;
     QueuePair admin_q;
     QueuePair io_q;
     platform::UncachedDmaRegion scratch_dma;
-    platform::UncachedDmaRegion prp_list_dma;
+    platform::UncachedDmaRegion slot_pages; /* one 4 KiB page per I/O slot: its PRP list, or its DSM ranges */
+    slots::Table<kIoSlots> io;
+    /* When the last I/O completion was reaped, or the queue last went from idle to busy. */
+    uint64_t io_progress_us;
+    /* Up to io_poller_max waiters poll the CQ; the others sleep on their slot's entry here until a reap finds
+     * their command done. Threads waiting for a free slot sleep on io_free_waiters. All under the lock. */
+    uint32_t io_pollers;
+    /* 1 by default, so a 4-core Pi keeps one core busy however many threads wait. Boot-arg
+     * malum_nvme_pollers=N (1..kIoSlots) lets more poll, for machines where an XNU thread wakeup is slow. */
+    uint32_t io_poller_max;
+    uint8_t io_sleeping[kIoSlots];
+    uint32_t io_free_waiters;
+    HostMemory hmb;
     ControllerInfo info;
     uint8_t controller_id[smart::kIdentifySize];
     uint8_t namespace_id[smart::kIdentifySize];
@@ -218,12 +249,18 @@ void release_queue_pair(QueuePair &q) noexcept {
     q.depth = 0u;
 }
 
-void cleanup_driver(NvmeDriver *drv) noexcept {
+/* Frees everything, or nothing if the controller may still write to it. */
+void cleanup_driver(NvmeDriver *drv, DeviceDone done) noexcept {
     if (!drv) return;
+    if (!done) {
+        klog("[PI5-NVME] the controller cannot be stopped, keeping its memory\n");
+        return;
+    }
     release_queue_pair(drv->io_q);
     release_queue_pair(drv->admin_q);
-    drv->prp_list_dma.release();
+    drv->slot_pages.release();
     drv->scratch_dma.release();
+    drv->hmb.release();
     if (drv->lock) {
         kpi_IOLockFree(drv->lock);
         drv->lock = nullptr;
@@ -257,6 +294,9 @@ bool submit_sync_cmd(NvmeDriver &d, QueuePair &q, NvmeSqe cmd, uint64_t timeout_
         d.needs_reset = true;
         return false;
     }
+    /* The barrier in the loop comes before the phase bit is read. Without one after it, the CPU may have
+     * read the rest of the entry, or the data the command returned, before the controller wrote them. */
+    platform::dsb_ld();
 
     const uint32_t dw0 = cq[q.cq_head].dw0;
     const uint16_t cqe_cid = cq[q.cq_head].cid;
@@ -287,14 +327,32 @@ bool wait_csts_ready(NvmeDriver &d, bool expect_ready) noexcept {
     });
 }
 
+/* Ends the controller's access to host memory. Needed before memory it knows about is freed when it did not
+ * confirm a reset or a command: it may still be working on what it was given. A hung controller can ignore
+ * CC.EN, so the endpoint loses Bus Master as well. The read back completes only after the writes the drive
+ * had already sent. With the link down the drive cannot reach memory, and there is nothing to access. */
+DeviceDone stop_controller_dma(NvmeDriver &d) noexcept {
+#ifdef MALUM_NVME_ONLY
+    /* The bootloader's root complex is not ours to touch: the controller has to confirm the reset itself. */
+    d.bar0.wr32(kRegCc, 0u);
+    return DeviceDone::when(wait_csts_ready(d, false));
+#else
+    constexpr uint32_t kUp = kPcieStatusPhylinkup | kPcieStatusDlActive;
+    if ((d.rc.rd32(platform::kPcieMiscPcieStatus) & kUp) != kUp) return DeviceDone::when(true);
+    d.bar0.wr32(kRegCc, 0u);
+    pcie::ep_wr32(d.rc, 0x04u, pcie::ep_rd32(d.rc, 0x04u) & 0xFFFFu & ~kPciBusMaster);
+    return DeviceDone::when((pcie::ep_rd32(d.rc, 0x04u) & kPciBusMaster) == 0u);
+#endif
+}
+
 bool enable_controller_and_create_ioq(NvmeDriver &d) noexcept {
     d.bar0.wr32(kRegIntms, 0xFFFFFFFFu);
     d.bar0.wr32(kRegCc, 0u);
     if (!wait_csts_ready(d, false)) return false;
 
     reset_queue_indices(d.admin_q);
-    const uint64_t asq_dma = nvme_dma(d.admin_q.sq_dma.phys);
-    const uint64_t acq_dma = nvme_dma(d.admin_q.cq_dma.phys);
+    const uint64_t asq_dma = platform::phys_to_bcm2712_dma(d.admin_q.sq_dma.phys);
+    const uint64_t acq_dma = platform::phys_to_bcm2712_dma(d.admin_q.cq_dma.phys);
     d.bar0.wr32(kRegAqa, (kAdminQDepth - 1u) | ((kAdminQDepth - 1u) << 16));
     d.bar0.wr32(kRegAsqLo, static_cast<uint32_t>(asq_dma));
     d.bar0.wr32(kRegAsqHi, static_cast<uint32_t>(asq_dma >> 32));
@@ -313,14 +371,14 @@ bool enable_controller_and_create_ioq(NvmeDriver &d) noexcept {
     reset_queue_indices(d.io_q);
     NvmeSqe mk_cq{};
     mk_cq.opc = kAdminCreateIoCq;
-    mk_cq.prp1 = nvme_dma(d.io_q.cq_dma.phys);
+    mk_cq.prp1 = platform::phys_to_bcm2712_dma(d.io_q.cq_dma.phys);
     mk_cq.cdw10 = 1u | ((kIoQDepth - 1u) << 16);
     mk_cq.cdw11 = 1u;
     if (!submit_sync_cmd(d, d.admin_q, mk_cq, 1000000ULL)) return false;
 
     NvmeSqe mk_sq{};
     mk_sq.opc = kAdminCreateIoSq;
-    mk_sq.prp1 = nvme_dma(d.io_q.sq_dma.phys);
+    mk_sq.prp1 = platform::phys_to_bcm2712_dma(d.io_q.sq_dma.phys);
     mk_sq.cdw10 = 1u | ((kIoQDepth - 1u) << 16);
     mk_sq.cdw11 = 1u | (1u << 16);
     if (!submit_sync_cmd(d, d.admin_q, mk_sq, 1000000ULL)) return false;
@@ -328,10 +386,95 @@ bool enable_controller_and_create_ioq(NvmeDriver &d) noexcept {
     return true;
 }
 
+/* Offer the allocated host memory buffer (Set Features 0Dh). After a controller reset, MR tells
+ * the controller that the same buffer returns with its contents intact. */
+bool enable_host_memory(NvmeDriver &d, bool returning) noexcept {
+    auto &h = d.hmb;
+    if (!h.count) return false;
+    NvmeSqe cmd{};
+    cmd.opc = kAdminSetFeatures;
+    cmd.cdw10 = hmb::kFeatureId;
+    cmd.cdw11 = hmb::kEnable | (returning ? hmb::kReturn : 0u);
+    cmd.cdw12 = static_cast<uint32_t>(h.bytes / hmb::kPageSize); /* HSIZE */
+    const uint64_t list = platform::phys_to_bcm2712_dma(h.list.phys);
+    cmd.cdw13 = static_cast<uint32_t>(list);
+    cmd.cdw14 = static_cast<uint32_t>(list >> 32);
+    cmd.cdw15 = h.count; /* HMDLEC */
+    h.enabled = submit_sync_cmd(d, d.admin_q, cmd, 1000000ULL);
+    return h.enabled;
+}
+
+/* Allocate up to the planned size in the largest chunks available, halving the chunk size when
+ * contiguous memory runs short. Boot-arg pi5_nvme_hmb_mb=<MiB> changes the 128 MiB cap; 0 = off.
+ * The drive works without the buffer. False means that the controller no longer answers. */
+bool setup_host_memory(NvmeDriver &d) noexcept {
+    const auto &info = d.info;
+    uint32_t cap_mb = static_cast<uint32_t>(hmb::kDefaultCapBytes >> 20);
+    (void)kpi_PE_parse_boot_argn("pi5_nvme_hmb_mb", &cap_mb, sizeof(cap_mb));
+    const auto plan = hmb::plan(info.hmpre_pages, info.hmmin_pages, info.hmminds_pages, info.hmmaxd,
+                                uint64_t(cap_mb) << 20);
+    if (!plan.target) {
+        if (info.hmpre_pages)
+            klog("[PI5-NVME] HMB not offered (preferred %u pages, minimum %u, cap %u MiB)\n",
+                 info.hmpre_pages, info.hmmin_pages, cap_mb);
+        return true;
+    }
+    auto &h = d.hmb;
+    if (!h.list.alloc(hmb::kPageSize, hmb::kPageSize)) return true;
+    auto *entries = h.list.as<volatile hmb::Entry>();
+    for (uint64_t chunk = plan.largest; chunk >= plan.smallest; chunk /= 2u) {
+        while (h.bytes < plan.target && h.count < plan.entries) {
+            const uint64_t remaining = plan.target - h.bytes;
+            const uint64_t size = remaining < chunk ? remaining : chunk;
+            if (size < plan.smallest) break;
+            auto &region = h.chunks[h.count];
+            if (!region.alloc(static_cast<size_t>(size), hmb::kPageSize)) break;
+            entries[h.count].address = platform::phys_to_bcm2712_dma(region.phys);
+            entries[h.count].pages = static_cast<uint32_t>(size / hmb::kPageSize);
+            entries[h.count].reserved = 0u;
+            h.bytes += size;
+            ++h.count;
+        }
+        if (h.bytes >= plan.target || hmb::usable(h.bytes, plan)) break;
+        for (uint32_t i = 0; i < h.count; ++i)
+            h.chunks[i].release();
+        h.count = 0u;
+        h.bytes = 0ULL;
+    }
+    platform::dsb_st();
+    if (!hmb::usable(h.bytes, plan) || !enable_host_memory(d, false)) {
+        klog("[PI5-NVME] HMB unavailable (%llu of %llu MiB allocated)\n", h.bytes >> 20, plan.target >> 20);
+        /* A Set Features that timed out can still take effect. Reset the controller before the buffer goes. */
+        if (d.needs_reset && !enable_controller_and_create_ioq(d)) return false;
+        h.release();
+        return true;
+    }
+    d.info.hmb_bytes = h.bytes;
+    klog("[PI5-NVME] HMB enabled: %llu MiB in %u descriptors (preferred %llu MiB)\n", h.bytes >> 20, h.count,
+         (uint64_t(info.hmpre_pages) * hmb::kPageSize) >> 20);
+    return true;
+}
+
+/* Wakes every sleeping waiter whose command is done. */
+void wake_done_locked(NvmeDriver &d) noexcept {
+    for (uint32_t j = 0; j < kIoSlots; ++j) {
+        if (d.io_sleeping[j] && d.io.done(static_cast<int>(j))) {
+            d.io_sleeping[j] = 0u;
+            (void)kpi_thread_wakeup_prim(&d.io_sleeping[j], true, kThreadAwakened);
+        }
+    }
+}
+
 bool nvme_recover_controller_locked(NvmeDriver &d) noexcept {
     ++d.resets;
     klog("[PI5-NVME] Controller timeout/CFS detected; executing reset recovery #%u\n", d.resets);
-    const bool ok = enable_controller_and_create_ioq(d);
+    /* A controller reset disables the host memory buffer. Return the same one. */
+    const bool ok = enable_controller_and_create_ioq(d) && (!d.hmb.count || enable_host_memory(d, true));
+    /* The owners of the failed commands free their buffers. After a reset nothing in flight can complete, but
+     * a controller that did not confirm the reset could still write to them. */
+    if (!ok && !stop_controller_dma(d)) klog("[PI5-NVME] the controller cannot be stopped\n");
+    d.io.fail_issued();
+    wake_done_locked(d);
     if (!ok) {
         d.online = false;
         d.info.online = false;
@@ -340,16 +483,204 @@ bool nvme_recover_controller_locked(NvmeDriver &d) noexcept {
     return ok;
 }
 
-/* Run one I/O-queue command; if it leaves the queues out of sync (timeout, stray CQE, CFS),
- * reset the controller so later commands work. The failed command itself is never replayed. */
-bool submit_io_cmd_locked(NvmeDriver &d, const NvmeSqe &cmd, uint64_t timeout_us) noexcept {
-    if (!d.online) return false;
-    if (d.needs_reset && !nvme_recover_controller_locked(d)) return false;
-    const bool ok = submit_sync_cmd(d, d.io_q, cmd, timeout_us);
-    if (!ok && (d.needs_reset || (d.bar0.rd32(kRegCsts) & (1u << 1)) != 0u)) {
-        (void)nvme_recover_controller_locked(d);
+/* ---- I/O commands, several in flight. The lock covers slot state, the SQ tail and the CQ head, never a
+ * wait: each caller polls for its own commands and reaps every completion it finds, so the I/O path needs
+ * no interrupt and the drive sees up to kIoSlots commands at once. ---- */
+
+void reap_io_locked(NvmeDriver &d) noexcept {
+    QueuePair &q = d.io_q;
+    uint32_t strays = 0u;
+    const uint32_t n = slots::reap(q.cq_dma.as<volatile NvmeCqe>(), q.depth, q.cq_head, q.cq_phase, d.io,
+                                   strays, [] { platform::dsb_ld(); });
+    if (strays) {
+        d.io_errors += strays;
+        d.needs_reset = true; /* a CQE for no command in flight: the queues are out of sync */
     }
+    if (n) {
+        ring_cq_doorbell(d, q);
+        __atomic_store_n(&d.io_progress_us, now_usec(), __ATOMIC_RELAXED);
+        wake_done_locked(d);
+    }
+}
+
+/* Reaps if the next CQE looks posted; the unlocked peek is only a hint. */
+void poll_io(NvmeDriver &d) noexcept {
+    const QueuePair &q = d.io_q;
+    platform::dsb_ld();
+    if ((q.cq_dma.as<volatile NvmeCqe>()[q.cq_head].status & 1u) != q.cq_phase) return;
+    platform::ScopedIoLock guard(d.lock);
+    reap_io_locked(d);
+}
+
+inline void pause_io() noexcept {
+    for (int i = 0; i < 32; ++i)
+        __asm__ volatile("yield" ::: "memory");
+}
+
+/* A free slot; -1 if none is free, -2 once the drive is offline. */
+int try_acquire_slot(NvmeDriver &d) noexcept {
+    platform::ScopedIoLock guard(d.lock);
+    if (!d.online) return -2;
+    return d.io.try_acquire();
+}
+
+/* Called with the lock held; drops it and sleeps on chan for at most 1 ms, so a missed wakeup costs no more.
+ * The wait is queued before the lock is dropped, so a wakeup sent under the lock is never lost, and the
+ * woken thread doesn't take the lock again, as IOLockSleep would. */
+void unlock_and_sleep(NvmeDriver &d, void *chan) noexcept {
+    uint64_t now_abs = 0ULL, delta_abs = 0ULL;
+    kpi_clock_get_uptime(&now_abs);
+    kpi_nanoseconds_to_absolutetime(1000000ULL, &delta_abs);
+    const int w = kpi_assert_wait_deadline(chan, kThreadUnint, now_abs + delta_abs);
+    kpi_IOLockUnlock(d.lock);
+    if (w == kThreadWaiting) (void)kpi_thread_block(nullptr);
+}
+
+/* Only for a caller that holds no other slot, so the ones it waits for are released by others. */
+int acquire_slot(NvmeDriver &d) noexcept {
+    for (;;) {
+        kpi_IOLockLock(d.lock);
+        if (!d.online) {
+            kpi_IOLockUnlock(d.lock);
+            return -1;
+        }
+        const int i = d.io.try_acquire();
+        if (i >= 0) {
+            kpi_IOLockUnlock(d.lock);
+            return i;
+        }
+        __atomic_add_fetch(&d.io_free_waiters, 1u, __ATOMIC_RELAXED);
+        unlock_and_sleep(d, &d.io_free_waiters);
+        __atomic_sub_fetch(&d.io_free_waiters, 1u, __ATOMIC_RELAXED);
+    }
+}
+
+void release_slot(NvmeDriver &d, int i) noexcept {
+    platform::ScopedIoLock guard(d.lock);
+    d.io.release(i);
+    if (__atomic_load_n(&d.io_free_waiters, __ATOMIC_RELAXED))
+        (void)kpi_thread_wakeup_prim(&d.io_free_waiters, true, kThreadAwakened);
+}
+
+/* The page slot i owns, for its PRP list or DSM ranges. */
+inline volatile uint64_t *slot_page(NvmeDriver &d, int i) noexcept {
+    return reinterpret_cast<volatile uint64_t *>(d.slot_pages.uncached_va +
+                                                 static_cast<uintptr_t>(i) * kPrpPageSize);
+}
+inline uint64_t slot_page_dma(const NvmeDriver &d, int i) noexcept {
+    return platform::phys_to_bcm2712_dma(d.slot_pages.phys + static_cast<uint64_t>(i) * kPrpPageSize);
+}
+
+bool issue_io(NvmeDriver &d, int i, NvmeSqe cmd) noexcept {
+    platform::ScopedIoLock guard(d.lock);
+    if (d.needs_reset) (void)nvme_recover_controller_locked(d);
+    if (!d.online) return false;
+    QueuePair &q = d.io_q;
+    if (d.io.in_flight() == 0u) __atomic_store_n(&d.io_progress_us, now_usec(), __ATOMIC_RELAXED);
+    cmd.cid = d.io.issue(i);
+    mem_copy(const_cast<NvmeSqe *>(&q.sq_dma.as<volatile NvmeSqe>()[q.sq_tail]), &cmd, sizeof(NvmeSqe));
+    platform::dsb_st();
+    q.sq_tail = static_cast<uint16_t>((q.sq_tail + 1u) % q.depth);
+    ring_sq_doorbell(d, q);
+    return true;
+}
+
+/* Waits for slot i's command; true if it succeeded. It times out only after timeout_us with no I/O completion
+ * at all, so time spent queued behind other commands doesn't count, or after kIoMaxWaitUs in total. A timeout
+ * resets the controller, which ends every command in flight with kAborted. */
+inline constexpr uint64_t kIoMaxWaitUs = 30000000ULL;
+
+bool stalled(const NvmeDriver &d, uint64_t start, uint64_t timeout_us) noexcept {
+    const uint64_t now = now_usec();
+    const uint64_t progress = __atomic_load_n(&d.io_progress_us, __ATOMIC_RELAXED);
+    const uint64_t since = progress > start ? progress : start;
+    if (since >= now) return false; /* another waiter reaped after this one read the clock */
+    return now - since >= timeout_us || now - start >= kIoMaxWaitUs;
+}
+
+bool await_io(NvmeDriver &d, int i, uint64_t timeout_us) noexcept {
+    const uint64_t start = now_usec();
+    bool polling = false; /* this thread is the one that polls the CQ */
+    while (!d.io.done(i)) {
+        if (polling) {
+            poll_io(d);
+            if (d.io.done(i)) break;
+        } else {
+            kpi_IOLockLock(d.lock);
+            reap_io_locked(d);
+            if (d.io.done(i)) {
+                kpi_IOLockUnlock(d.lock);
+                break;
+            }
+            if (d.io_pollers < d.io_poller_max) {
+                ++d.io_pollers;
+                polling = true;
+                kpi_IOLockUnlock(d.lock);
+            } else {
+                d.io_sleeping[i] = 1u;
+                unlock_and_sleep(d, &d.io_sleeping[i]);
+                __atomic_store_n(&d.io_sleeping[i], 0u, __ATOMIC_RELAXED);
+                if (d.io.done(i)) break;
+            }
+        }
+        if (stalled(d, start, timeout_us)) {
+            platform::ScopedIoLock guard(d.lock);
+            reap_io_locked(d);
+            if (d.io.done(i)) break;
+            if (!stalled(d, start, timeout_us)) continue; /* another waiter reaped some just now */
+            ++d.io_errors;
+            klog("[PI5-NVME] I/O command 0x%x timed out\n", d.io.slots[i].cid);
+            (void)nvme_recover_controller_locked(d);
+            break;
+        }
+        if (polling) pause_io();
+    }
+    if (polling) { /* hand the CQ to a waiter whose command is still in flight */
+        platform::ScopedIoLock guard(d.lock);
+        --d.io_pollers;
+        for (uint32_t j = 0; j < kIoSlots; ++j) {
+            if (d.io_sleeping[j] && !d.io.done(static_cast<int>(j))) {
+                (void)kpi_thread_wakeup_prim(&d.io_sleeping[j], true, kThreadAwakened);
+                break;
+            }
+        }
+    }
+    const uint16_t st = d.io.slots[i].status;
+    if (st != 0u && st != slots::kAborted) {
+        ++d.io_errors;
+        if ((d.bar0.rd32(kRegCsts) & (1u << 1)) != 0u) d.needs_reset = true; /* CFS */
+    }
+    return st == 0u;
+}
+
+/* A controller reset ended slot i's command before it completed. */
+inline bool aborted(const NvmeDriver &d, int i) noexcept {
+    return d.io.slots[i].status == slots::kAborted;
+}
+
+/* One command without data in its own slot: flush, or DSM with ranges written by fill(page). Both are
+ * idempotent, so one a reset aborted is issued once more. */
+template <typename Fill> bool run_io(NvmeDriver &d, NvmeSqe cmd, uint64_t timeout_us, Fill &&fill) noexcept {
+    const int i = acquire_slot(d);
+    if (i < 0) return false;
+    fill(slot_page(d, i), slot_page_dma(d, i), cmd);
+    bool ok = issue_io(d, i, cmd) && await_io(d, i, timeout_us);
+    if (!ok && aborted(d, i) && d.online) ok = issue_io(d, i, cmd) && await_io(d, i, timeout_us);
+    release_slot(d, i);
     return ok;
+}
+
+/* Waits until no I/O command is in flight, as before a shutdown notification. */
+void drain_io(NvmeDriver &d, uint64_t timeout_us) noexcept {
+    const uint64_t start = now_usec();
+    for (;;) {
+        {
+            platform::ScopedIoLock guard(d.lock);
+            reap_io_locked(d);
+            if (d.io.in_flight() == 0u || now_usec() - start >= timeout_us) return;
+        }
+        pause_io();
+    }
 }
 
 bool submit_admin_cmd_locked(NvmeDriver &d, const NvmeSqe &cmd, uint64_t timeout_us,
@@ -366,7 +697,7 @@ bool submit_admin_cmd_locked(NvmeDriver &d, const NvmeSqe &cmd, uint64_t timeout
 bool nvme_identify_and_smart(NvmeDriver &d) noexcept {
     NvmeSqe id_ctrl{};
     id_ctrl.opc = kAdminIdentify;
-    id_ctrl.prp1 = nvme_dma(d.scratch_dma.phys);
+    id_ctrl.prp1 = platform::phys_to_bcm2712_dma(d.scratch_dma.phys);
     id_ctrl.cdw10 = 1u;
     if (!submit_sync_cmd(d, d.admin_q, id_ctrl, 2000000ULL)) return false;
 
@@ -378,6 +709,8 @@ bool nvme_identify_and_smart(NvmeDriver &d) noexcept {
     const uint8_t mdts = ctrl[77u];
     d.info.hmpre_pages = read_le32(ctrl + 272u);
     d.info.hmmin_pages = read_le32(ctrl + 276u);
+    d.info.hmminds_pages = read_le32(ctrl + 332u);
+    d.info.hmmaxd = read_le16(ctrl + 336u);
     const uint16_t oncs = read_le16(ctrl + 520u);
     const uint8_t vwc = ctrl[525u];
     d.info.supports_trim = (oncs & (1u << 2)) != 0u;
@@ -389,7 +722,7 @@ bool nvme_identify_and_smart(NvmeDriver &d) noexcept {
     NvmeSqe id_ns{};
     id_ns.opc = kAdminIdentify;
     id_ns.nsid = 1u;
-    id_ns.prp1 = nvme_dma(d.scratch_dma.phys);
+    id_ns.prp1 = platform::phys_to_bcm2712_dma(d.scratch_dma.phys);
     id_ns.cdw10 = 0u;
     if (!submit_sync_cmd(d, d.admin_q, id_ns, 2000000ULL)) return false;
 
@@ -405,7 +738,7 @@ bool nvme_identify_and_smart(NvmeDriver &d) noexcept {
     NvmeSqe smart_cmd{};
     smart_cmd.opc = kAdminGetLogPage;
     smart_cmd.nsid = 0xFFFFFFFFu;
-    smart_cmd.prp1 = nvme_dma(d.scratch_dma.phys);
+    smart_cmd.prp1 = platform::phys_to_bcm2712_dma(d.scratch_dma.phys);
     smart_cmd.cdw10 = 0x02u | (127u << 16);
     if (submit_sync_cmd(d, d.admin_q, smart_cmd, 1000000ULL)) {
         platform::dsb_ld();
@@ -433,7 +766,7 @@ bool sample_health_locked(NvmeDriver &d, uint64_t timeout_us, bool &refreshed_ou
             NvmeSqe smart_cmd{};
             smart_cmd.opc = kAdminGetLogPage;
             smart_cmd.nsid = 0xFFFFFFFFu;
-            smart_cmd.prp1 = nvme_dma(d.scratch_dma.phys);
+            smart_cmd.prp1 = platform::phys_to_bcm2712_dma(d.scratch_dma.phys);
             smart_cmd.cdw10 = 0x02u | (127u << 16);
             if (!submit_admin_cmd_locked(d, smart_cmd, timeout_us)) return nullptr;
             platform::dsb_ld();
@@ -458,35 +791,80 @@ void publish_smart_props(IOService *prov, const SmartHealth &s) noexcept {
     kpi_IORegistryEntry_setPropU64(prov, "SMARTMediaErrors", s.media_errors, 64u);
 }
 
-/* Explicit ARM64 cache maintenance on host block buffer before WRITE and after READ. It goes through the
- * kernel's permanent mapping of RAM: mapping the descriptor for every command costs up to 20 ms for
- * file-backed pages. The caches are physically tagged, so any mapping of the page reaches its lines. */
-void cache_sync_md_slice(IOMemoryDescriptor *md, uint64_t offset, uint64_t bytes) noexcept {
-    if (!md) return;
-    while (bytes > 0ULL) {
-        uint64_t seg_len = 0ULL;
-        const uint64_t pa = kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(md, offset, &seg_len, 0u);
-        if (pa == 0ULL || seg_len == 0ULL) return; /* the PRP loop fails the command for the same reason */
-        /* Page by page: neighbouring physical pages need not be neighbours in the mapping. */
-        uint64_t len = kHostPageSize - (pa & (kHostPageSize - 1u));
-        if (len > seg_len) len = seg_len;
-        if (len > bytes) len = bytes;
-        cpu_cache_clean_inv(reinterpret_cast<void *>(kpi_ml_static_ptovirt(pa)), static_cast<size_t>(len));
-        offset += len;
-        bytes -= len;
-    }
-}
+#ifndef MALUM_NVME_ONLY
+/* Kernel mapping of a block request's buffer for ARM64 cache maintenance.
+ * Map the descriptor once per request, not once per controller transfer:
+ * the cluster layer sends writes of up to 64 MiB, and mapping the whole
+ * descriptor for each MDTS-sized command dominated the write path
+ * (~30 MB/s before, ~390 MB/s after on a Phison E13 at Gen 3 x1). */
+struct BufferMapping {
+    IOMemoryMap *map = nullptr;
+    uintptr_t va = 0u;
+    uint64_t length = 0ULL;
 
-bool nvme_rw_chunk_locked(NvmeDriver &d, IOMemoryDescriptor *md, uint64_t md_offset, uint64_t lba,
-                          uint32_t nblocks, bool is_write) noexcept {
+    explicit BufferMapping(IOMemoryDescriptor *md) noexcept {
+        if (!md || !(map = kpi_IOMemoryDescriptor_map(md, 0u))) return;
+        va = kpi_IOMemoryMap_getVirtualAddress(map);
+        length = va ? kpi_IOMemoryDescriptor_getLength(md) : 0ULL;
+    }
+    ~BufferMapping() { unmap(); }
+    /* Call this before completing the request: its owner may then free the pages, and XNU panics
+     * (pmap_recycle_page) when a freed page is still mapped. */
+    void unmap() noexcept {
+        if (map) kpi_OSObject_release(reinterpret_cast<const OSObject *>(map));
+        map = nullptr;
+        va = 0u;
+    }
+    BufferMapping(const BufferMapping &) = delete;
+    BufferMapping &operator=(const BufferMapping &) = delete;
+
+    /* Clean dirty lines before DMA WRITE, or evict stale lines around DMA READ. */
+    void sync(uint64_t offset, uint64_t bytes) const noexcept {
+        if (!va || bytes == 0ULL || offset >= length) return;
+        const uint64_t avail = length - offset;
+        cpu_cache_clean_inv(reinterpret_cast<void *>(va + static_cast<uintptr_t>(offset)),
+                            static_cast<size_t>(bytes < avail ? bytes : avail));
+    }
+};
+#else
+/* Cache maintenance for a block request's buffer through the kernel's permanent mapping of RAM. Mapping the
+ * descriptor costs up to 20 ms for file-backed pages (measured on the RK3588). The caches are physically
+ * tagged, so any mapping of the page reaches its lines. */
+struct BufferMapping {
+    IOMemoryDescriptor *md;
+    bool va; /* as in the version above: whether sync() does anything */
+
+    explicit BufferMapping(IOMemoryDescriptor *buffer) noexcept : md(buffer), va(buffer != nullptr) {}
+    void unmap() noexcept { va = false; }
+    BufferMapping(const BufferMapping &) = delete;
+    BufferMapping &operator=(const BufferMapping &) = delete;
+
+    void sync(uint64_t offset, uint64_t bytes) const noexcept {
+        while (va && bytes > 0ULL) {
+            uint64_t seg_len = 0ULL;
+            const uint64_t pa = request_memory::segment(md, offset, &seg_len);
+            if (pa == 0ULL || seg_len == 0ULL) return; /* start_rw() fails the request for the same reason */
+            /* Page by page: neighbouring physical pages need not be neighbours in the mapping. */
+            uint64_t len = kHostPageSize - (pa & (kHostPageSize - 1u));
+            if (len > seg_len) len = seg_len;
+            if (len > bytes) len = bytes;
+            cpu_cache_clean_inv(reinterpret_cast<void *>(kpi_ml_static_ptovirt(pa)), static_cast<size_t>(len));
+            offset += len;
+            bytes -= len;
+        }
+    }
+};
+#endif
+
+/* Issues, in slot i, one read or write of bytes [md_offset, md_offset + bytes) of md at lba, with that
+ * slot's page as its PRP list. The caller maintains the cache. */
+bool start_rw(NvmeDriver &d, int i, IOMemoryDescriptor *md, uint64_t md_offset, uint64_t lba,
+              uint64_t total_bytes, bool is_write) noexcept {
+    const uint64_t nblocks = total_bytes / d.info.sector_bytes;
     if (nblocks == 0u || lba >= d.info.total_blocks || nblocks > (d.info.total_blocks - lba)) return false;
-    const uint64_t total_bytes = static_cast<uint64_t>(nblocks) * d.info.sector_bytes;
     if (total_bytes > d.info.max_transfer_bytes) return false;
 
-    /* Flush dirty CPU lines before DMA WRITE (or evict stale lines before DMA READ) */
-    cache_sync_md_slice(md, md_offset, total_bytes);
-
-    auto *prp_list = d.prp_list_dma.as<volatile uint64_t>();
+    auto *prp_list = slot_page(d, i);
     uint64_t prp1 = 0ULL;
     uint64_t prp2 = 0ULL;
     uint32_t list_count = 0u;
@@ -494,8 +872,7 @@ bool nvme_rw_chunk_locked(NvmeDriver &d, IOMemoryDescriptor *md, uint64_t md_off
 
     while (done < total_bytes) {
         uint64_t seg_len = 0ULL;
-        const uint64_t pa =
-            kpi_IOGeneralMemoryDescriptor_getPhysicalSegment(md, md_offset + done, &seg_len, 0u);
+        const uint64_t pa = request_memory::segment(md, md_offset + done, &seg_len);
         if (pa == 0ULL || seg_len == 0ULL) return false;
 
         uint64_t rem_seg = seg_len;
@@ -509,7 +886,7 @@ bool nvme_rw_chunk_locked(NvmeDriver &d, IOMemoryDescriptor *md, uint64_t md_off
              * boundary, or the controller would read/write past it into the wrong memory. */
             if (done + chunk < total_bytes && ((cur_pa + chunk) & (kPrpPageSize - 1u)) != 0ULL) return false;
 
-            const uint64_t dma_addr = nvme_dma(cur_pa);
+            const uint64_t dma_addr = platform::phys_to_bcm2712_dma(cur_pa);
             if (done == 0ULL) {
                 prp1 = dma_addr;
             } else {
@@ -527,7 +904,7 @@ bool nvme_rw_chunk_locked(NvmeDriver &d, IOMemoryDescriptor *md, uint64_t md_off
         prp2 = prp_list[0];
     } else if (list_count > 1u) {
         platform::dsb_st();
-        prp2 = nvme_dma(d.prp_list_dma.phys);
+        prp2 = slot_page_dma(d, i);
     }
 
     NvmeSqe io{};
@@ -537,24 +914,8 @@ bool nvme_rw_chunk_locked(NvmeDriver &d, IOMemoryDescriptor *md, uint64_t md_off
     io.prp2 = prp2;
     io.cdw10 = static_cast<uint32_t>(lba & 0xFFFFFFFFULL);
     io.cdw11 = static_cast<uint32_t>(lba >> 32);
-    io.cdw12 = nblocks - 1u;
-
-    bool ok = submit_io_cmd_locked(d, io, 5000000ULL);
-    if (!ok && !is_write && d.online) {
-        /* Reads are idempotent: retry once (after any reset above). Failed writes are never replayed. */
-        ok = submit_io_cmd_locked(d, io, 5000000ULL);
-    }
-    if (!is_write) {
-        cache_sync_md_slice(md, md_offset, total_bytes);
-    }
-    if (ok) {
-        if (is_write) {
-            ++d.write_ops;
-        } else {
-            ++d.read_ops;
-        }
-    }
-    return ok;
+    io.cdw12 = static_cast<uint32_t>(nblocks - 1u);
+    return issue_io(d, i, io);
 }
 
 /* =========================================================================
@@ -589,11 +950,11 @@ IOReturn blk_doLockUnlockMedia(void *, bool) noexcept {
 }
 IOReturn blk_doSynchronizeCache(void *) noexcept {
     if (!g_nvme || !g_nvme->online) return kIOReturnNotReady;
-    platform::ScopedIoLock guard(g_nvme->lock);
     NvmeSqe fl{};
     fl.opc = kIoFlush;
     fl.nsid = 1u;
-    return submit_io_cmd_locked(*g_nvme, fl, 5000000ULL) ? kIOReturnSuccess : kIOReturnIOError;
+    const bool ok = run_io(*g_nvme, fl, 5000000ULL, [](volatile uint64_t *, uint64_t, NvmeSqe &) noexcept {});
+    return ok ? kIOReturnSuccess : kIOReturnIOError;
 }
 const char *blk_getVendor(void *) noexcept {
     return "NVMe";
@@ -684,37 +1045,200 @@ IOReturn blk_doSynchronize(void *self, uint64_t, uint64_t, uint32_t) noexcept {
     return blk_doSynchronizeCache(self);
 }
 
+/* =========================================================================
+ * TRIM: Dataset Management, Deallocate. IOBlockStorageDriver calls doUnmap
+ * only when the device publishes IOStorageFeatures { Unmap = true }.
+ * ========================================================================= */
+struct IOBlockStorageDeviceExtent {
+    uint64_t blockStart;
+    uint64_t blockCount;
+};
+
+/* One DSM range covers at most 2^32-1 blocks; one 4 KiB scratch page holds 256 ranges. */
+inline constexpr uint32_t kDsmMaxRanges = kPrpPageSize / sizeof(NvmeDsmRange);
+inline constexpr uint64_t kDsmMaxRangeBlocks = 0xFFFFFFFFULL;
+
+/* Pack every extent into as few DSM commands as possible (Pectin issues one per extent). Each command's
+ * ranges go straight into its slot's own page. */
+IOReturn blk_doUnmap(void *, IOBlockStorageDeviceExtent *extents, uint32_t extentsCount, uint32_t) noexcept {
+    if (!g_nvme || !g_nvme->online) return kIOReturnNotReady;
+    if (!g_nvme->info.supports_trim) return kIOReturnUnsupported;
+    if (!extents || extentsCount == 0u) return kIOReturnSuccess;
+    NvmeDriver &d = *g_nvme;
+    const uint64_t total = d.info.total_blocks;
+    for (uint32_t i = 0u; i < extentsCount; ++i) {
+        const uint64_t start = extents[i].blockStart;
+        const uint64_t count = extents[i].blockCount;
+        if (start >= total || count > total - start) return kIOReturnBadArgument;
+    }
+
+    uint32_t e = 0u;
+    uint64_t lba = extents[0].blockStart, left = extents[0].blockCount;
+    for (;;) {
+        while (left == 0ULL && ++e < extentsCount) { /* empty extents send nothing */
+            lba = extents[e].blockStart;
+            left = extents[e].blockCount;
+        }
+        if (e >= extentsCount) break;
+        uint32_t used = 0u;
+        NvmeSqe dsm{};
+        dsm.opc = kIoDsm;
+        dsm.nsid = 1u;
+        dsm.cdw11 = (1u << 2); /* AD: attribute - deallocate */
+        const bool ok = run_io(
+            d, dsm, 5000000ULL, [&](volatile uint64_t *page, uint64_t page_dma, NvmeSqe &cmd) noexcept {
+                auto *ranges = reinterpret_cast<volatile NvmeDsmRange *>(page);
+                while (e < extentsCount && used < kDsmMaxRanges) {
+                    if (left == 0ULL) {
+                        if (++e < extentsCount) {
+                            lba = extents[e].blockStart;
+                            left = extents[e].blockCount;
+                        }
+                        continue;
+                    }
+                    const uint64_t n = left > kDsmMaxRangeBlocks ? kDsmMaxRangeBlocks : left;
+                    ranges[used].cattr = 0u;
+                    ranges[used].nlb = static_cast<uint32_t>(n); /* range length is not 0's based */
+                    ranges[used].slba = lba;
+                    ++used;
+                    lba += n;
+                    left -= n;
+                }
+                platform::dsb_st();
+                cmd.prp1 = page_dma;
+                cmd.cdw10 = used - 1u; /* NR is 0's based; used >= 1, since left > 0 on entry */
+            });
+        if (!ok) return kIOReturnIOError;
+        platform::ScopedIoLock guard(d.lock);
+        ++d.trim_ops;
+    }
+    return kIOReturnSuccess;
+}
+
+IOReturn blk_doDiscard(void *self, uint64_t block, uint64_t nblks) noexcept {
+    IOBlockStorageDeviceExtent extent{block, nblks};
+    return blk_doUnmap(self, &extent, 1u, 0u);
+}
+
+/* Reads or writes nblks blocks at block straight from or into buffer. moved is what the drive transferred. */
+IOReturn direct_rw(NvmeDriver &d, IOMemoryDescriptor *buffer, uint64_t block, uint64_t nblks, bool is_write,
+                   uint64_t &moved) noexcept {
+    const uint32_t max_blks_per_cmd = d.info.max_transfer_bytes / d.info.sector_bytes;
+    /* Up to kWindow commands of this request in flight. The cache is maintained once for the whole buffer:
+     * cleaned before any DMA, and for reads invalidated again once every command has completed. */
+    constexpr uint32_t kWindow = 16u;
+    const uint64_t sb = d.info.sector_bytes;
+    BufferMapping mapping(buffer);
+    /* Without a mapping there is no cache maintenance: a write would store stale memory, and a read would be
+     * overwritten by dirty lines later. */
+    if (nblks != 0u && !mapping.va) return kIOReturnNoMemory;
+    mapping.sync(0u, nblks * sb);
+
+    int win_slot[kWindow];
+    uint64_t win_blk[kWindow], win_cnt[kWindow];
+    uint32_t head = 0u, used = 0u;
+    uint64_t next = 0ULL, good_until = nblks; /* blocks before the first failed command */
+    auto finish_oldest = [&]() noexcept {
+        const uint32_t k = head;
+        head = (head + 1u) % kWindow;
+        --used;
+        bool ok = await_io(d, win_slot[k], 5000000ULL);
+        /* Retry once: a read after any error, a write only when a reset aborted it, as it then never completed. */
+        if (!ok && d.online && (!is_write || aborted(d, win_slot[k]))) {
+            ok = start_rw(d, win_slot[k], buffer, win_blk[k] * sb, block + win_blk[k], win_cnt[k] * sb,
+                          is_write) &&
+                 await_io(d, win_slot[k], 5000000ULL);
+        }
+        release_slot(d, win_slot[k]);
+        if (ok) {
+            platform::ScopedIoLock guard(d.lock);
+            if (is_write)
+                ++d.write_ops;
+            else
+                ++d.read_ops;
+        } else if (win_blk[k] < good_until) {
+            good_until = win_blk[k];
+        }
+    };
+    while (next < nblks && good_until == nblks) {
+        if (used == kWindow) finish_oldest();
+        int i = try_acquire_slot(d);
+        if (i == -1) { /* none free: finish one of ours, or wait for other callers to finish theirs */
+            if (used > 0u) {
+                finish_oldest();
+                continue;
+            }
+            i = acquire_slot(d);
+        }
+        const uint64_t cnt = (nblks - next) > max_blks_per_cmd ? max_blks_per_cmd : nblks - next;
+        if (i < 0 || !start_rw(d, i, buffer, next * sb, block + next, cnt * sb, is_write)) {
+            if (i >= 0) release_slot(d, i);
+            good_until = next;
+            break;
+        }
+        const uint32_t k = (head + used) % kWindow;
+        win_slot[k] = i;
+        win_blk[k] = next;
+        win_cnt[k] = cnt;
+        ++used;
+        next += cnt;
+    }
+    while (used > 0u)
+        finish_oldest();
+    if (!is_write) mapping.sync(0u, nblks * sb);
+
+    moved = good_until * sb;
+    return good_until == nblks ? kIOReturnSuccess : kIOReturnIOError;
+}
+
+/* The same through a buffer of our own, for a request whose memory the drive can't be pointed at. */
+IOReturn bounced_rw(NvmeDriver &d, IOMemoryDescriptor *buffer, uint64_t block, uint64_t nblks, bool is_write,
+                    uint64_t &moved) noexcept {
+    const uint64_t sb = d.info.sector_bytes;
+    const uint64_t total = nblks * sb;
+    const uint64_t step = total < d.info.max_transfer_bytes ? total : d.info.max_transfer_bytes / sb * sb;
+    auto *own = kpi_IOBufferMemoryDescriptor_withOptions(kIODirectionInOut, step, 4096u);
+    if (!own) return kIOReturnNoMemory;
+    auto *md = reinterpret_cast<IOMemoryDescriptor *>(own);
+    void *bytes = kpi_IOBufferMemoryDescriptor_getBytesNoCopy(own);
+    IOReturn st = kIOReturnNoMemory;
+    if (bytes && kpi_IOGeneralMemoryDescriptor_prepare(md, kIODirectionInOut) == kIOReturnSuccess) {
+        st = kIOReturnSuccess;
+        while (moved < total && st == kIOReturnSuccess) {
+            const uint64_t n = total - moved < step ? total - moved : step;
+            uint64_t part = 0ULL;
+            if (is_write && kpi_IOMemoryDescriptor_readBytes(buffer, moved, bytes, n) != n) {
+                st = kIOReturnIOError;
+                break;
+            }
+            st = direct_rw(d, md, block + moved / sb, n / sb, is_write, part);
+            if (!is_write && kpi_IOMemoryDescriptor_writeBytes(buffer, moved, bytes, part) != part) {
+                st = kIOReturnIOError;
+                break;
+            }
+            moved += part;
+        }
+        kpi_IOGeneralMemoryDescriptor_complete(md, kIODirectionInOut);
+    }
+    kpi_OSObject_release(reinterpret_cast<const OSObject *>(own));
+    return st;
+}
+
 IOReturn blk_doAsyncReadWrite(void *, IOMemoryDescriptor *buffer, uint64_t block, uint64_t nblks,
                               IOStorageAttributes *, IOStorageCompletion *completion) noexcept {
     if (!g_nvme || !g_nvme->online || !buffer) return kIOReturnBadArgument;
-    const IODirection dir = kpi_IOMemoryDescriptor_getDirection(buffer);
-    const bool is_write = (dir == kIODirectionOut);
-    const uint32_t max_blks_per_cmd = g_nvme->info.max_transfer_bytes / g_nvme->info.sector_bytes;
-    if (max_blks_per_cmd == 0u) return kIOReturnIOError;
+    NvmeDriver &d = *g_nvme;
+    const bool is_write = kpi_IOMemoryDescriptor_getDirection(buffer) == kIODirectionOut;
+    if (d.info.max_transfer_bytes < d.info.sector_bytes) return kIOReturnIOError;
 
     led::activity();
-    uint64_t done_blks = 0ULL;
-    bool ok = true;
-    {
-        platform::ScopedIoLock guard(g_nvme->lock);
-        while (done_blks < nblks) {
-            const uint32_t chunk = ((nblks - done_blks) > max_blks_per_cmd)
-                                       ? max_blks_per_cmd
-                                       : static_cast<uint32_t>(nblks - done_blks);
-            if (!nvme_rw_chunk_locked(*g_nvme, buffer, done_blks * g_nvme->info.sector_bytes,
-                                      block + done_blks, chunk, is_write)) {
-                ok = false;
-                break;
-            }
-            done_blks += chunk;
-        }
-    }
-
-    const uint64_t bytes = done_blks * g_nvme->info.sector_bytes;
-    const IOReturn st = ok ? kIOReturnSuccess : kIOReturnIOError;
-    if (completion && completion->action) {
-        completion->action(completion->target, completion->parameter, st, bytes);
-    }
+    uint64_t moved = 0ULL;
+    IOReturn st = request_memory::has_segments(buffer) ? direct_rw(d, buffer, block, nblks, is_write, moved)
+                                                       : kIOReturnNoMemory;
+    if (st == kIOReturnNoMemory && nblks != 0u) st = bounced_rw(d, buffer, block, nblks, is_write, moved);
+    if (st == kIOReturnNoMemory && moved == 0ULL) return st;
+    if (completion && completion->action)
+        completion->action(completion->target, completion->parameter, st, moved);
     return kIOReturnSuccess;
 }
 
@@ -728,7 +1252,7 @@ storage::gpt::Partitions probe_nvme_partitions(NvmeDriver &d) noexcept {
             NvmeSqe cmd{};
             cmd.opc = kIoRead;
             cmd.nsid = 1u;
-            cmd.prp1 = nvme_dma(d.scratch_dma.phys);
+            cmd.prp1 = platform::phys_to_bcm2712_dma(d.scratch_dma.phys);
             cmd.cdw10 = static_cast<uint32_t>(lba & 0xFFFFFFFFULL);
             cmd.cdw11 = static_cast<uint32_t>(lba >> 32);
             cmd.cdw12 = blocks - 1u;
@@ -767,46 +1291,76 @@ bool read_temperature_millic(uint32_t *out_millic) noexcept {
 }
 
 bool trim_range(uint64_t start_lba, uint32_t block_count) noexcept {
-    if (!g_nvme || !g_nvme->online || !g_nvme->info.supports_trim || block_count == 0u) return false;
-    if (start_lba >= g_nvme->info.total_blocks || block_count > (g_nvme->info.total_blocks - start_lba)) {
+    if (block_count == 0u) return false;
+    return blk_doDiscard(nullptr, start_lba, block_count) == kIOReturnSuccess;
+}
+
+/* Normal shutdown notification before the board resets or powers off. Clearing `online` under the
+ * driver lock makes every later request fail fast instead of reaching a controller that is shutting
+ * down; the I/O commands already in flight are then drained (up to 2 s). The controller then flushes its
+ * volatile state and reports CSTS.SHST = complete, which is what keeps the SMART unsafe-shutdown
+ * count from climbing on every reboot. */
+bool shutdown_notify() noexcept {
+    if (!g_nvme) return false;
+    NvmeDriver &d = *g_nvme;
+    {
+        platform::ScopedIoLock guard(d.lock);
+        if (!d.online) return false;
+        d.online = false; /* no new commands; the ones in flight finish below */
+        d.info.online = false;
+    }
+    drain_io(d, 2000000ULL);
+    platform::ScopedIoLock guard(d.lock);
+
+    const uint32_t csts = d.bar0.rd32(kRegCsts);
+    if (csts == 0xFFFFFFFFu || (csts & 1u) == 0u) {
+        klog("[PI5-NVME] shutdown: controller not ready (CSTS=0x%08x), skipping notification\n", csts);
         return false;
     }
-    platform::ScopedIoLock guard(g_nvme->lock);
-    auto *rng = g_nvme->scratch_dma.as<NvmeDsmRange>();
-    rng->cattr = 0u;
-    rng->nlb = block_count;
-    rng->slba = start_lba;
-    platform::dsb_st();
+    const uint32_t rtd3e = read_le32(d.controller_id + quiesce::kNvmeIdRtd3eOffset);
+    const uint32_t timeout_ms = quiesce::nvme_shutdown_timeout_ms(rtd3e);
+    const uint64_t t0 = now_usec();
+    d.bar0.wr32(kRegCc, quiesce::nvme_cc_with_shutdown(d.bar0.rd32(kRegCc)));
+    platform::dsb_sy();
+    const bool done =
+        platform::wait_us_until(static_cast<uint64_t>(timeout_ms) * 1000ULL, 1000u, [&]() noexcept {
+            return quiesce::nvme_shutdown_complete(d.bar0.rd32(kRegCsts));
+        });
+    const uint32_t took_ms = static_cast<uint32_t>((now_usec() - t0) / 1000ULL);
+    klog("[PI5-NVME] shutdown notification %s in %u ms (CSTS=0x%08x RTD3E=%u us limit=%u ms)\n",
+         done ? "complete" : "TIMED OUT", took_ms, d.bar0.rd32(kRegCsts), rtd3e, timeout_ms);
+    return done;
+}
 
-    NvmeSqe dsm{};
-    dsm.opc = kIoDsm;
-    dsm.nsid = 1u;
-    dsm.prp1 = nvme_dma(g_nvme->scratch_dma.phys);
-    dsm.cdw10 = 0u;
-    dsm.cdw11 = (1u << 2);
-    const bool ok = submit_io_cmd_locked(*g_nvme, dsm, 5000000ULL);
-    if (ok) ++g_nvme->trim_ops;
-    return ok;
+/* Starts the controller. On failure the driver is freed, after the controller has lost access to it. */
+bool start_controller(NvmeDriver *drv) noexcept {
+    if (enable_controller_and_create_ioq(*drv) && nvme_identify_and_smart(*drv) && setup_host_memory(*drv))
+        return true;
+    klog("[PI5-NVME] NVMe controller init/Identify failed\n");
+    cleanup_driver(drv, stop_controller_dma(*drv));
+    return false;
 }
 
 namespace {
 
-/* Starts the controller whose registers are at bar0_pa and publishes its disk. */
-bool start_controller(uint64_t bar0_pa, uint32_t id, uint8_t link_gen, uint8_t link_width) noexcept {
+/* Starts the controller whose registers are at bar0_pa and publishes its disk. rc: its root complex. */
+bool start_driver(const MmioRegion &rc, uint64_t bar0_pa, uint32_t id, uint8_t link_gen,
+                  uint8_t link_width) noexcept {
     auto *drv = static_cast<NvmeDriver *>(kpi_IOMallocData(sizeof(NvmeDriver)));
     if (!drv) return false;
     mem_zero(drv, sizeof(NvmeDriver));
     drv->lock = kpi_IOLockAlloc();
+    drv->rc = rc;
     drv->info.pcie_gen = link_gen;
     drv->info.pcie_width = link_width;
     drv->info.vendor_id = static_cast<uint16_t>(id & 0xFFFFu);
     drv->info.device_id = static_cast<uint16_t>(id >> 16);
 
     if (!drv->lock || !drv->bar0.map(bar0_pa, 0x10000u) || !drv->scratch_dma.alloc(4096u, 4096u) ||
-        !drv->prp_list_dma.alloc(kMaxPrpListEntries * sizeof(uint64_t), 4096u) ||
+        !drv->slot_pages.alloc(kIoSlots * kPrpPageSize, 4096u) ||
         !init_queue_pair(drv->admin_q, 0u, kAdminQDepth) || !init_queue_pair(drv->io_q, 1u, kIoQDepth)) {
         klog("[PI5-NVME] Failed to map BAR0 @ 0x%llx or allocate DMA rings\n", bar0_pa);
-        cleanup_driver(drv);
+        cleanup_driver(drv, DeviceDone::never_given());
         return false;
     }
 
@@ -816,36 +1370,39 @@ bool start_controller(uint64_t bar0_pa, uint32_t id, uint8_t link_gen, uint8_t l
     drv->db_stride_bytes = 4u << ((cap >> 32) & 0xFu);
     const uint32_t to_500ms = static_cast<uint32_t>((cap >> 24) & 0xFFu);
     drv->timeout_ms = (to_500ms ? to_500ms : 10u) * 500u;
+    uint32_t pollers = 1u;
+    (void)kpi_PE_parse_boot_argn("malum_nvme_pollers", &pollers, sizeof(pollers));
+    drv->io_poller_max = pollers < 1u ? 1u : pollers > kIoSlots ? kIoSlots : pollers;
+    if (drv->io_poller_max != 1u) klog("[PI5-NVME] %u I/O waiters poll the CQ\n", drv->io_poller_max);
 
-    if (!enable_controller_and_create_ioq(*drv) || !nvme_identify_and_smart(*drv)) {
-        klog("[PI5-NVME] NVMe controller init/Identify failed\n");
-        cleanup_driver(drv);
-        return false;
-    }
+    if (!start_controller(drv)) return false;
 
     drv->online = true;
     drv->info.online = true;
     g_nvme = drv;
 
-    klog("[PI5-NVME] Online! PCIe1 Gen%u x%u %04x:%04x '%s' fw=%s %llu blks x %uB (%llu MiB) TRIM=%u HMB=%u "
+    klog("[PI5-NVME] Online! PCIe1 Gen%u x%u %04x:%04x '%s' fw=%s %llu blks x %uB (%llu MiB) TRIM=%u "
+         "HMB=%u/%u "
          "SMART=%u temp=%uC\n",
          drv->info.pcie_gen, drv->info.pcie_width, drv->info.vendor_id, drv->info.device_id, drv->info.model,
          drv->info.firmware, drv->info.total_blocks, drv->info.sector_bytes,
          (drv->info.total_blocks * drv->info.sector_bytes) >> 20, drv->info.supports_trim ? 1u : 0u,
-         drv->info.hmpre_pages, drv->info.smart.valid ? 1u : 0u,
+         static_cast<uint32_t>(drv->info.hmb_bytes / hmb::kPageSize), drv->info.hmpre_pages,
+         drv->info.smart.valid ? 1u : 0u,
          drv->info.smart.temperature_k > 273u ? (drv->info.smart.temperature_k - 273u) : 0u);
 
-    ClassRegistration registration("com.apple.driver.FairPlayIOKit");
+    void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
     if (!g_prov_meta.init("MalumPi5NVMeController", &kpi_gMetaClass_IOService, kProvInstanceSize,
                           meta_alloc_null) ||
         !g_blk_meta.init("MalumPi5NVMe", &kpi_gMetaClass_IOBlockStorageDevice, kBlkInstanceSize,
                          meta_alloc_null)) {
+        if (mod) kpi_OSMetaClass_postModLoad(mod);
         return false;
     }
     if (drv->info.smart.valid) {
         (void)smart::init_metaclass();
     }
-    registration.end();
+    if (mod) kpi_OSMetaClass_postModLoad(mod);
 
     g_prov_vptr = clone_vtable(kpi_vtable_IOService, kpi::kVtableSlotsIOService);
     g_blk_vptr = clone_vtable(kpi_vtable_IOBlockStorageDevice, kpi::kVtableSlotsIOBlockStorageDevice);
@@ -868,6 +1425,7 @@ bool start_controller(uint64_t bar0_pa, uint32_t id, uint8_t link_gen, uint8_t l
     kpi_IORegistryEntry_setPropStr(prov, "Firmware Revision", drv->info.firmware);
     kpi_IORegistryEntry_setPropU64(prov, "PCIeLinkGen", drv->info.pcie_gen, 32u);
     kpi_IORegistryEntry_setPropU64(prov, "HMBPreferredPages", drv->info.hmpre_pages, 32u);
+    kpi_IORegistryEntry_setPropU64(prov, "HMBAllocatedPages", drv->info.hmb_bytes / hmb::kPageSize, 32u);
     publish_smart_props(prov, drv->info.smart);
     if (drv->info.smart.valid) g_smart_policy.mark_refreshed(static_cast<uint32_t>(now_usec() / 1000u));
 
@@ -896,6 +1454,8 @@ bool start_controller(uint64_t bar0_pa, uint32_t id, uint8_t link_gen, uint8_t l
     set_vslot(g_blk_vptr, kpi::kSlotBlkSetWriteCacheState, blk_setWriteCache);
     set_vslot(g_blk_vptr, kpi::kSlotBlkDoAsyncReadWrite, blk_doAsyncReadWrite);
     set_vslot(g_blk_vptr, kpi::kSlotBlkDoSynchronize, blk_doSynchronize);
+    set_vslot(g_blk_vptr, kpi::kSlotBlkDoDiscard, blk_doDiscard);
+    set_vslot(g_blk_vptr, kpi::kSlotBlkDoUnmap, blk_doUnmap);
 
     auto *blk = static_cast<IOService *>(g_blk_inst);
     kpi_IOBlockStorageDevice_ctor(blk, g_blk_meta.as_meta());
@@ -905,6 +1465,15 @@ bool start_controller(uint64_t bar0_pa, uint32_t id, uint8_t link_gen, uint8_t l
     kpi_IORegistryEntry_setName(blk, "MalumPi5NVMe", nullptr);
     storage_props::publish(blk, {nullptr, drv->info.model, drv->info.firmware, drv->info.serial,
                                  "Solid State", "PCI-Express", "Internal"});
+    /* IOBlockStorageDriver copies these at start: Unmap routes APFS TRIM to doUnmap. */
+    if (OSObject *feat = kpi_OSDictionary_withCapacity(2u)) {
+        if (OSObject *unmap = kpi_OSBoolean_withBoolean(drv->info.supports_trim))
+            kpi_OSDictionary_setObject(feat, "Unmap", unmap); /* OSBoolean singletons: no release */
+        if (OSObject *barrier = kpi_OSBoolean_withBoolean(true))
+            kpi_OSDictionary_setObject(feat, "Barrier", barrier);
+        kpi_IORegistryEntry_setPropObj(blk, "IOStorageFeatures", feat);
+        kpi_OSObject_release(feat);
+    }
     if (drv->info.smart.valid) {
         const smart::Backend backend{
             drv,
@@ -960,29 +1529,16 @@ bool start_controller(uint64_t bar0_pa, uint32_t id, uint8_t link_gen, uint8_t l
 
 } // namespace
 
-#ifdef MALUM_NVME_ONLY
-bool register_nvme_at(uint64_t bar0_pa) noexcept {
-    if (g_nvme && g_nvme->online) return true;
-    if (bar0_pa == 0u || (bar0_pa & 0x3FFFu) != 0u) {
-        klog("[MALUM-NVME] bad controller address 0x%llx\n", bar0_pa);
-        return false;
-    }
-    MmioRegion regs{};
-    if (!regs.map(bar0_pa, 0x1000u)) return false;
-    const uint32_t cap = regs.rd32(kRegCapLo);
-    const uint32_t vs = regs.rd32(kRegVs);
-    klog("[MALUM-NVME] controller at 0x%llx left configured by the bootloader: CAP=0x%08x VS=0x%08x "
-         "CSTS=0x%08x\n",
-         bar0_pa, cap, vs, regs.rd32(kRegCsts));
-    if (cap == 0u || cap == 0xFFFFFFFFu || vs == 0u || vs == 0xFFFFFFFFu) {
-        klog("[MALUM-NVME] no NVMe controller there\n");
-        return false;
-    }
-    return start_controller(bar0_pa, 0u, 0u, 0u);
-}
-#else
+#ifndef MALUM_NVME_ONLY
 bool register_nvme() noexcept {
     if (g_nvme && g_nvme->online) return true;
+
+    uint32_t nvme_arg = 1u;
+    const bool has_nvme_arg = kpi_PE_parse_boot_argn("malum_nvme", &nvme_arg, sizeof(nvme_arg));
+    if (!pcie::nvme_enabled(has_nvme_arg, nvme_arg)) {
+        klog("[PI5-NVME] skipped (malum_nvme=0)\n");
+        return false;
+    }
 
     MmioRegion rc{};
     if (!rc.map(platform::kPcie1RcBase, 0x10000u)) return false;
@@ -990,10 +1546,17 @@ bool register_nvme() noexcept {
     const uint32_t pcie_st = rc.rd32(platform::kPcieMiscPcieStatus);
     if ((pcie_st & (kPcieStatusPhylinkup | kPcieStatusDlActive)) !=
         (kPcieStatusPhylinkup | kPcieStatusDlActive)) {
-        uint32_t gen = 2u; /* bcm2712.dtsi max-link-speed */
-        kpi_PE_parse_boot_argn("pi5_pcie_gen", &gen, sizeof(gen));
-        if (gen < 1u || gen > 3u) gen = 2u;
-        klog("[PI5-NVME] PCIe1 link down (status=0x%08x); bringing up RC at Gen%u\n", pcie_st, gen);
+        /* Speed limit: boot-arg pi5_pcie_gen=1..3 wins, then config.txt dtparam=pciex1_gen
+         * (firmware FDT max-link-speed, as Linux brcm_pcie_set_gen() uses it), then Gen 2. */
+        const uint32_t dt_gen = bootdev::pcie1_link_speed();
+        uint32_t gen = 0u;
+        const bool from_arg =
+            kpi_PE_parse_boot_argn("pi5_pcie_gen", &gen, sizeof(gen)) && gen >= 1u && gen <= 3u;
+        if (!from_arg) gen = dt_gen ? dt_gen : 2u;
+        klog("[PI5-NVME] PCIe1 link down (status=0x%08x); bringing up RC at Gen%u (%s)\n", pcie_st, gen,
+             from_arg ? "pi5_pcie_gen"
+             : dt_gen ? "dtparam=pciex1_gen"
+                      : "default");
         if (!pcie::bring_up_pcie1(rc, static_cast<uint8_t>(gen))) {
             klog("[PI5-NVME] PCIe1 bring-up failed (no NVMe SSD attached?)\n");
             return false;
@@ -1023,7 +1586,27 @@ bool register_nvme() noexcept {
     uint64_t bar0_pa = (static_cast<uint64_t>(bar0_hi) << 32) | bar0_lo;
     if (bar0_pa < platform::kPcie1MemBase) bar0_pa = platform::kPcie1MemBase | (bar0_pa & 0xFFFFFFFu);
 
-    return start_controller(bar0_pa, id, link_gen, link_width);
+    return start_driver(rc, bar0_pa, id, link_gen, link_width);
+}
+#else
+bool register_nvme_at(uint64_t bar0_pa) noexcept {
+    if (g_nvme && g_nvme->online) return true;
+    if (bar0_pa == 0u || (bar0_pa & 0x3FFFu) != 0u) {
+        klog("[MALUM-NVME] bad controller address 0x%llx\n", bar0_pa);
+        return false;
+    }
+    MmioRegion regs{};
+    if (!regs.map(bar0_pa, 0x1000u)) return false;
+    const uint32_t cap = regs.rd32(kRegCapLo);
+    const uint32_t vs = regs.rd32(kRegVs);
+    klog("[MALUM-NVME] controller at 0x%llx left configured by the bootloader: CAP=0x%08x VS=0x%08x "
+         "CSTS=0x%08x\n",
+         bar0_pa, cap, vs, regs.rd32(kRegCsts));
+    if (cap == 0u || cap == 0xFFFFFFFFu || vs == 0u || vs == 0xFFFFFFFFu) {
+        klog("[MALUM-NVME] no NVMe controller there\n");
+        return false;
+    }
+    return start_driver(MmioRegion{}, bar0_pa, 0u, 0u, 0u);
 }
 #endif
 
@@ -1043,7 +1626,7 @@ void poll_smart(uint32_t now_ms) noexcept {
     NvmeSqe smart_cmd{};
     smart_cmd.opc = kAdminGetLogPage;
     smart_cmd.nsid = 0xFFFFFFFFu;
-    smart_cmd.prp1 = nvme_dma(g_nvme->scratch_dma.phys);
+    smart_cmd.prp1 = platform::phys_to_bcm2712_dma(g_nvme->scratch_dma.phys);
     smart_cmd.cdw10 = 0x02u | (127u << 16);
 
     SmartHealth next{};

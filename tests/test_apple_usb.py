@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""Host tests for the Apple-USB boot image and kernelcache patch tools (malum-kext/apple_usb_*.py)."""
+"""Host tests for the Apple-USB boot image and kernelcache patch tools (malum-kext/apple_usb_*.py), plus the
+C++ bridge, xHCI handoff and RP1 MSI-X router (tests/apple_usb_driver.cpp)."""
 from __future__ import annotations
 
+import shutil
 import struct
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -89,10 +93,75 @@ class TestAppleUsbDt(unittest.TestCase):
                          dt.u32s(0x02000000) + dt.u64s(0x40000000, 0x0C_0020_0000, 0x200000))
         self.assertIn(b"-v x malum_usb=apple\0", ba)
 
+    def test_refuses_image_with_radio_slot(self) -> None:
+        with self.assertRaisesRegex(SystemExit, "--apple-usb-layout"):
+            dt.patch_image(sample_image(sample_tree()) + bytes(64), VIRT_BASE + 0x200000)
+
+    def test_pack_adds_bridge_and_reindexes(self) -> None:
+        sys.path.insert(0, str(REPO_ROOT / "malum-xlate"))
+        import malum_pack
+        from appledt import DeviceTree
+        tree = sample_tree()
+        tree.child("chosen").props.append(dt.prop("firmware-fdt", b"F" * 16))
+        before = DeviceTree(dt.serialize(tree))
+        with tempfile.TemporaryDirectory() as tmp:
+            layout = Path(tmp) / "apple_usb.json"
+            layout.write_text('{"msi_frame_va": "%#x"}' % (malum_pack.VIRT_BASE + 0x200000))
+            after = malum_pack.add_apple_usb(before, layout)
+        blob, offs = after.serialize_indexed()
+        off, size = offs["/device-tree/chosen/firmware-fdt"]
+        self.assertGreater(off, before.serialize_indexed()[1]["/device-tree/chosen/firmware-fdt"][0])
+        self.assertEqual(blob[off:off + size], b"F" * 16)
+        root, _ = dt.parse(blob)
+        self.assertIsNotNone(root.child("arm-io").child("pcie"))
+        frame = dt.RAM_ALIAS + malum_pack.PHYS_BASE + 0x200000
+        self.assertEqual(root.child("arm-io").child("gic").get("reg").value[32:], dt.u64s(frame, 0x1000))
+
     def test_refuses_second_run(self) -> None:
         once = dt.patch_image(sample_image(sample_tree()), VIRT_BASE + 0x200000)
         with self.assertRaises(SystemExit):
             dt.patch_image(once, VIRT_BASE + 0x200000)
+
+    def test_usb_mode(self) -> None:
+        self.assertEqual(dt.boot_args_with_mode("-v x", "apple"), "-v x malum_usb=apple")
+        self.assertEqual(dt.boot_args_with_mode("malum_usb=apple -v", "apple-poll"), "-v malum_usb=apple-poll")
+        with self.assertRaises(SystemExit):
+            dt.boot_args_with_mode("-v", "malum")
+        out = dt.patch_image(sample_image(sample_tree()), VIRT_BASE + 0x200000, "apple-poll")
+        self.assertIn(b"-v x malum_usb=apple-poll\0", out)
+
+
+class TestAppleUsbHost(unittest.TestCase):
+    """C++ host cases for the bridge, xHCI handoff and RP1 MSI-X router (tests/apple_usb_driver.cpp)."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cxx = shutil.which("clang++") or shutil.which("g++")
+        if not cxx:
+            raise unittest.SkipTest("no host C++ compiler")
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.exe = Path(tmp.name) / "apple_usb_driver"
+        subprocess.run([cxx, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-I", str(REPO_ROOT / "malum-kext"),
+                        str(REPO_ROOT / "tests" / "apple_usb_driver.cpp"), "-o", str(cls.exe)], check=True)
+
+    def run_case(self, name: str) -> None:
+        subprocess.run([str(self.exe), name], check=True)
+
+    def test_bridge(self) -> None:
+        self.run_case("bridge")
+
+    def test_probe(self) -> None:
+        self.run_case("probe")
+
+    def test_handoff(self) -> None:
+        self.run_case("handoff")
+
+    def test_message_window(self) -> None:
+        self.run_case("message_window")
+
+    def test_msix_routing(self) -> None:
+        self.run_case("msix_routing")
 
 
 class TestAppleUsbPatches(unittest.TestCase):

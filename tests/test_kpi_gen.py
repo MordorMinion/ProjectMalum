@@ -150,6 +150,36 @@ class TestGenVma2Kpi(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("--compile-only", proc.stderr)
 
+    def test_build_malum_kext_never_uses_x18(self) -> None:
+        import re
+        import shutil
+
+        objdump = shutil.which("llvm-objdump")
+        if not shutil.which("clang++") or not objdump:
+            self.skipTest("clang++ or llvm-objdump not installed")
+        with tempfile.TemporaryDirectory() as td:
+            build_dir = Path(td)
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(REPO_ROOT / "malum-kext" / "build_malum_kext.py"),
+                    "--synthetic-kpi",
+                    "--compile-only",
+                    "--build-dir",
+                    str(build_dir),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            disasm = subprocess.check_output(
+                [objdump, "-d", str(build_dir / "pi5_kext_SYNTHETIC_DO_NOT_DEPLOY.elf")],
+                text=True,
+            )
+            x18_hits = [ln for ln in disasm.splitlines() if re.search(r"\b[xw]18\b", ln)]
+            self.assertEqual(x18_hits, [], f"unexpected x18/w18 instructions: {x18_hits[:5]}")
+
 
 def chained_image(fmt: int, vtable: list[int]) -> bytes:
     """Mach-O header + LC_DYLD_CHAINED_FIXUPS (one segment) + vtable at offset 0x200."""
@@ -230,39 +260,6 @@ class TestSlotResolutionHelpers(unittest.TestCase):
         dup_sub_vt = [syms["other"], syms["sub_fn"], syms["sub_fn"]]
         with self.assertRaises(RuntimeError):
             gen_vma2_kpi.find_slot_cross_checked(base_vt, dup_sub_vt, syms, "base_fn", "sub_fn")
-
-
-class TestKextLock(unittest.TestCase):
-    BASE = gen_vma2_kpi.VIRT_BASE
-    POST, LOOKUP, OTHER, LOCK_FN = BASE + 0x100, BASE + 0x1000, BASE + 0x1800, BASE + 0x1C00
-
-    def image(self, x: int = 8) -> bytearray:
-        def put(va: int, insn: int) -> None:
-            struct.pack_into("<I", img, va - self.BASE, insn)
-
-        def bl(va: int, target: int) -> None:
-            put(va, 0x94000000 | ((target - va) >> 2 & 0x3FFFFFF))
-
-        img = bytearray(0x3000)
-        bl(self.POST + 0x20, self.OTHER)
-        bl(self.POST + 0x40, self.LOOKUP)
-        put(self.LOOKUP + 0x10, 0x90000000 | 1 << 29 | x)  # adrp xN, next page
-        put(self.LOOKUP + 0x20, 0xF9400000 | (0xB08 >> 3) << 10 | x << 5)  # ldr x0, [xN, #0xb08]
-        bl(self.LOOKUP + 0x24, self.LOCK_FN)
-        return img
-
-    def find(self, img: bytearray) -> int:
-        return gen_vma2_kpi.find_kext_lock(bytes(img), {"_IORecursiveLockLock": self.LOCK_FN,
-                                                       "__ZN11OSMetaClass11postModLoadEPv": self.POST})
-
-    def test_resolves(self) -> None:
-        self.assertEqual(self.find(self.image()), self.BASE + 0x2B08)
-
-    def test_no_lock_call_fails(self) -> None:
-        img = self.image()
-        struct.pack_into("<I", img, self.LOOKUP + 0x24 - self.BASE, 0xD503201F)
-        with self.assertRaises(RuntimeError):
-            self.find(img)
 
 
 class TestSysctlHvVmmPresent(unittest.TestCase):

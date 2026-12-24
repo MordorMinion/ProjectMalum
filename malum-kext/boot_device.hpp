@@ -18,6 +18,9 @@
  *      other transports from being published before root, so the legacy rd=disk0sN still names
  *      the boot drive.
  *
+ * With malum_netdisk=2 (netdisk.hpp) the startup transport is the network disk, whatever the
+ * firmware booted from.
+ *
  * Boot-arg `malum_bootdev=0` (default 1) disables deterministic root selection and disk deferral.
  */
 
@@ -30,7 +33,7 @@ struct OSDictionary;
 
 namespace malum::bootdev {
 
-enum class Transport : uint8_t { Unknown = 0, Sd, Usb, Nvme, Other };
+enum class Transport : uint8_t { Unknown = 0, Sd, Usb, Nvme, Net, Other };
 
 /* Stage 1 (before any storage driver publishes a disk): read the firmware FDT and, if the boot
  * partition records the startup partition, install /chosen "root-matching". */
@@ -39,11 +42,37 @@ void init() noexcept;
 /* True if deterministic root selection is active (malum_bootdev != 0). */
 bool is_enabled() noexcept;
 
+/* Bit i: the firmware FDT shows RP1 USB host i enabled, in host mode, with the MSI-X -> MIP0 wiring
+ * the Apple USB path routes (rp1_interrupts.hpp). Reads its own bounded FDT copy, so it is safe to call
+ * from PCI matching before init(). From Pectin PR #19 by Cosmo. */
+unsigned usb_interrupts() noexcept;
+
 /* True if cmdline.txt on the boot partition named the startup partition (root=PARTUUID=...). */
 bool has_recorded_root() noexcept;
 
 /* Firmware boot transport inferred from /chosen/bootloader "boot-mode". */
 Transport boot_transport() noexcept;
+
+/* PCIe1 link speed limit (1..3) from "max-link-speed" on /axi/pcie@1000110000 in the firmware
+ * FDT, which config.txt sets with dtparam=pciex1_gen=<1..3>. 0 when the tree did not say
+ * (FDT unread, malum_bootdev=0, or an out-of-range value). From Pectin PR #10 by Jeff Geerling. */
+uint32_t pcie1_link_speed() noexcept;
+
+/* Board MAC the firmware wrote into ethernet@100000 (local-mac-address, else mac-address) in its
+ * FDT. False when the tree was not read (malum_bootdev=0) or had neither property. From Pectin. */
+bool ethernet_mac(uint8_t out_mac[6]) noexcept;
+
+/* cmdline.txt as the firmware passed it (/chosen "bootargs"), "" when the tree was not read. For
+ * settings a user edits on the boot partition without repacking the kernel's own boot-args. */
+const char *firmware_cmdline() noexcept;
+
+/* One big-endian cell 1..3, else 0 ("not given"). */
+constexpr uint32_t pcie_link_speed_cell(const uint8_t *cell, uint32_t size) noexcept {
+    if (!cell || size != 4u) return 0u;
+    const uint32_t v =
+        (uint32_t(cell[0]) << 24) | (uint32_t(cell[1]) << 16) | (uint32_t(cell[2]) << 8) | cell[3];
+    return v >= 1u && v <= 3u ? v : 0u;
+}
 
 /* True if this 128-byte-or-larger GPT partition entry is the recorded startup partition
  * (same unique partition GUID, Apple APFS partition type). */

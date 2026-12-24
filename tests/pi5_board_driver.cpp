@@ -3,9 +3,11 @@
 #include "fan_control.hpp"
 #include "led_bcm2712.hpp"
 #include "link_state.hpp"
+#include "pcie_link_wait.hpp"
 #include "rtc_policy.hpp"
 #include "nvme_smart.hpp"
 #include "sd_cid.hpp"
+#include "sd_reader_info.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -162,6 +164,27 @@ static bool led_wrap() {
     return true;
 }
 
+static bool rtc_write_limiter() {
+    rtc::WriteLimiter w{};
+    const uint64_t t0 = 1000000000ULL;
+    CHECK(w.should_write(1800000000u, t0)); /* first write */
+    w.record(1800000000u, t0);
+    CHECK(!w.should_write(1800000000u, t0 + 100000u));        /* same second, 0.1 s later */
+    CHECK(!w.should_write(1800000001u, t0 + 1000000u));       /* the clock simply moved on */
+    CHECK(!w.should_write(1800000002u, t0 + 1000000u));       /* 1 s off the prediction */
+    CHECK(w.should_write(1800000003u, t0 + 1000000u));        /* 2 s step */
+    CHECK(w.should_write(1799999998u, t0 + 1000000u));        /* 3 s back */
+    CHECK(!w.should_write(1800000004u, t0 + 4999999u));       /* rounded prediction 1800000005 */
+    CHECK(w.should_write(1800000005u, t0 + 5000000u));        /* window over */
+    CHECK(w.should_write(1800000000u, t0 - 1u));              /* clock went backwards: write */
+    CHECK(w.should_write(0xFFFFFFFFu, t0 + 1u));              /* no overflow at the top */
+    w.record(0xFFFFFFFFu, t0 + 1u);
+    CHECK(!w.should_write(0xFFFFFFFFu, t0 + 2u));
+    CHECK(w.should_write(0u, t0 + 2u));
+    static_assert(rtc::kWriteDebounceUs == 5000000ULL && rtc::kWriteStepSec == 2u);
+    return true;
+}
+
 static bool rtc_reply() {
     CHECK(board::rtc_reply(0x80000004u, 0, 0));
     CHECK(board::rtc_reply(0x80000004u, 5, 0));
@@ -244,6 +267,60 @@ static bool rtc_property_policy() {
     CHECK(!seeded.wrote(false, 0u) && seeded.value == 1u && seeded.published);
     CHECK(!seeded.wrote(true, 1u));
     CHECK(seeded.wrote(true, 0u) && seeded.value == 0u);
+    return true;
+}
+
+/* Times from the Pi's boot logs of 2026-12-21. */
+static bool rtc_far_ahead_is_invalid() {
+    CHECK(rtc::epoch_plausible(1797912189u));  /* right */
+    CHECK(rtc::epoch_plausible(1891756851u));  /* three years ahead: within the limit, the jump guard's job */
+    CHECK(!rtc::epoch_plausible(1985601544u)); /* six years ahead */
+    CHECK(!rtc::epoch_plausible(1985602647u));
+    CHECK(rtc::epoch_plausible(rtc::kCeilingEpoch));
+    CHECK(!rtc::epoch_plausible(rtc::kCeilingEpoch + 1u));
+    CHECK(!rtc::epoch_plausible(UINT32_MAX));
+    return true;
+}
+
+static bool rtc_jump_guard() {
+    constexpr uint64_t s = 1000000u;
+    constexpr uint32_t day = 86400u;
+    rtc::JumpGuard g;
+    CHECK(g.may_store(UINT32_MAX, 0u)); /* not started */
+
+    /* the two boots that each went about 93.84 million seconds ahead */
+    g.start(1797912189u, 5u * s);
+    CHECK(!g.may_store(1891756751u, 25u * s));
+    CHECK(g.may_store(1797912221u, 37u * s)); /* the right time is still stored after a refusal */
+    g.start(1891756851u, 5u * s);
+    CHECK(!g.may_store(1985601409u, 25u * s));
+    CHECK(g.may_store(1797912400u, 60u * s)); /* real correction, three years back */
+
+    /* a usual boot: timed's saved time, then network time */
+    g.start(1797860083u, 5u * s);
+    CHECK(g.may_store(1797858339u, 25u * s));
+    CHECK(g.may_store(1797860116u, 38u * s));
+
+    /* 40 days without power, RTC kept running: the saved time is 40 days old, network time must pass */
+    g.start(1797860083u + 40u * day, 5u * s);
+    CHECK(g.may_store(1797860083u, 25u * s));
+    CHECK(g.may_store(1797860116u + 40u * day, 38u * s));
+
+    /* no RTC cell (counts from zero), or an RTC six years ahead: everything is stored */
+    g.start(12u, 5u * s);
+    CHECK(g.may_store(1797860083u, 25u * s));
+    CHECK(g.may_store(1797860083u + 200u * day, 38u * s));
+    g.start(1985601544u, 5u * s);
+    CHECK(g.may_store(1797912600u, 38u * s));
+
+    /* the limit moves with the time since boot, and nothing wraps */
+    g.start(rtc::kFloorEpoch, 5u * s);
+    CHECK(g.may_store(rtc::kFloorEpoch + 30u * day, 5u * s));
+    CHECK(!g.may_store(rtc::kFloorEpoch + 30u * day + 1u, 5u * s));
+    CHECK(g.may_store(rtc::kFloorEpoch + 130u * day, 5u * s + 100u * uint64_t{day} * s));
+    CHECK(!g.may_store(rtc::kFloorEpoch + 30u * day + 1u, 0u)); /* clock before start */
+    CHECK(!g.may_store(UINT32_MAX, 5u * s));
+    CHECK(g.may_store(0u, 5u * s));
     return true;
 }
 
@@ -387,6 +464,45 @@ static bool nvme_smart_refresh() {
 }
 
 
+static bool sd_reader_info() {
+    using namespace malum::sd;
+    const uint8_t v101[8] = {0x00, 0x25, 0x00, 0x00}, v110[8] = {0x01, 0x25, 0x00, 0x00};
+    const uint8_t v200[8] = {0x02, 0x35, 0x00, 0x00}, v300[8] = {0x02, 0x35, 0x80, 0x00};
+    const uint8_t v4[8] = {0x02, 0x35, 0x84, 0x00}, v5[8] = {0x02, 0x35, 0x80, 0x43};
+    const uint8_t v8[8] = {0x02, 0x35, 0x81, 0x00}, v9[8] = {0x02, 0x35, 0x81, 0x40};
+    CHECK(!std::strcmp(spec_version(v101), "1.01"));
+    CHECK(!std::strcmp(spec_version(v110), "1.10"));
+    CHECK(!std::strcmp(spec_version(v200), "2.00"));
+    CHECK(!std::strcmp(spec_version(v300), "3.00"));
+    CHECK(!std::strcmp(spec_version(v4), "4.xx"));
+    CHECK(!std::strcmp(spec_version(v5), "5.xx"));
+    CHECK(!std::strcmp(spec_version(v8), "8.xx"));
+    CHECK(!std::strcmp(spec_version(v9), "9.xx"));
+    CHECK(!std::strcmp(spec_version(nullptr), ""));
+
+    CHECK(!std::strcmp(card_type(64ULL << 30, true), "SDXC"));
+    CHECK(!std::strcmp(card_type(32ULL << 30, true), "SDHC"));
+    CHECK(!std::strcmp(card_type(2ULL << 30, false), "SD"));
+
+    const uint32_t resp[4] = {0x5678A181u, 0x30121234u, 0x38453453u, 0x001b534du};
+    CHECK(cid_serial(resp) == 0x12345678u);
+    CHECK(cid_application_id(resp) == 0x534du);
+    char date[8];
+    cid_date(resp, date);
+    CHECK(!std::strcmp(date, "2024-01"));
+    const uint32_t dec[4] = {0x0000018Cu, 0u, 0u, 0x001b0000u};
+    cid_date(dec, date);
+    CHECK(!std::strcmp(date, "2024-12"));
+    CHECK(cid_application_id(dec) == 0u);
+    const uint32_t bad0[4] = {0x00000180u, 0u, 0u, 0x001b7f41u}, bad13[4] = {0x0000018Du, 0u, 0u, 0u};
+    cid_date(bad0, date);
+    CHECK(date[0] == 0);
+    cid_date(bad13, date);
+    CHECK(date[0] == 0);
+    CHECK(cid_application_id(bad0) == 0u); /* 0x7f is not printable */
+    return true;
+}
+
 static bool sd_cid_decode() {
     /* Real Pi 5 bench Samsung card: CID=001b534d:38453453 (MID=0x1b, OID="SM", PNM="8E4S0", PRV=1.2) */
     const uint32_t resp[4] = {0x00001801u, 0x30120000u, 0x38453453u, 0x001b534du};
@@ -415,9 +531,19 @@ static bool sd_cid_decode() {
     CHECK(!z_id.valid);
     CHECK(std::strcmp(z_id.vendor, "Broadcom") == 0);
 
-    CHECK(malum::sd::bench_enabled(false, 0));
+    CHECK(!malum::sd::bench_enabled(false, 0));
+    CHECK(!malum::sd::bench_enabled(false, 1));
     CHECK(malum::sd::bench_enabled(true, 1));
     CHECK(!malum::sd::bench_enabled(true, 0));
+    CHECK(malum::link::poll_interval_us(false) == malum::link::kPollIntervalNegotiatingUs);
+    CHECK(malum::link::poll_interval_us(true) == malum::link::kPollIntervalUpUs);
+    CHECK(malum::link::poll_interval_us(false) < malum::link::poll_interval_us(true));
+    CHECK(malum::pcie::cem_remaining_ms(10u) == 90u);
+    CHECK(malum::pcie::cem_remaining_ms(100u) == 0u);
+    CHECK(malum::pcie::cem_remaining_ms(150u) == 0u);
+    CHECK(malum::pcie::nvme_enabled(false, 0u));
+    CHECK(malum::pcie::nvme_enabled(true, 1u));
+    CHECK(!malum::pcie::nvme_enabled(true, 0u));
     return true;
 }
 
@@ -469,6 +595,55 @@ static bool link_registry_props() {
     return true;
 }
 
+static bool gencmd_framing() {
+    uint32_t req[malum::board::kGencmdWords]{};
+    CHECK(!malum::board::build_gencmd_request(nullptr, req));
+    char too_long[malum::board::kGencmdMaxString + 1u];
+    std::memset(too_long, 'x', sizeof(too_long) - 1u);
+    too_long[sizeof(too_long) - 1u] = '\0';
+    CHECK(!malum::board::build_gencmd_request(too_long, req));
+    too_long[malum::board::kGencmdMaxString - 1u] = '\0';
+    CHECK(malum::board::build_gencmd_request(too_long, req));
+
+    CHECK(malum::board::build_gencmd_request("pmic_read_adc", req));
+    CHECK(req[0] == malum::board::kGencmdWords * 4u);
+    CHECK(req[2] == malum::board::kTagGetGencmdResult);
+    /* Value buffer must cover status (4 B) + string[1024] = 1028 B so the end tag sits at req[262]. */
+    CHECK(req[3] == malum::board::kGencmdMaxString + 4u);
+    CHECK(5u + req[3] / 4u == malum::board::kGencmdWords - 1u);
+    CHECK(req[5u + req[3] / 4u] == 0u);
+    CHECK(std::strcmp(reinterpret_cast<const char *>(&req[6]), "pmic_read_adc") == 0);
+
+    /* Simulate firmware reply filling bytes 0..1022 (including req[261], which was previously truncated). */
+    req[4] = 0x80000000u | malum::board::kGencmdValueBytes;
+    req[5] = 0u;
+    auto *str = reinterpret_cast<char *>(&req[6]);
+    std::memset(str, 'A', malum::board::kGencmdMaxString - 1u);
+    str[1020] = 'X';
+    str[1021] = 'Y';
+    str[1022] = 'Z';
+    str[1023] = '\0';
+
+    char out[malum::board::kGencmdMaxString]{};
+    uint32_t status = 99u;
+    CHECK(malum::board::parse_gencmd_reply(req, out, sizeof(out), &status));
+    CHECK(status == 0u);
+    CHECK(std::strlen(out) == malum::board::kGencmdMaxString - 1u);
+    CHECK(out[1020] == 'X' && out[1021] == 'Y' && out[1022] == 'Z');
+
+    /* Reject legacy-buggy value-buffer size (1024 instead of 1028) and short/unacked replies. */
+    uint32_t bad_size[malum::board::kGencmdWords];
+    std::memcpy(bad_size, req, sizeof(req));
+    bad_size[3] = malum::board::kGencmdMaxString;
+    CHECK(!malum::board::parse_gencmd_reply(bad_size, out, sizeof(out), &status));
+
+    uint32_t bad_len[malum::board::kGencmdWords];
+    std::memcpy(bad_len, req, sizeof(req));
+    bad_len[4] = 0x80000000u | 2u;
+    CHECK(!malum::board::parse_gencmd_reply(bad_len, out, sizeof(out), &status));
+    return true;
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
     if (!std::strcmp(argv[1], "serial_words")) return serial_words() ? 0 : 1;
@@ -485,19 +660,24 @@ int main(int argc, char **argv) {
     if (!std::strcmp(argv[1], "led_pulses")) return led_pulses() ? 0 : 1;
     if (!std::strcmp(argv[1], "led_wrap")) return led_wrap() ? 0 : 1;
     if (!std::strcmp(argv[1], "rtc_reply")) return rtc_reply() ? 0 : 1;
+    if (!std::strcmp(argv[1], "rtc_write_limiter")) return rtc_write_limiter() ? 0 : 1;
     if (!std::strcmp(argv[1], "charge_opt_in")) return charge_opt_in() ? 0 : 1;
     if (!std::strcmp(argv[1], "charge_invalid")) return charge_invalid() ? 0 : 1;
     if (!std::strcmp(argv[1], "charge_clamp")) return charge_clamp() ? 0 : 1;
     if (!std::strcmp(argv[1], "charge_no_write")) return charge_no_write() ? 0 : 1;
     if (!std::strcmp(argv[1], "battery_low")) return battery_low() ? 0 : 1;
     if (!std::strcmp(argv[1], "rtc_property_policy")) return rtc_property_policy() ? 0 : 1;
+    if (!std::strcmp(argv[1], "rtc_far_ahead_is_invalid")) return rtc_far_ahead_is_invalid() ? 0 : 1;
+    if (!std::strcmp(argv[1], "rtc_jump_guard")) return rtc_jump_guard() ? 0 : 1;
     if (!std::strcmp(argv[1], "nvme_smart_decode")) return nvme_smart_decode() ? 0 : 1;
     if (!std::strcmp(argv[1], "nvme_smart_refresh")) return nvme_smart_refresh() ? 0 : 1;
     if (!std::strcmp(argv[1], "sd_cid_decode")) return sd_cid_decode() ? 0 : 1;
+    if (!std::strcmp(argv[1], "sd_reader_info")) return sd_reader_info() ? 0 : 1;
     if (!std::strcmp(argv[1], "sd_card_detect")) return sd_card_detect() ? 0 : 1;
     if (!std::strcmp(argv[1], "battery_unread")) return battery_unread() ? 0 : 1;
     if (!std::strcmp(argv[1], "link_transitions")) return link_transitions() ? 0 : 1;
     if (!std::strcmp(argv[1], "link_mdio_fault")) return link_mdio_fault() ? 0 : 1;
     if (!std::strcmp(argv[1], "link_registry_props")) return link_registry_props() ? 0 : 1;
+    if (!std::strcmp(argv[1], "gencmd_framing")) return gencmd_framing() ? 0 : 1;
     return 2;
 }

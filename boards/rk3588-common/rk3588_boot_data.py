@@ -24,7 +24,8 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "malum-xlate"))
 from appledt import DeviceTree, Property  # noqa: E402
-from malum_pack import BA_PA, DT_IN, DT_PA, EL2_PA, PHYS_BASE, RD_PA, TC_PA, VIRT_BASE  # noqa: E402
+from malum_pack import (BA_PA, DT_IN, DT_PA, EL2_PA, PHYS_BASE, RD_PA, TC_PA, VIRT_BASE,  # noqa: E402
+                        drop_product_util, set_debug_ack_timeout)
 from nvram import NVRAMBootSpec, empty_bank  # noqa: E402
 
 TIMER_HZ = 24_000_000
@@ -128,6 +129,7 @@ def build_device_tree(stock: bytes, board: Board, mem_size: int, tc_len: int, rd
     dt.put(chosen, "random-seed", os.urandom(256) if random_seed is None else random_seed)
     dt.put(chosen, "protected-data-access", bytes(4))
     dt.put(chosen, "sepfw-load-at-boot", bytes(4))
+    set_debug_ack_timeout(dt)
     # No SEP or iBoot System Container: has-xart must be absent, not zero (see malum_pack.py).
     for node, prop in (("defaults", "has-xart"), ("defaults", "force-sep-nonce"), ("filesystems-props", "isc_size")):
         dt.nodes.get(f"/device-tree/{node}", {}).pop(prop, None)
@@ -156,6 +158,7 @@ def build_device_tree(stock: bytes, board: Board, mem_size: int, tc_len: int, rd
     dt.set("/device-tree/product", "product-description", f"{board.product_name} running Project Malum".encode()
            + b"\x00")
     dt.put("/device-tree/product", "product-soc-name", b"Rockchip RK3588\x00")
+    drop_product_util(dt)
 
     if not cpus or len(set(cpus)) != len(cpus) or not all(0 <= c <= 7 for c in cpus):
         raise LayoutError(f"cpus must be distinct RK3588 core numbers 0..7, got {cpus}")

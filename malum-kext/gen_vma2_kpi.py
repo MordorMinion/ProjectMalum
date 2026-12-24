@@ -50,6 +50,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_PE_boot_args", "_PE_boot_args"),
     ("kpi_PE_parse_boot_argn", "_PE_parse_boot_argn"),
     ("kpi_clock_get_uptime", "_clock_get_uptime"),
+    ("kpi_read_random", "_read_random"),
     ("kpi_absolutetime_to_nanoseconds", "_absolutetime_to_nanoseconds"),
     ("kpi_mach_absolute_time", "_mach_absolute_time"),
     ("kpi_IOCreateThread", "_IOCreateThread"),
@@ -64,9 +65,9 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_hz", "_hz"),
     ("kpi_IOFindBSDRoot", "_IOFindBSDRoot"),
     ("kpi_OSKextLoadKextWithIdentifier", "_OSKextLoadKextWithIdentifier"),
-    # OSMetaClass & OSObject
-    ("kpi_OSMetaClass_preModLoad", "__ZN11OSMetaClass10preModLoadEPKc"),
-    ("kpi_OSMetaClass_postModLoad", "__ZN11OSMetaClass11postModLoadEPv"),
+    # OSMetaClass & OSObject (raw preModLoad/postModLoad wrapped in osmetaclass_lock.cpp with sKextLock)
+    ("kpi_OSMetaClass_preModLoad_raw", "__ZN11OSMetaClass10preModLoadEPKc"),
+    ("kpi_OSMetaClass_postModLoad_raw", "__ZN11OSMetaClass11postModLoadEPv"),
     ("kpi_OSMetaClass_ctor", "__ZN11OSMetaClassC2EPKcPKS_j"),
     ("kpi_OSMetaClass_instanceConstructed", "__ZNK11OSMetaClass19instanceConstructedEv"),
     ("kpi_OSMetaClass_getClassSize", "__ZNK11OSMetaClass12getClassSizeEv"),
@@ -102,6 +103,11 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_IORTC_ctor", "__ZN5IORTCC2EPK11OSMetaClass"),
     ("kpi_gMetaClass_IORTC", "__ZN5IORTC10gMetaClassE"),
     ("kpi_vtable_IORTC", "__ZTV5IORTC"),
+    # IONVRAMController (nvram_controller.cpp)
+    ("kpi_IONVRAMController_ctor", "__ZN17IONVRAMControllerC2EPK11OSMetaClass"),
+    ("kpi_IONVRAMController_registerService", "__ZN17IONVRAMController15registerServiceEj"),
+    ("kpi_gMetaClass_IONVRAMController", "__ZN17IONVRAMController10gMetaClassE"),
+    ("kpi_vtable_IONVRAMController", "__ZTV17IONVRAMController"),
     ("kpi_IOService_terminate", "__ZN9IOService9terminateEj"),
     ("kpi_IORegistryEntry_alloc", "__ZNK15IORegistryEntry9MetaClass5allocEv"),
     ("kpi_IORegistryEntry_init", "__ZN15IORegistryEntry4initEP12OSDictionary"),
@@ -129,6 +135,12 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     # IOBlockStorageDevice
     ("kpi_IOBlockStorageDevice_ctor", "__ZN20IOBlockStorageDeviceC2EPK11OSMetaClass"),
     ("kpi_IOBlockStorageDevice_init", "__ZN20IOBlockStorageDevice4initEP12OSDictionary"),
+    # IOBlockStorageDriver of the startup disk (apple_block_raw.cpp)
+    ("kpi_IOStorage_read", "__ZN9IOStorage4readEP9IOServiceyP18IOMemoryDescriptorP19IOStorageAttributesPy"),
+    ("kpi_IOStorage_write", "__ZN9IOStorage5writeEP9IOServiceyP18IOMemoryDescriptorP19IOStorageAttributesPy"),
+    ("kpi_IOBlockStorageDriver_synchronize", "__ZN20IOBlockStorageDriver11synchronizeEP9IOServiceyyj"),
+    ("kpi_IOService_isInactive", "__ZNK9IOService10isInactiveEv"),
+    ("kpi_OSNumber_unsigned64BitValue", "__ZNK8OSNumber18unsigned64BitValueEv"),
     # IOUserClient, IOAccelerator, IOGPU, IOMobileFramebuffer, IOEthernetInterface
     ("kpi_IOUserClient_ctor", "__ZN12IOUserClientC2EPK11OSMetaClass"),
     ("kpi_IOUserClient_initWithTask4", "__ZN12IOUserClient12initWithTaskEP4taskPvjP12OSDictionary"),
@@ -187,6 +199,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_ifnet_set_eflags", "_ifnet_set_eflags"),
     ("kpi_ifnet_set_offload", "_ifnet_set_offload"),
     ("kpi_ifnet_set_mtu", "_ifnet_set_mtu"),
+    ("kpi_ifnet_set_tso_mtu", "_ifnet_set_tso_mtu"),
     ("kpi_ifnet_set_addrlen", "_ifnet_set_addrlen"),
     ("kpi_ifnet_set_hdrlen", "_ifnet_set_hdrlen"),
     ("kpi_ifnet_set_baudrate", "_ifnet_set_baudrate"),
@@ -214,6 +227,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_mbuf_pkthdr_setheader", "_mbuf_pkthdr_setheader"),
     ("kpi_mbuf_set_csum_performed", "_mbuf_set_csum_performed"),
     ("kpi_mbuf_copydata", "_mbuf_copydata"),
+    ("kpi_mbuf_get_tso_requested", "_mbuf_get_tso_requested"),
     ("kpi_bpfattach", "_bpfattach"),
     ("kpi_bpf_tap_in", "_bpf_tap_in"),
     ("kpi_bpf_tap_out", "_bpf_tap_out"),
@@ -275,6 +289,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_AppleUSBHostDMABufferMemoryDescriptor_inTaskWithOptions",
      "__ZN37AppleUSBHostDMABufferMemoryDescriptor17inTaskWithOptionsEP4taskjmmjP8IOMapper"),
     ("kpi_AppleUSBXHCIPCI_start", "__ZN15AppleUSBXHCIPCI5startEP9IOService"),
+    ("kpi_AppleUSBXHCI_interruptOccurred", "__ZN12AppleUSBXHCI17interruptOccurredEP22IOInterruptEventSourcei"),
     ("kpi_AppleUSBHostDMABufferMemoryDescriptor_getPhysicalSegment",
      "__ZN37AppleUSBHostDMABufferMemoryDescriptor18getPhysicalSegmentEyPyj"),
     ("kpi_AppleVirtualPlatformPCIEInterruptResolver_setDeviceInterrupts",
@@ -329,6 +344,12 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_IOAudioEngine_startClient", "__ZN13IOAudioEngine11startClientEP23IOAudioEngineUserClient"),
     ("kpi_IOAudioEngine_setSampleRate", "__ZN13IOAudioEngine13setSampleRateEPK18_IOAudioSampleRate"),
     ("kpi_IOAudioEngine_addAudioStream", "__ZN13IOAudioEngine14addAudioStreamEP13IOAudioStream"),
+    ("kpi_IOAudioEngine_hardwareSampleRateChanged",
+     "__ZN13IOAudioEngine25hardwareSampleRateChangedEPK18_IOAudioSampleRate"),
+    ("kpi_IOAudioEngine_pauseAudioEngine", "__ZN13IOAudioEngine16pauseAudioEngineEv"),
+    ("kpi_IOAudioEngine_resumeAudioEngine", "__ZN13IOAudioEngine17resumeAudioEngineEv"),
+    ("kpi_IOAudioEngine_beginConfigurationChange", "__ZN13IOAudioEngine24beginConfigurationChangeEv"),
+    ("kpi_IOAudioEngine_completeConfigurationChange", "__ZN13IOAudioEngine27completeConfigurationChangeEv"),
     ("kpi_IOAudioEngine_setDescription", "__ZN13IOAudioEngine14setDescriptionEPKc"),
     ("kpi_IOAudioEngine_setSampleOffset", "__ZN13IOAudioEngine15setSampleOffsetEj"),
     ("kpi_IOAudioEngine_setNumSampleFramesPerBuffer", "__ZN13IOAudioEngine27setNumSampleFramesPerBufferEj"),
@@ -341,7 +362,16 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_IOAudioStream_setSampleBuffer", "__ZN13IOAudioStream15setSampleBufferEPvj"),
     ("kpi_IOAudioStream_addAvailableFormat",
      "__ZN13IOAudioStream18addAvailableFormatEPK20_IOAudioStreamFormatPK18_IOAudioSampleRateS5_PKPFiPKvPvjjS2_PS_Ej"),
+    ("kpi_IOAudioStream_clearAvailableFormats", "__ZN13IOAudioStream21clearAvailableFormatsEv"),
+    ("kpi_IOAudioStream_hardwareFormatChanged",
+     "__ZN13IOAudioStream21hardwareFormatChangedEPK20_IOAudioStreamFormat"),
     ("kpi_IOAudioStream_setFormat", "__ZN13IOAudioStream9setFormatEPK20_IOAudioStreamFormatb"),
+    # IOAudioFamily controls (HDMI audio software volume / mute)
+    ("kpi_IOAudioLevelControl_createVolumeControl", "__ZN19IOAudioLevelControl19createVolumeControlEiiiiijPKcjj"),
+    ("kpi_IOAudioToggleControl_createMuteControl", "__ZN20IOAudioToggleControl17createMuteControlEbjPKcjj"),
+    ("kpi_IOAudioControl_setValueChangeHandler", "__ZN14IOAudioControl21setValueChangeHandlerEPFiP8OSObjectPS_iiES1_"),
+    ("kpi_IOAudioControl_getIntValue", "__ZN14IOAudioControl11getIntValueEv"),
+    ("kpi_IOAudioEngine_addDefaultAudioControl", "__ZN13IOAudioEngine22addDefaultAudioControlEP14IOAudioControl"),
     # IO80211 / IOSkywalk / CoreCapture (native macOS Wi-Fi menu)
     ("kpi_IO80211Controller_ctor", "__ZN17IO80211ControllerC2EPK11OSMetaClass"),
     ("kpi_IO80211Controller_alloc", "__ZN17IO80211ControllernwEm"),
@@ -559,12 +589,18 @@ def find_slot_with_fallback(
     """Resolve a vtable slot from an abstract base class, falling back to a concrete subclass
     for pure-virtual entries (___cxa_pure_virtual)."""
     limit = min(len(base_slots), len(concrete_slots))
+    matches: list[tuple[int, str]] = []
     for idx in range(limit):
         val = concrete_slots[idx] if base_slots[idx] == pure_va else base_slots[idx]
         for name in addr2sym.get(val, ()):
             if substr in name:
-                return idx
-    raise RuntimeError(f"Could not find vtable slot matching {substr!r} (with concrete fallback)")
+                matches.append((idx, name))
+                break
+    if not matches:
+        raise RuntimeError(f"Could not find vtable slot matching {substr!r} (with concrete fallback)")
+    if len(matches) != 1:
+        raise RuntimeError(f"Ambiguous vtable slot match for {substr!r}: {matches}")
+    return matches[0][0]
 
 
 def find_slot_cross_checked(
@@ -682,36 +718,68 @@ def find_iodmacommand_set_specification(raw: bytes, syms: dict[str, int]) -> int
     return target
 
 
-def find_kext_lock(raw: bytes, syms: dict[str, int]) -> int:
-    """Address of the pointer to OSKext's lock (sKextLock), which has no symbol.
+def find_oskext_s_kext_lock(raw: bytes, syms: dict[str, int]) -> int:
+    """Resolve XNU's unexported OSKext::sKextLock pointer global dynamically.
 
-    OSMetaClass::postModLoad looks up the kext by identifier, and that lookup starts with
-    IORecursiveLockLock(sKextLock): adrp xN; ldr x0, [xN, #off]; bl _IORecursiveLockLock.
+    _OSKextLoadKextWithIdentifier tail-branches to OSKext::loadKextWithIdentifier(const char*, ...),
+    which calls OSKext::loadKextWithIdentifier(OSString*, ...). That function loads OSKext::sKextLock
+    via ADRP + LDR x0, [xR, #imm] immediately before calling _IORecursiveLockLock.
     """
-    def insn(va: int) -> int:
-        return struct.unpack_from("<I", raw, va - VIRT_BASE)[0]
+    entry_va = syms["_OSKextLoadKextWithIdentifier"]
+    lock_va = syms["_IORecursiveLockLock"]
 
-    def bl_target(va: int) -> int | None:
-        w = insn(va)
-        return va + ((((w & 0x3FFFFFF) ^ 0x2000000) - 0x2000000) << 2) if w >> 26 == 0x25 else None
+    # 1. Follow unconditional tail branch B from _OSKextLoadKextWithIdentifier.
+    wrapper_va = None
+    for off in range(0, 0x40, 4):
+        w = struct.unpack_from("<I", raw, entry_va - VIRT_BASE + off)[0]
+        if (w & 0xFC000000) == 0x14000000:
+            imm = w & 0x3FFFFFF
+            if imm & (1 << 25):
+                imm -= 1 << 26
+            wrapper_va = entry_va + off + (imm << 2)
+            break
+    if wrapper_va is None:
+        raise RuntimeError("Could not find tail branch in _OSKextLoadKextWithIdentifier")
 
-    lock_fn, start = syms["_IORecursiveLockLock"], syms["__ZN11OSMetaClass11postModLoadEPv"]
-    found = set()
-    for callee in {bl_target(va) for va in range(start, start + 0x700, 4)} - {None}:
-        assert callee is not None
-        for va in range(callee, callee + 0x60, 4):
-            ldr = insn(va)
-            if ldr & 0xFFC0001F != 0xF9400000 or bl_target(va + 4) != lock_fn:  # ldr x0, [xN, #off]
-                continue
-            for page in range(va - 4, callee - 4, -4):
-                w = insn(page)
-                if w & 0x9F00001F == 0x90000000 | (ldr >> 5 & 31):  # the last adrp xN
-                    imm = ((((w >> 5 & 0x7FFFF) << 2 | (w >> 29 & 3)) ^ 0x100000) - 0x100000) << 12
-                    found.add((page & ~0xFFF) + imm + ((ldr >> 10 & 0xFFF) << 3))
-                    break
-    if len(found) != 1:
-        raise RuntimeError(f"OSKext's lock not resolved: {sorted(hex(f) for f in found)}")
-    return found.pop()
+    # 2. Follow first direct BL to OSKext::loadKextWithIdentifier(OSString*, ...).
+    inner_va = first_bl_target(raw, wrapper_va, max_bytes=0x100)
+    if inner_va is None:
+        raise RuntimeError(f"Could not find inner loadKextWithIdentifier BL from {wrapper_va:#x}")
+
+    # 3. Find first BL _IORecursiveLockLock and decode preceding ADRP + LDR x0.
+    inner_off = inner_va - VIRT_BASE
+    for off in range(8, 0x100, 4):
+        w = struct.unpack_from("<I", raw, inner_off + off)[0]
+        if (w & 0xFC000000) != 0x94000000:
+            continue
+        imm = w & 0x3FFFFFF
+        if imm & (1 << 25):
+            imm -= 1 << 26
+        if inner_va + off + (imm << 2) != lock_va:
+            continue
+
+        i_ldr = struct.unpack_from("<I", raw, inner_off + off - 4)[0]
+        i_adrp = struct.unpack_from("<I", raw, inner_off + off - 8)[0]
+        if (i_ldr & 0xFFC0001F) != 0xF9400000 or (i_adrp & 0x9F000000) != 0x90000000:
+            continue
+        rn = (i_ldr >> 5) & 0x1F
+        rd = i_adrp & 0x1F
+        if rn != rd:
+            continue
+        immhi = (i_adrp >> 5) & 0x7FFFF
+        immlo = (i_adrp >> 29) & 0x3
+        page_imm = (immhi << 2) | immlo
+        if page_imm & (1 << 20):
+            page_imm -= 1 << 21
+        adrp_pc = inner_va + off - 8
+        page = (adrp_pc & ~0xFFF) + (page_imm << 12)
+        ldr_off = ((i_ldr >> 10) & 0xFFF) << 3
+        addr = page + ldr_off
+        if (addr & 7) != 0:
+            raise RuntimeError(f"Resolved unaligned OSKext::sKextLock address {addr:#x}")
+        return addr
+
+    raise RuntimeError(f"Could not resolve OSKext::sKextLock in {inner_va:#x}")
 
 
 def find_sysctl_hv_vmm_present(raw: bytes, syms: dict[str, int]) -> int:
@@ -780,6 +848,32 @@ def find_sysctl_hv_vmm_present(raw: bytes, syms: dict[str, int]) -> int:
     return candidates.pop()
 
 
+def find_nvram_dirty_flag(raw: bytes, syms: dict[str, int]) -> tuple[int, int]:
+    """Offsets of IODTNVRAM's format handler pointer and of that handler's "changed since the last sync" byte.
+
+    registerNVRAMController, IODTNVRAM's first own virtual method, starts by loading the handler: the first
+    LDR Xt, [X0, #imm]. The CHRP handler, the one malum_pack.py's bank selects, begins a sync with:
+    LDR X, [this, #controller]; CBZ X; LDRB W, [this, #dirty]; TBZ W, #0. The V3 handler does not.
+    """
+    ios = vtable_slots(raw, syms["__ZTV9IOService"])
+    register = vtable_slots(raw, syms["__ZTV9IODTNVRAM"])[len(ios)] - VIRT_BASE
+    words = struct.unpack_from("<8I", raw, register)
+    handler = [((w >> 10) & 0xFFF) * 8 for w in words if w & 0xFFC003E0 == 0xF9400000]
+    if not handler:
+        raise RuntimeError("IODTNVRAM::registerNVRAMController does not load its format handler")
+    found = []
+    code = struct.unpack_from("<16384I", raw, register)
+    for i in range(len(code) - 3):
+        a, b, c, d = code[i:i + 4]
+        if (a & 0xFFC00000 == 0xF9400000 and b & 0xFF00001F == 0xB4000000 | a & 0x1F and
+                c & 0xFFC00000 == 0x39400000 and c & 0x3E0 == a & 0x3E0 and c & 0x3E0 != 0x3E0 and
+                d & 0xFFF8001F == 0x36000000 | c & 0x1F):
+            found.append(c >> 10 & 0xFFF)
+    if len(found) != 1:
+        raise RuntimeError(f"expected one NVRAM sync preamble, found dirty flag offsets {found}")
+    return handler[0], found[0]
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--kc", type=Path, default=Path(os.environ.get("MALUM_KC_REF", "build/work/vma2_arm64.img")))
@@ -798,7 +892,7 @@ def main() -> None:
             ld_lines.append(f"PROVIDE({ld_name} = {base_addr + idx * 0x100:#018x});")
         ld_lines.append("PROVIDE(kpi_clock_initialize_calendar = 0xfffffe00071f0000);")
         ld_lines.append("PROVIDE(kpi_IODMACommand_setSpecification = 0xfffffe00071f0100);")
-        ld_lines.append("PROVIDE(kpi_sKextLock = 0xfffffe00071f0200);")
+        ld_lines.append("PROVIDE(kpi_OSKext_sKextLock = 0xfffffe00071f0200);")
         (args.out_dir / "vma2_kpi_addrs.ld").write_text("\n".join(ld_lines) + "\n")
 
         synth_slots = [
@@ -813,7 +907,7 @@ def main() -> None:
             ("kVtableSlotsIO80211Controller", 471), ("kVtableSlotsIO80211InfraProtocol", 684),
             ("kSlotDtorD1", 0), ("kSlotDtorD0", 1), ("kSlotGetMetaClass", 7),
             ("kSlotFree", 22), ("kSlotConfigureReport", 137), ("kSlotUpdateReport", 138),
-            ("kSlotStart", 190), ("kSlotStop", 191),
+            ("kSlotStart", 190), ("kSlotStop", 191), ("kSlotCallPlatformFunction", 221),
             ("kSlotMatchPropertyTableScore", 205), ("kSlotMatchPropertyTable", 206),
             ("kSlotNewUserClient5", 244), ("kSlotNewUserClient4", 245),
             ("kSlotMetaClassAlloc", 11), ("kSlotUCExternalMethod", 295),
@@ -847,6 +941,9 @@ def main() -> None:
             ("kSlotHidSvcGetPrimaryUsage", 304), ("kSlotHidSvcCopyEvent", 305),
             ("kSlotHidSvcGetWorkLoop", 215),
             ("kVtableSlotsIORTC", 288),
+            ("kVtableSlotsIONVRAMController", 277), ("kSlotNvramSync", 272),
+            ("kSlotNvramRead", 275), ("kSlotNvramWrite", 276),
+            ("kNvramFormatOffset", 152), ("kNvramDirtyOffset", 20),
             ("kSlotRtcGetGMTTimeOfDay", 272), ("kSlotRtcSetGMTTimeOfDay", 273),
             ("kSlotRtcGetUTCTimeOfDay", 274), ("kSlotRtcSetUTCTimeOfDay", 275),
             ("kSlotRtcSetAlarmEnable", 276),
@@ -949,7 +1046,8 @@ def main() -> None:
     ld_lines.append(f"PROVIDE(kpi_clock_initialize_calendar = {clk_init_cal:#018x});")
     set_spec = find_iodmacommand_set_specification(raw, syms)
     ld_lines.append(f"PROVIDE(kpi_IODMACommand_setSpecification = {set_spec:#018x});")
-    ld_lines.append(f"PROVIDE(kpi_sKextLock = {find_kext_lock(raw, syms):#018x});")
+    s_kext_lock = find_oskext_s_kext_lock(raw, syms)
+    ld_lines.append(f"PROVIDE(kpi_OSKext_sKextLock = {s_kext_lock:#018x});")
     (args.out_dir / "vma2_kpi_addrs.ld").write_text("\n".join(ld_lines) + "\n")
 
     # 2. Compute and verify exact vtable sizes & slot indices
@@ -981,6 +1079,9 @@ def main() -> None:
             raise RuntimeError(f"IOHIDEventService vtable slot {idx} is not {name}")
     vt_rtc = vtable_slots(raw, syms["__ZTV5IORTC"])
     vt_vrtc = vtable_slots(raw, syms["__ZTV23AppleVirtualPlatformRTC"])
+    nv_format, nv_dirty = find_nvram_dirty_flag(raw, syms)
+    vt_nvc = vtable_slots(raw, syms["__ZTV17IONVRAMController"])
+    vt_vnvc = vtable_slots(raw, syms["__ZTV16AppleVirtIONVRAM"])  # read and write are pure virtual in the base
     vt_ser = vtable_slots(raw, syms["__ZTV23IORS232SerialStreamSync"])
     vt_aud_dev = vtable_slots(raw, syms["__ZTV13IOAudioDevice"])
     vt_aud_eng = vtable_slots(raw, syms["__ZTV13IOAudioEngine"])
@@ -1024,6 +1125,10 @@ def main() -> None:
         ("kSlotUpdateReport", find_slot(vt_svc, addr2sym, "12updateReportEP19IOReportChannelListjPvS2_")),
         ("kSlotStart", find_slot(vt_svc, addr2sym, "5startEPS_")),
         ("kSlotStop", find_slot(vt_svc, addr2sym, "4stopEPS_")),
+        # IOService::callPlatformFunction(const OSSymbol *, bool, void *, void *, void *, void *):
+        # the halt/restart platform action entry point (shutdown_pi5.cpp).
+        ("kSlotCallPlatformFunction", find_slot_exact(
+            vt_svc, addr2sym, "__ZN9IOService20callPlatformFunctionEPK8OSSymbolbPvS3_S3_S3_")),
         ("kSlotMatchPropertyTableScore", find_slot_exact(vt_svc, addr2sym, "__ZN9IOService18matchPropertyTableEP12OSDictionaryPi")),
         ("kSlotMatchPropertyTable", find_slot_exact(vt_svc, addr2sym, "__ZN9IOService18matchPropertyTableEP12OSDictionary")),
         ("kSlotNewUserClient5", find_slot(vt_svc, addr2sym, "13newUserClientEP4taskPvjP12OSDictionaryPP12IOUserClient")),
@@ -1111,6 +1216,12 @@ def main() -> None:
         ("kSlotMfbGetFramebufferId", find_slot(vt_mfbl, addr2sym, "18get_framebuffer_idEv")),
         # IORTC (Raspberry Pi 5 DA9091 PMIC hardware RTC)
         ("kVtableSlotsIORTC", len(vt_rtc)),
+        ("kVtableSlotsIONVRAMController", len(vt_nvc)),
+        ("kSlotNvramSync", find_slot(vt_nvc, addr2sym, "17IONVRAMController4syncEv")),
+        ("kSlotNvramRead", find_slot(vt_vnvc, addr2sym, "16AppleVirtIONVRAM4readEyPhy")),
+        ("kSlotNvramWrite", find_slot(vt_vnvc, addr2sym, "16AppleVirtIONVRAM5writeEyPhy")),
+        ("kNvramFormatOffset", nv_format),
+        ("kNvramDirtyOffset", nv_dirty),
         ("kSlotRtcGetGMTTimeOfDay", find_slot(vt_vrtc, addr2sym, "15getGMTTimeOfDayEv")),
         ("kSlotRtcSetGMTTimeOfDay", find_slot(vt_vrtc, addr2sym, "15setGMTTimeOfDayEl")),
         ("kSlotRtcGetUTCTimeOfDay", find_slot(vt_rtc, addr2sym, "15getUTCTimeOfDayEPmPj")),
@@ -1164,7 +1275,7 @@ def main() -> None:
         ("kSlotWifiCtlGetMeta", find_slot_with_fallback(vt_wifi_ctl, vt_wifi_ctl_ref, addr2sym, pure_va, "12getMetaClassEv")),
         ("kSlotWifiCtlWorkLoop", find_slot_with_fallback(vt_wifi_ctl, vt_wifi_ctl_ref, addr2sym, pure_va, "11getWorkLoopEv")),
         ("kSlotWifiCtlCreateWorkLoop", find_slot_with_fallback(vt_wifi_ctl, vt_wifi_ctl_ref, addr2sym, pure_va, "14createWorkLoopEv")),
-        ("kSlotWifiCtlMac", find_slot_with_fallback(vt_wifi_ctl, vt_wifi_ctl_ref, addr2sym, pure_va, "18getHardwareAddressE")),
+        ("kSlotWifiCtlMac", find_slot_with_fallback(vt_wifi_ctl, vt_wifi_ctl_ref, addr2sym, pure_va, "18getHardwareAddressEP17IOEthernetAddress")),
         ("kSlotWifiCtlProhibit", find_slot_with_fallback(vt_wifi_ctl, vt_wifi_ctl_ref, addr2sym, pure_va, "19isCommandProhibitedE")),
         ("kSlotWifiCtlCreateWorkQueue", find_slot_with_fallback(vt_wifi_ctl, vt_wifi_ctl_ref, addr2sym, pure_va, "15createWorkQueueEv")),
         ("kSlotWifiCtlWorkQueue", find_slot_with_fallback(vt_wifi_ctl, vt_wifi_ctl_ref, addr2sym, pure_va, "12getWorkQueueEv")),

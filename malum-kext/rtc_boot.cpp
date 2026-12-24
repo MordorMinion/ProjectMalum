@@ -69,8 +69,10 @@ bool register_boot_clock(uint64_t epoch) noexcept {
         return false;
     }
     {
-        ClassRegistration registration("com.apple.driver.FairPlayIOKit");
-        if (!g_meta.init("MalumBootRTC", &kpi_gMetaClass_IORTC, kInstanceSize, alloc_null)) return false;
+        void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
+        const bool ok = g_meta.init("MalumBootRTC", &kpi_gMetaClass_IORTC, kInstanceSize, alloc_null);
+        if (mod) kpi_OSMetaClass_postModLoad(mod);
+        if (!ok) return false;
     }
     g_vptr = clone_vtable(kpi_vtable_IORTC, kpi::kVtableSlotsIORTC);
     void *obj = kpi_IOMallocData(kInstanceSize);

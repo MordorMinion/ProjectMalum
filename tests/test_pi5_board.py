@@ -71,6 +71,9 @@ class TestPi5Board(unittest.TestCase):
     def test_rtc_reply(self):
         self.run_case("rtc_reply")
 
+    def test_rtc_write_limiter(self):
+        self.run_case("rtc_write_limiter")
+
     def test_charge_opt_in(self):
         self.run_case("charge_opt_in")
 
@@ -89,6 +92,12 @@ class TestPi5Board(unittest.TestCase):
     def test_rtc_property_policy(self):
         self.run_case("rtc_property_policy")
 
+    def test_rtc_far_ahead_is_invalid(self):
+        self.run_case("rtc_far_ahead_is_invalid")
+
+    def test_rtc_jump_guard(self):
+        self.run_case("rtc_jump_guard")
+
     def test_nvme_smart_decode(self):
         self.run_case("nvme_smart_decode")
 
@@ -97,6 +106,9 @@ class TestPi5Board(unittest.TestCase):
 
     def test_sd_cid_decode(self):
         self.run_case("sd_cid_decode")
+
+    def test_sd_reader_info(self):
+        self.run_case("sd_reader_info")
 
     def test_sd_card_detect(self):
         self.run_case("sd_card_detect")
@@ -112,3 +124,6 @@ class TestPi5Board(unittest.TestCase):
 
     def test_link_registry_props(self):
         self.run_case("link_registry_props")
+
+    def test_gencmd_framing(self):
+        self.run_case("gencmd_framing")

@@ -1,11 +1,14 @@
 #pragma once
-/* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission.
+/* Ported from Pectin (github.com/Cosmo/pectin, 60541f9; cursor scaling from PR #14, fbba17a) by Cosmo;
+ * used with permission.
  *
  * Pure freestanding scanout compositing, nearest-neighbor DDA scaling, and cursor
  * clipping/scaling helpers (from Pectin drivers/display/scanout.hpp & cursor.hpp).
  */
 
 #include <stdint.h>
+
+#include "hvs_plane.hpp"
 
 namespace malum::display::scanout {
 
@@ -136,23 +139,41 @@ struct Canvas {
     }
 };
 
+// Does a primary plane address word scan `buffer`? The low 30 bits are compared, as for the boot lists.
+constexpr bool plane_scans(uint32_t plane_address, uint64_t buffer) noexcept {
+    return buffer != 0u && (plane_address & 0x3fffffffu) == static_cast<uint32_t>(buffer & 0x3fffffffu);
+}
+
+// Scanout flips: buffer 0 is the output's framebuffer, buffers 1..3 the driver's scanout
+// buffers. Every flip rewrites the primary plane's address word, so after a flip to buffer 1
+// that word holds buffer 1's address, not buffer 0's. The plane is consistent when its
+// address is the buffer in front.
+constexpr bool plane_on_front(uint32_t plane_address, uint32_t front, uint64_t buffer0,
+                              uint64_t buffer1) noexcept {
+    return plane_scans(plane_address, front ? buffer1 : buffer0);
+}
+
 } // namespace malum::display::scanout
 
 namespace malum::display::cursor {
 
+// 26B131 submits a BGRA cursor surface independently of the size of its
+// destination in output pixels. The HVS scales the original bitmap.
 constexpr unsigned layer = 1u;
 constexpr uint32_t mask = 1u << layer;
 constexpr unsigned source_side = 128u;
 constexpr unsigned source_bytes = source_side * source_side * sizeof(uint32_t);
 constexpr unsigned max_scale = 4u;
 constexpr unsigned output_side = source_side * max_scale;
-constexpr unsigned bank_bytes = output_side * output_side * sizeof(uint32_t);
+constexpr unsigned bank_bytes = source_bytes;
 constexpr unsigned banks = 3u;
 
+// Pack the visible rows at the same alignment as the desktop scanout.
 constexpr unsigned row_bytes(unsigned width) noexcept {
     return (width * sizeof(uint32_t) + 63u) & ~63u;
 }
-static_assert(row_bytes(output_side) * output_side <= bank_bytes);
+static_assert(row_bytes(source_side) * source_side <= bank_bytes);
+static_assert(hvs::desktop_lines + source_side * 4 * 4 / 128 <= hvs::port_lines);
 
 struct Update {
     uint32_t surface;
@@ -178,23 +199,26 @@ struct Update {
                        (static_cast<uint64_t>(source.x) + static_cast<uint64_t>(source.width)) * 4u <=
                    image.bytes &&
                destination.width > 0 && destination.width <= static_cast<int32_t>(output_side) &&
-               destination.height > 0 && destination.height <= static_cast<int32_t>(output_side);
+               destination.height > 0 && destination.height <= static_cast<int32_t>(output_side) &&
+               source.width <= 2 * destination.width && source.height <= 2 * destination.height;
     }
 };
 
+// The destination is already relative to this output. Position, size and
+// image can change independently; only a new image needs an upload.
 struct Snapshot {
     uint32_t *pixels{};
     scanout::Rect rect{};
     int32_t width{}, height{};
 
-    enum Change { unchanged, position, bitmap };
+    enum Change { unchanged, geometry, bitmap };
 
     Change refresh(const Update &update, const scanout::Image &image) noexcept {
         const auto &source = update.source;
         const auto &destination = update.destination;
-        bool changed = width != source.width || height != source.height || rect.width != destination.width ||
-                       rect.height != destination.height;
-        const bool moved = rect.x != destination.x || rect.y != destination.y;
+        bool changed = width != source.width || height != source.height;
+        const bool moved = rect.x != destination.x || rect.y != destination.y ||
+                           rect.width != destination.width || rect.height != destination.height;
         width = source.width;
         height = source.height;
         rect = destination;
@@ -212,43 +236,69 @@ struct Snapshot {
             }
             dst += source_side;
         }
-        return changed ? bitmap : moved ? position : unchanged;
+        return changed ? bitmap : moved ? geometry : unchanged;
     }
 
     void upload(volatile uint32_t *dst) const noexcept {
-        scanout::Samples sy(static_cast<uint32_t>(height), static_cast<uint32_t>(rect.height));
-        for (int y = 0; y < rect.height; ++y, sy.advance()) {
-            const auto *row = pixels + sy.index * source_side;
-            scanout::Samples sx(static_cast<uint32_t>(width), static_cast<uint32_t>(rect.width));
-            for (int x = 0; x < rect.width; ++x, sx.advance())
-                dst[x] = row[sx.index];
-            dst += row_bytes(static_cast<unsigned>(rect.width)) / sizeof(uint32_t);
-        }
+        const unsigned stride = row_bytes(static_cast<unsigned>(width)) / sizeof(uint32_t);
+        for (int y = 0; y < height; ++y, dst += stride)
+            for (int x = 0; x < width; ++x)
+                dst[x] = pixels[y * source_side + x];
     }
 };
 
-struct Placement {
-    uint32_t position, size, offset, pitch;
+struct Span {
+    unsigned offset;
+    hvs::Axis axis;
 };
 
-inline bool place(scanout::Rect rect, uint32_t width, uint32_t height, Placement &out) noexcept {
-    if (rect.width <= 0 || rect.height <= 0 || width == 0u || height == 0u) return false;
-    const int64_t x = rect.x;
-    const int64_t y = rect.y;
-    const int64_t left = x < 0 ? 0 : x;
-    const int64_t top = y < 0 ? 0 : y;
-    const int64_t right =
-        x + rect.width > static_cast<int64_t>(width) ? static_cast<int64_t>(width) : x + rect.width;
-    const int64_t bottom =
-        y + rect.height > static_cast<int64_t>(height) ? static_cast<int64_t>(height) : y + rect.height;
-    if (left >= right || top >= bottom) return false;
-    const uint32_t pitch = row_bytes(static_cast<unsigned>(rect.width));
-    out = {static_cast<uint32_t>((top << 16) | left),
-           static_cast<uint32_t>(((bottom - top - 1) << 16) | (right - left - 1)),
-           static_cast<uint32_t>((top - y) * pitch + (left - x) * 4), pitch};
-    return true;
+// Advance by exactly the output pixels clipped off the leading edge. Split
+// the source coordinate between the DMA address and a signed 1/64 phase.
+// Never recompute the scale from rounded, clipped source dimensions.
+constexpr Span span(unsigned input, unsigned output, unsigned skip, unsigned visible) noexcept {
+    using hvs::Filter;
+    if (input == output) return {skip, {visible, visible, Filter::Identity, 0, 0}};
+    // The advertised 1/2 minimum is the only scale outside the 17-bit
+    // polyphase range. Every surviving output then covers two whole pixels.
+    if (input == 2 * output) return {2 * skip, {2 * visible, visible, Filter::Trapezoid, 2u << 16, 0}};
+
+    const unsigned step = ((input << 16) / output) & ~1u;
+    const unsigned error = (input << 16) - step * output;
+    // Quantize the initial phase once, then advance from that same origin.
+    const int origin = static_cast<int>((step + error) >> 11) - 32;
+    const int center = origin + static_cast<int>((skip * step) >> 10);
+    const unsigned first = center > 0 ? static_cast<unsigned>(center) >> 6 : 0;
+    const unsigned phase = static_cast<unsigned>(center - static_cast<int>(first * 64)) & 127u;
+    return {first, {input - first, visible, Filter::Polyphase, step, phase}};
 }
 
+struct Plane : hvs::Plane {
+    Plane(const Snapshot &image, uint32_t width, uint32_t height, uint64_t address, uint32_t control,
+          unsigned port, unsigned filter_address) noexcept {
+        const auto rect = image.rect;
+        const int64_t x = rect.x, y = rect.y;
+        const int64_t left = x < 0 ? 0 : x, top = y < 0 ? 0 : y;
+        const int64_t right = x + rect.width > width ? width : x + rect.width;
+        const int64_t bottom = y + rect.height > height ? height : y + rect.height;
+        if (left >= right || top >= bottom) return;
+
+        const auto across = span(static_cast<unsigned>(image.width), static_cast<unsigned>(rect.width),
+                                 static_cast<unsigned>(left - x), static_cast<unsigned>(right - left));
+        const auto down = span(static_cast<unsigned>(image.height), static_cast<unsigned>(rect.height),
+                               static_cast<unsigned>(top - y), static_cast<unsigned>(bottom - top));
+        const unsigned pitch = row_bytes(static_cast<unsigned>(image.width));
+        address += static_cast<uint64_t>(down.offset) * pitch + across.offset * 4u;
+        // The two desktop prefetch windows precede the two cursor windows.
+        const uint32_t ptr0 = ((512u + port * 256u) << 16) | ((15u - port) << 10) |
+                              static_cast<uint32_t>((address >> 32) & 255u);
+        compose(control & ~(3u << 18), static_cast<uint32_t>(top << 16 | left), 0x2000fff0u, across.axis,
+                down.axis, ptr0, static_cast<uint32_t>(address), pitch,
+                port * hvs::port_lines + hvs::desktop_lines, filter_address);
+    }
+};
+
+// A desktop-only flip may reuse the image from an earlier display list.
+// Keep track of which image the live and pending lists still reference.
 struct Storage {
     unsigned images[banks]{};
     unsigned current{};

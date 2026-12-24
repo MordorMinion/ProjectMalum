@@ -5,7 +5,9 @@
 
 #include "boot_device.hpp"
 #include "firmware_fdt.hpp"
+#include "netdisk.hpp"
 #include "partition_map.hpp"
+#include "rp1_interrupts.hpp"
 #include "vma2_kpi.hpp"
 
 namespace malum::bootdev {
@@ -33,7 +35,25 @@ inline constexpr uint32_t kBootModeHttp = 7u;
 inline constexpr uint8_t kGptByteOrder[16] = {3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15};
 inline constexpr char kPartUuidToken[] = "root=PARTUUID=";
 
-enum NodeKind : uint8_t { kOther = 0, kRoot, kChosen, kBootloader, kBootloaderUsb, kPower };
+enum NodeKind : uint8_t {
+    kOther = 0,
+    kRoot,
+    kChosen,
+    kBootloader,
+    kBootloaderUsb,
+    kPower,
+    kAxi,
+    kPcie1,
+    kEth
+};
+
+/* max-link-speed is one big-endian cell. Out-of-range values mean "not given". */
+inline constexpr uint8_t kGenCells[][4] = {
+    {0, 0, 0, 1}, {0, 0, 0, 3}, {0, 0, 0, 0}, {0, 0, 0, 4}, {1, 0, 0, 3}};
+static_assert(pcie_link_speed_cell(kGenCells[0], 4u) == 1u && pcie_link_speed_cell(kGenCells[1], 4u) == 3u);
+static_assert(pcie_link_speed_cell(kGenCells[2], 4u) == 0u && pcie_link_speed_cell(kGenCells[3], 4u) == 0u);
+static_assert(pcie_link_speed_cell(kGenCells[4], 4u) == 0u && pcie_link_speed_cell(kGenCells[1], 8u) == 0u);
+static_assert(pcie_link_speed_cell(nullptr, 0u) == 0u);
 
 struct State {
     bool enabled;
@@ -59,6 +79,10 @@ struct State {
     uint8_t gpt[16];       /* GPT on-disk byte order */
     char text[37];         /* upper-case, as IOGUIDPartitionScheme publishes "UUID" */
     uint32_t record_hits;  /* disks published pre-root because they hold the partition */
+    uint32_t pcie1_speed;  /* max-link-speed on /axi/pcie@1000110000, 0 = not given */
+    bool have_eth_mac;     /* ethernet@100000 carried local-mac-address / mac-address */
+    uint8_t eth_mac[6];
+    char *cmdline; /* /chosen bootargs, NUL-terminated; on the heap, the kext's RW segment is small */
 };
 State g{};
 
@@ -134,6 +158,8 @@ const char *transport_name(Transport t) noexcept {
         return "USB";
     case Transport::Nvme:
         return "NVMe";
+    case Transport::Net:
+        return "network";
     case Transport::Other:
         return "other";
     default:
@@ -145,6 +171,10 @@ const char *transport_name(Transport t) noexcept {
  * The last root=PARTUUID= token wins. */
 void parse_bootargs(const uint8_t *s, uint32_t len) noexcept {
     constexpr uint32_t kTokLen = sizeof(kPartUuidToken) - 1u;
+    if (!g.cmdline && len < 4096u && (g.cmdline = static_cast<char *>(kpi_IOMallocData(len + 1u)))) {
+        mem_copy(g.cmdline, s, len);
+        g.cmdline[len] = '\0';
+    }
     uint32_t i = 0;
     while (i < len && s[i]) {
         while (i < len && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r'))
@@ -213,6 +243,16 @@ void take_prop(NodeKind kind, const char *name, const uint8_t *val, uint32_t len
             g.usb_route = be32(val);
         else if (str_eq(name, "lun"))
             g.usb_lun = be32(val);
+    } else if (kind == kPcie1 && str_eq(name, "max-link-speed")) {
+        g.pcie1_speed = pcie_link_speed_cell(val, len);
+    } else if (kind == kEth && len == 6u &&
+               (str_eq(name, "local-mac-address") || str_eq(name, "mac-address"))) {
+        /* The firmware patches the board MAC in here on every Pi 5 / CM5 EEPROM, including
+         * releases without the GET_BOARD_MAC_ADDRESS mailbox tag. First one found wins. */
+        if (!g.have_eth_mac) {
+            mem_copy(g.eth_mac, val, sizeof(g.eth_mac));
+            g.have_eth_mac = true;
+        }
     }
 }
 
@@ -259,6 +299,12 @@ const char *walk_fdt(const uint8_t *b, uint32_t size) noexcept {
                 kind = kBootloaderUsb;
             else if (parent == kChosen && str_eq(n, "power"))
                 kind = kPower;
+            else if (parent == kRoot && str_eq(n, "axi"))
+                kind = kAxi;
+            else if (parent == kAxi && str_eq(n, "pcie@1000110000"))
+                kind = kPcie1;
+            else if (str_eq(n, "ethernet@100000")) /* /axi/pcie@1000120000/rp1/ethernet@100000 */
+                kind = kEth;
             kinds[depth++] = kind;
         } else if (tok == kFdtEndNode) {
             if (depth == 0u) return "unbalanced FDT node end";
@@ -290,10 +336,11 @@ const char *walk_fdt(const uint8_t *b, uint32_t size) noexcept {
     return "FDT has no end token";
 }
 
-/* Copies the firmware FDT (recorded by Stage-1) into kernel memory and parses it. The FDT lies
+/* Copies the firmware FDT (recorded by Stage-1) into kernel memory. The FDT lies
  * below the EL2 stub in DRAM that XNU never manages (Stage-1 checks this), so nothing has
- * overwritten it; it is read through an uncached mapping with aligned 32-bit loads. */
-const char *read_firmware_fdt() noexcept {
+ * overwritten it; it is read through an uncached mapping with aligned 32-bit loads.
+ * Free the copy with release_firmware_fdt(). */
+const char *copy_firmware_fdt(uint8_t *&copy, uint32_t &length) noexcept {
     IORegistryEntry *chosen = kpi_IOBSDRegistryEntryForDeviceTree(const_cast<char *>("/chosen"));
     if (!chosen) return "IODeviceTree:/chosen not found";
     OSObject *prop = kpi_IORegistryEntry_copyProperty(chosen, "firmware-fdt");
@@ -325,7 +372,7 @@ const char *read_firmware_fdt() noexcept {
     const uintptr_t va = kpi_ml_io_map(page_base, map_len);
     if (!va) return "could not map the firmware FDT";
     const uint32_t words = static_cast<uint32_t>((size + 3u) / 4u);
-    auto *copy = static_cast<uint8_t *>(kpi_IOMallocData(static_cast<size_t>(words) * 4u));
+    copy = static_cast<uint8_t *>(kpi_IOMallocData(static_cast<size_t>(words) * 4u));
     if (!copy) return "out of memory copying the firmware FDT";
     const auto *src = reinterpret_cast<const volatile uint32_t *>(va + offset);
     for (uint32_t i = 0; i < words; ++i) {
@@ -337,8 +384,22 @@ const char *read_firmware_fdt() noexcept {
 #else
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
 #endif
-    why = walk_fdt(copy, static_cast<uint32_t>(size));
-    kpi_IOFreeData(copy, static_cast<size_t>(words) * 4u);
+    length = static_cast<uint32_t>(size);
+    return nullptr;
+}
+
+void release_firmware_fdt(uint8_t *copy, uint32_t length) noexcept {
+    kpi_IOFreeData(copy, (static_cast<size_t>(length) + 3u) & ~static_cast<size_t>(3u));
+}
+
+/* Copies the firmware FDT and parses it. */
+const char *read_firmware_fdt() noexcept {
+    uint8_t *copy = nullptr;
+    uint32_t size = 0;
+    const char *why = copy_firmware_fdt(copy, size);
+    if (why) return why;
+    why = walk_fdt(copy, size);
+    release_firmware_fdt(copy, size);
     if (!why) g.fdt_ok = true;
     return why;
 }
@@ -478,6 +539,17 @@ void boot_uuid_thread(void *arg) noexcept {
 
 } // namespace
 
+// PCI matching can precede bootdev::init. Read a bounded copy of the firmware FDT without touching the
+// root selection state.
+unsigned usb_interrupts() noexcept {
+    uint8_t *copy = nullptr;
+    uint32_t size = 0;
+    if (copy_firmware_fdt(copy, size)) return 0;
+    const unsigned mask = rp1::usbInterrupts(firmware::Tree{copy, size});
+    release_firmware_fdt(copy, size);
+    return mask;
+}
+
 void init() noexcept {
     mem_zero(&g, sizeof(g));
     int enabled_arg = 1;
@@ -519,6 +591,7 @@ void init() noexcept {
     } else if (g.fdt_ok) {
         klog("[MALUM-BOOT] firmware device tree has no /chosen/bootloader boot-mode\n");
     }
+    if (netdisk::is_root()) g.transport = Transport::Net;
     if (g.have_usb) {
         klog("[MALUM-BOOT] firmware USB boot device: usb-version %u, root-hub-port %u, route 0x%x, "
              "lun %u\n",
@@ -551,6 +624,20 @@ Transport boot_transport() noexcept {
     return g.transport;
 }
 
+uint32_t pcie1_link_speed() noexcept {
+    return g.pcie1_speed;
+}
+
+bool ethernet_mac(uint8_t out_mac[6]) noexcept {
+    if (!out_mac || !g.fdt_ok || !g.have_eth_mac) return false;
+    mem_copy(out_mac, g.eth_mac, sizeof(g.eth_mac));
+    return true;
+}
+
+const char *firmware_cmdline() noexcept {
+    return g.fdt_ok && g.cmdline ? g.cmdline : "";
+}
+
 bool entry_is_recorded_root(const uint8_t *e) noexcept {
     return g.recorded && storage::gpt::apfs(e) && bytes_eq(e + 16, g.gpt, 16u);
 }
@@ -560,8 +647,7 @@ bool publish_before_root(Transport transport, bool has_apfs, bool holds_recorded
     if (!g.enabled) return true;
     bool early = false;
     const char *why = nullptr;
-    const bool known =
-        g.transport == Transport::Sd || g.transport == Transport::Usb || g.transport == Transport::Nvme;
+    const bool known = g.transport != Transport::Unknown && g.transport != Transport::Other;
     if (g.recorded) {
         if (!holds_recorded_root) {
             why = "does not hold the recorded startup partition";

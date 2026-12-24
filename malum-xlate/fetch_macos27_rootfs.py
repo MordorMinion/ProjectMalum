@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import argparse
 import base64
-import ctypes
 import hashlib
 import hmac
 import json
@@ -24,14 +23,10 @@ import zlib
 from pathlib import Path
 from typing import Dict, Tuple
 
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from cryptography.hazmat.primitives.serialization import (
-    Encoding,
-    PublicFormat,
-    load_pem_private_key,
-)
+from lzfse_decoder import LzfseDecoder
+
+# cryptography is imported where it is used, so malum_install.py can reuse the HPKE key schedule
+# and the WKMS parser on a stock macOS Python (it does ECDH and AES with the system tools).
 
 IPSW_URL = (
     "https://updates.cdn-apple.com/2026FallFCS/"
@@ -39,7 +34,6 @@ IPSW_URL = (
     "UniversalMac_27.2.1_26B131_Restore.ipsw"
 )
 DEFAULT_OUT = Path(os.environ.get("MALUM_ROOTFS_DIR", "build/macos27-rootfs"))
-LZFSE_SO = Path(os.environ.get("MALUM_LZFSE_SO", "build/lzfse/liblzfse.so"))
 USER_AGENT = "curl/8.0"
 
 TARGETS = {
@@ -95,8 +89,8 @@ def aea_hmac(key: bytes, data: bytes, salt: bytes = b"") -> bytes:
     return mac.digest()
 
 
-def unwrap_wkms_fcs_key(auth_data: bytes) -> bytes:
-    """Parse AEA auth_data TLV and unwrap the 32-byte symmetric key via Apple's public FCS key."""
+def wkms_fields(auth_data: bytes) -> Tuple[str, bytes, bytes]:
+    """(FCS key URL, HPKE encapsulated key, wrapped key) from AEA auth_data."""
     pos = 0
     kv: Dict[str, bytes] = {}
     while pos + 4 <= len(auth_data):
@@ -111,18 +105,19 @@ def unwrap_wkms_fcs_key(auth_data: bytes) -> bytes:
 
     fcs_url = kv["com.apple.wkms.fcs-key-url"].decode("utf-8").strip("\x00")
     fcs_resp = json.loads(kv["com.apple.wkms.fcs-response"].decode("utf-8"))
+    return fcs_url, base64.b64decode(fcs_resp["enc-request"]), base64.b64decode(fcs_resp["wrapped-key"])
 
+
+def fetch_fcs_key(fcs_url: str) -> bytes:
+    if not fcs_url.startswith("https://"):
+        raise ValueError(f"refusing non-HTTPS FCS key URL {fcs_url!r}")
     req = urllib.request.Request(fcs_url, headers={"User-Agent": USER_AGENT})
     with urllib.request.urlopen(req, timeout=30) as resp:
-        priv = load_pem_private_key(resp.read(), password=None)
+        return resp.read()
 
-    pub_raw = priv.public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
-    enc_req = base64.b64decode(fcs_resp["enc-request"])
-    wrapped = base64.b64decode(fcs_resp["wrapped-key"])
 
-    ephem_pub = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), enc_req)
-    shared = priv.exchange(ec.ECDH(), ephem_pub)
-
+def hpke_key_nonce(shared: bytes, enc_req: bytes, pub_raw: bytes) -> Tuple[bytes, bytes]:
+    """RFC 9180 base-mode key schedule for DHKEM(P-256, HKDF-SHA256), HKDF-SHA256, AES-256-GCM."""
     kem_suite = b"KEM\x00\x10"
     eae_prk = hkdf_extract(b"", b"HPKE-v1" + kem_suite + b"eae_prk" + shared)
     ss = hkdf_expand(
@@ -139,40 +134,30 @@ def unwrap_wkms_fcs_key(auth_data: bytes) -> bytes:
     secret = hkdf_extract(ss, b"HPKE-v1" + hpke_suite + b"secret")
     hpke_key = hkdf_expand(secret, struct.pack(">H", 32) + b"HPKE-v1" + hpke_suite + b"key" + ks_ctx, 32)
     hpke_nonce = hkdf_expand(secret, struct.pack(">H", 12) + b"HPKE-v1" + hpke_suite + b"base_nonce" + ks_ctx, 12)
+    return hpke_key, hpke_nonce
+
+
+def unwrap_wkms_fcs_key(auth_data: bytes) -> bytes:
+    """Parse AEA auth_data TLV and unwrap the 32-byte symmetric key via Apple's public FCS key."""
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_pem_private_key
+
+    fcs_url, enc_req, wrapped = wkms_fields(auth_data)
+    priv = load_pem_private_key(fetch_fcs_key(fcs_url), password=None)
+    pub_raw = priv.public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
+    ephem_pub = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), enc_req)
+    shared = priv.exchange(ec.ECDH(), ephem_pub)
+    hpke_key, hpke_nonce = hpke_key_nonce(shared, enc_req, pub_raw)
     return AESGCM(hpke_key).decrypt(hpke_nonce, wrapped, b"")
-
-
-# ---------------------------------------------------------------------------
-# Native liblzfse.so bindings
-# ---------------------------------------------------------------------------
-class LzfseDecoder:
-    def __init__(self, so_path: Path = LZFSE_SO) -> None:
-        self._lib = ctypes.CDLL(str(so_path))
-        self._lib.lzfse_decode_scratch_size.restype = ctypes.c_size_t
-        self._lib.lzfse_decode_buffer.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_size_t,
-            ctypes.c_void_p,
-            ctypes.c_size_t,
-            ctypes.c_void_p,
-        ]
-        self._lib.lzfse_decode_buffer.restype = ctypes.c_size_t
-        self._scratch = ctypes.create_string_buffer(self._lib.lzfse_decode_scratch_size())
-
-    def decode(self, src: bytes, expected_len: int) -> bytes:
-        dst = ctypes.create_string_buffer(expected_len + 1)
-        out_n = self._lib.lzfse_decode_buffer(
-            dst, expected_len + 1, src, len(src), self._scratch
-        )
-        if out_n != expected_len:
-            raise RuntimeError(f"LZFSE decode size mismatch: got {out_n}, expected {expected_len}")
-        return dst.raw[:expected_len]
 
 
 # ---------------------------------------------------------------------------
 # AEA Profile 1 Streaming Decryptor (HMAC-verified)
 # ---------------------------------------------------------------------------
 def decrypt_aea_file(src_path: Path, dst_path: Path) -> None:
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
     if dst_path.exists() and dst_path.stat().st_size > 0:
         print(f"[AEA-CACHED] {dst_path.name} ({dst_path.stat().st_size / (1024*1024):.1f} MiB)", flush=True)
         return
@@ -288,7 +273,7 @@ def decrypt_aea_file(src_path: Path, dst_path: Path) -> None:
                     print(f"  [AEA] {dst_path.name}: {pct:5.1f}% ({written/(1024*1024):.0f} MiB, {rate:.1f} MiB/s)", flush=True)
                     last_report = now
 
-        tmp_dst.rename(dst_path)
+        tmp_dst.replace(dst_path)
         dt = time.monotonic() - t0
         print(
             f"[AEA-DONE] {dst_path.name}: {written/(1024*1024):.1f} MiB in {dt:.1f}s "
@@ -303,6 +288,8 @@ def decrypt_aea_file(src_path: Path, dst_path: Path) -> None:
 def http_range(url: str, start: int, end: int) -> bytes:
     req = urllib.request.Request(url, headers={"Range": f"bytes={start}-{end}", "User-Agent": USER_AGENT})
     with urllib.request.urlopen(req, timeout=120) as resp:
+        if resp.status != 206:
+            raise OSError(f"the server ignored the byte range (HTTP {resp.status})")
         return resp.read()
 
 
@@ -391,6 +378,8 @@ def download_member(
             for attempt in range(5):
                 try:
                     chunk = http_range(url, data_off + done, data_off + end)
+                    if not chunk:
+                        raise OSError("the server sent nothing")
                     break
                 except Exception as exc:
                     if attempt == 4:
@@ -407,7 +396,7 @@ def download_member(
                     f"  [DL] {dst.name}: {pct:5.1f}% ({done/(1024*1024):.0f}/{comp_sz/(1024*1024):.0f} MiB, {rate:.1f} MiB/s)",
                     flush=True,
                 )
-    part.rename(dst)
+    part.replace(dst)
     return dst
 
 

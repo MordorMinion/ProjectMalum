@@ -3,8 +3,15 @@
 Status: **works on hardware for full-speed HID.** On a Pi 5 an A4Tech keyboard/mouse receiver (`09da:7296`,
 12 Mb/s) enumerates through `AppleUSBXHCIPCI`. `AppleUSBHostCompositeDevice` selects its configuration, and the
 DriverKit `AppleUserUSBHostHIDDevice` binds all three interfaces, which show up as two keyboards and a mouse.
-Not yet tried: high-speed and SuperSpeed devices, hubs, storage, audio and video. The code lives in
-`malum-kext/apple_usb.cpp`, `apple_usb_patches.py` and `apple_usb_dt.py`.
+Not yet tried on Malum: high-speed and SuperSpeed devices, hubs, storage, audio and video. The code lives in
+`malum-kext/apple_usb.cpp`, `apple_usb_bridge.hpp`, `xhci_handoff.hpp`, `rp1_msi.cpp`, `apple_usb_patches.py`
+and `apple_usb_dt.py`.
+
+Pectin adapted this design in its PR #19 (Cosmo, `0fdb947`) and replaced its own USB host stack with it; Pectin
+reports keyboards, mice, external drives and USB startup disks through it on the Pi 5, CM5 and Pi 500+. Its
+additions are ported back here: real RP1 MSI-X interrupts (phase 2 below), a bounded firmware handoff that keeps
+Apple's driver off a controller that did not come back, and stricter DMA-buffer handling. Those parts have
+not run on Malum hardware yet; `malum_usb=apple-poll` keeps the phase-1 path that has.
 
 ## Goal
 
@@ -30,14 +37,23 @@ comes from the stock kernelcache and system volume, unmodified:
 
 ```
 build_malum_kext.py --apple-usb --kc-ref <vma2_arm64.img> --kc-in <shim kc> --kc-out kc.img --build-dir B
-make_image.py ...                                   # as usual
-apple_usb_dt.py in.raw out.raw --layout B/apple_usb.json
+malum_pack.py ... --apple-usb-layout B/apple_usb.json [--extra-args "... malum_usb=apple-poll"]
 ```
 
 `--apple-usb` applies the kernelcache patches and writes the MSI frame address to `apple_usb.json`.
-`apple_usb_dt.py` adds the DT state and the boot-arg `malum_usb=apple`. That boot-arg keeps `xhci_rp1` off
-the controllers. Without the DT node, `AppleVirtualPlatformPCIE` never matches and none of the patched code
-runs.
+`--apple-usb-layout` adds the DT state with `apple_usb_dt.py` and sets the boot-arg `malum_usb`. (Running
+`apple_usb_dt.py in.raw out.raw` on a finished image only works for older images without a radio firmware slot. It
+also doesn't move the offset Stage-1 uses to fill `/chosen/firmware-fdt`.)
+
+| `malum_usb` | Controllers driven by | Interrupts |
+|---|---|---|
+| unset (default) | Malum's `xhci_rp1` | its own 1-4 ms worker |
+| `apple` (`--apple-usb-layout` default) | `AppleUSBXHCIPCI` | RP1 MSI-X -> MIP0, edge; a controller whose MSI-X setup fails falls back to polling |
+| `apple-poll` | `AppleUSBXHCIPCI` | 1 ms polled `GICD_ISPENDR` (phase 1, the path tested on Malum hardware) |
+
+Either `apple` value keeps `xhci_rp1` off the controllers. Without the DT node, `AppleVirtualPlatformPCIE`
+never matches and none of the patched code runs. With the DT node but without the boot-arg, the start hook
+refuses both controllers, so Apple's driver never fights `xhci_rp1` for them.
 
 ## How AppleUSBXHCIPCI gets a PCI device
 
@@ -73,11 +89,11 @@ reads from config space.
    the phandle must be the GIC's.
 3. **MSI controller.** `AppleVirtualPlatformPCIEMSIController::init` maps `gic.reg[msi-frame-index]` and reads
    `MSI_TYPER` at `+8`. **It panics unless bit 31 is set.** The frame is a page of kext `.rodata`
-   (`ravyn_apple_usb_msi_frame`) with `TYPER = 0x80000000 | 1000 << 16 | 8`.
+   (`malum_apple_usb_msi_frame`) with `TYPER = 0x80000000 | 1000 << 16 | 8`.
    `IOPCIMessagedInterruptController::init` only records the count and base; nothing touches the GIC until
    a device allocates an MSI, and ours have no MSI capability.
 
-### Config space (`ravyn_apple_usb_cfg_*`)
+### Config space (`malum_apple_usb_cfg_*`)
 
 The six accessors (`configRead32/16/8`, `configWrite32/16/8`) are leaf functions. Their first instruction
 becomes a `b` to the emulator. The address decodes as `bus = space>>16 & 0xff`,
@@ -93,7 +109,9 @@ becomes a `b` to the emulator. The address decodes as `bus = space>>16 & 0xff`,
 - **Writable bits:** Command (memory, bus master, parity, SERR, INTx disable), cache line, latency, BAR0
   (`0xFFF00000`, which also makes BAR sizing work), interrupt line, and FLADJ.
 - The 2 MiB window only fits the two BARs on the two controllers. If the configurator assigns them in the
-  other order, the interrupt follows the BAR, not the BDF.
+  other order, the interrupt follows the BAR, not the BDF. A function whose BAR is not yet in the window gets
+  no interrupt and is refused at start.
+- The emulator is `apple_usb_bridge.hpp`, host-tested by `tests/apple_usb_driver.cpp`.
 
 ### Interrupts
 
@@ -103,26 +121,47 @@ interrupt source. The start hook therefore publishes INTA itself before Apple's 
 `AppleVirtualPlatformPCIEInterruptResolver::setDeviceInterrupts(nullptr, nub, &intid, 1)` with INTID 191 or 196
 for the controller behind that device's BAR. That function never reads `this`, and the build pins its
 prologue so a different kernelcache fails the build instead of misbehaving. `resolvePCIInterrupt` is still
-redirected (to `ravyn_apple_usb_resolve_irq`) for completeness. `AppleARMGICv2` uses the raw INTID as the
+redirected (to `malum_apple_usb_resolve_irq`) for completeness. `AppleARMGICv2` uses the raw INTID as the
 vector.
 
-- **Phase 1 (now, polled):** a kext thread checks each controller every 1 ms. When `USBCMD.INTE` is set and
-  interrupter 0's `IMAN` has both IP and IE set, it writes `GICD_ISPENDR` for that INTID. The key has to be
-  `IMAN`: AppleUSBXHCI acknowledges `IMAN.IP` but leaves `USBSTS.EINT` set, and keying on EINT produced an
-  interrupt storm. Apple's handler runs in real interrupt context.
-- **Phase 2:** program RP1's MSI-X and `MSIX_CFG` for IRQs 31 and 36 to MIP0, bring MIP0 up (SPI 128 + n,
-  edge), and drop the thread. The DT and the start hook stay as they are.
+- **Phase 1 (`malum_usb=apple-poll`, polled):** a kext thread checks each controller every 1 ms. When
+  `USBCMD.INTE` is set and interrupter 0's `IMAN` has both IP and IE set, it writes `GICD_ISPENDR` for that
+  INTID. The key has to be `IMAN`: AppleUSBXHCI acknowledges `IMAN.IP` but leaves `USBSTS.EINT` set, and keying
+  on EINT produced an interrupt storm. Apple's handler runs in real interrupt context.
+- **Phase 2 (`malum_usb=apple`, MSI-X; from Pectin PR #19):** `rp1_msi.cpp` enables MSI-X on the RP1 endpoint
+  once (shared with the 40-pin header driver), maps MIP0's 4 KiB message page through PCIe2 RC_BAR7, and routes
+  each controller's event-ring lines (RP1 IRQs 31-34 and 36-39, one per interrupter, `MaxIntrs` <= 4) to one
+  MIP0 vector each: 31 (INTID 191) and 36 (INTID 196). The lines are level-triggered (`MSIX_CFG.IACK_EN`):
+  RP1 sends one message and holds the next until `IACK`, which the hook on `AppleUSBXHCI::interruptOccurred`
+  writes after Apple's handler has drained the event rings. If a line is still high then, RP1 sends another
+  message, so an event that arrives while the handler runs isn't lost. `malum_usb_level=0` goes back to edge
+  messages (`IACK_EN` clear). The level route is from Pectin 4133f41 and hasn't run on Malum hardware. MIP0 unmasks the vector for the host and masks it for the VPU, and the EL2 SPI relay
+  (`hvc 0x77770008`) learns the INTID. The start hook then republishes the nub's `IOInterruptSpecifiers` as
+  `{intid, 0}` (edge) on top of what the resolver published, keeping its GIC reference.
+  MSI-X is only used when the firmware FDT shows the matching wiring (`rp1_interrupts.hpp`: MIP0 node,
+  PCIe2 `msi-parent` and `dma-ranges`, and each `usb@` node enabled, `snps,dwc3`, `dr_mode = "host"`,
+  `interrupts = <31|36 IRQ_TYPE_EDGE_RISING>`). Any failure there, or in the hardware checks, leaves that
+  controller polled. A watchdog stays behind as a safety net: if a controller's interrupter is still pending
+  on two samples 50 ms apart, it pends the SPI by hand and logs the first time, so a broken route shows up
+  as slow USB plus a log line instead of dead USB.
 
 ### DWC3 setup
 
 `AppleUSBXHCIPCI` treats the controller as a plain xHCI, so the DWC3 globals must be set before Apple resets
-it. The first instruction of `AppleUSBXHCIPCI::start` branches to `ravyn_apple_usb_xhcipci_start_hook`. The
+it. The first instruction of `AppleUSBXHCIPCI::start` branches to `malum_apple_usb_xhcipci_start_hook`. The
 first caller then does the one-time setup while any concurrent caller waits for it:
-- RC_BAR4 inbound DMA on PCIe2. This is idempotent, and the Ethernet driver may not have run yet.
-- Host mode, plus the `GSBUSCFG0/1` burst setup that `xhci_rp1` already uses.
-- Halting and resetting both controllers (`HCRST`, then waiting for `CNR` to clear). Firmware leaves xHCI1
-  running (`USBSTS 0x18`), and AppleUSBXHCI cannot halt a controller it did not start.
-- Starting the poll thread.
+- RC_BAR4 inbound DMA on PCIe2, through `rp1::acquire()`, which discovers RP1 and programs the windows once
+  under the RP1 configuration lock. PCI matching can run before or alongside the kext's own startup.
+- Host mode, plus the `GSBUSCFG0/1` burst setup that `xhci_rp1` already uses (`xhci_handoff.hpp`, `probe`).
+- The bounded handoff (`xhci_handoff.hpp`, from Pectin PR #19): refuse a controller that reads all-ones, is
+  mid-reset or not ready; clear Run/Stop, INTE, HSEE and EWE; wait up to 20 ms for HCHalted; `HCRST`; wait up to
+  500 ms for it and `CNR` to clear. Firmware leaves xHCI1 running (`USBSTS 0x18`), and AppleUSBXHCI cannot
+  halt a controller it did not start. A controller must also advertise 64-bit addressing (`HCCPARAMS1.AC64`)
+  and keep interrupter 0 inside its 64 KiB mapping.
+- Interrupt routing (above), then the watchdog/poll thread.
+
+A controller that fails any step stays offline: its start hook returns false, so `AppleUSBXHCIPCI::start`
+fails without touching it. Before this, the hook always ran Apple's `start`.
 
 The setup does not run from a config write, because the accessors can be called with the bridge's lock held.
 The other Linux `snps,dwc3` quirks (`dis_rxdet_inp3`, park mode, `tx-thr-num-pkt`) are not applied yet.
@@ -134,7 +173,7 @@ handed to the controller gets `| 0x10_0000_0000`:
 
 | Kext | Hook | Used for |
 |---|---|---|
-| AppleUSBXHCI, IOUSBHostFamily | GOT `IODMACommand::OutputHost64` → `ravyn_apple_usb_output_host64` | transfer buffers |
+| AppleUSBXHCI, IOUSBHostFamily | GOT `IODMACommand::OutputHost64` → `malum_apple_usb_output_host64` | transfer buffers |
 | AppleUSBXHCI, AppleUSBXHCIPCI | GOT `IOMemoryDescriptor::getPhysicalAddress` → `…_get_physical_address` | rings, ERST, DCBAA |
 | (virtual, no GOT slot) | `AppleUSBHostDMABufferMemoryDescriptor::getPhysicalSegment` → `…_dmabuf_segment_hook` | TRB pointers from `AppleUSBXHCITDPool::getTD`, DCBAA entries, scratchpad array |
 
@@ -165,6 +204,8 @@ also covers the physical-aperture alias of that page.
    running controller, a different controller on each boot. EP0 transfers then never started (Transfer
    Event cc 27, Stopped - Length Invalid). Adding cache bits to the IOBMD options would not have worked: xnu
    applies them only to later `map()` calls, never to the `getBytesNoCopy()` address the driver uses.
+   If a buffer is not page-granular or the remap fails, the wrapper now releases it and returns NULL
+   (Pectin PR #19), so the allocation fails loudly instead of handing the controller a cacheable ring.
 2. **Data buffers.** These are client memory, `createIOBuffer` and `inTaskWithPhysicalMask` buffers, and
    may also be mapped into user space, so they stay cacheable. The `setSpecification`, `prepare` and
    `complete` hooks force `kNonCoherent` and the flush flags on every USB command. `performOperation` is
@@ -173,7 +214,8 @@ also covers the physical-aperture alias of that page.
    clean (store, at `prepare`) or a clean and invalidate (flush, at `complete`), done 16K at a time through
    `ml_static_ptovirt` (`phystokv`). The flush at `complete` is what drops lines the CPU speculatively fetched
    while the device was writing an IN buffer. This applies to every non-coherent descriptor in the kernel,
-   not just USB. Belt and braces: `ravyn_apple_usb_output_host64` also cleans and invalidates each segment
+   not just USB. A segment walk that hits a hole returns `kIOReturnIOError` rather than flushing part of the
+   buffer. Belt and braces: `malum_apple_usb_output_host64` also cleans and invalidates each segment
    `prepare` generates before adding the DMA window.
 3. **Ordering.** AppleUSBXHCI orders ring writes against the doorbell, and event reads against `IMAN`, with
    `dmb ish`. That barrier does not cover a PCIe master reading write-combine memory, which is why Linux uses
@@ -189,8 +231,8 @@ patches to an already patched kernelcache is accepted.
 
 | Site | Expected first word | Becomes |
 |---|---|---|
-| `AppleVirtualPlatformPCIE::config{Read,Write}{32,16,8}` | `bti c` | `b ravyn_apple_usb_cfg_*` |
-| `…InterruptResolver::resolvePCIInterrupt` | `bti c` | `b ravyn_apple_usb_resolve_irq` |
+| `AppleVirtualPlatformPCIE::config{Read,Write}{32,16,8}` | `bti c` | `b malum_apple_usb_cfg_*` |
+| `…InterruptResolver::resolvePCIInterrupt` | `bti c` | `b malum_apple_usb_resolve_irq` |
 | `IODMACommand::setSpecification` | `pacibsp` | `b …_setspec_hook` → `+4` |
 | `IODMACommand::prepare` | `pacibsp` | `b …_prepare_hook` → `+4` |
 | `IODMACommand::complete` | `ldr w8, [x0, #104]` | `b …_complete_hook` (replays it) → `+4` |
@@ -204,14 +246,25 @@ patches to an already patched kernelcache is accepted.
 
 ## Reading a boot log
 
-- `[RAVYN-PI5] Stage 6: RP1 USB left to AppleUSBXHCIPCI` means the boot-arg was seen.
-- `[RAVYN-AUSB] 00:0x.0 cmd … bar0 0x40…` shows the configurator assigning BARs.
-- `[RAVYN-AUSB] 00:0x.0 INTA -> xHCIn INTID 19x: 0` shows the start hook publishing the interrupt.
-- `[RAVYN-AUSB] Apple USB stack on RP1`, then both `xHCIn … DWC3 0x5533330b … after reset` lines, means the
-  one-time setup ran.
-- `[RAVYN-AUSB] DMA buffer … -> write-combine: <status>` appears only when a remap fails.
-- `[RAVYN-AUSB] t=3000ms xHCIn cmd … portsc …` gives each controller's state once devices have had time to
-  enumerate, and again at 20 s.
+- `[MALUM-PI5] Stage 6: RP1 USB left to AppleUSBXHCIPCI` means the boot-arg was seen.
+- `[MALUM-AUSB] 00:0x.0 cmd … bar0 0x40…` shows the configurator assigning BARs.
+- `[MALUM-AUSB] Apple USB stack on RP1, MSI-X interrupts` (or `polled interrupts`), then both
+  `xHCIn … DWC3 0x5533330b xHCI 0x0110, 4 interrupters -> INTID 19x (MSI-X edge); USBSTS … after reset` lines,
+  means the one-time setup ran. `(polled)` there in `apple` mode means MSI-X was refused; the line before it
+  says why (`firmware FDT does not show …` or `RP1 MSI-X setup refused`).
+- `[MALUM-AUSB] xHCIn: firmware handoff failed …` means that controller was refused and Apple's driver did
+  not start on it.
+- `[MALUM-AUSB] 00:0x.0 INTA -> xHCIn INTID 19x (edge): 0` shows the start hook publishing the interrupt
+  (`level` when polled).
+- `[MALUM-AUSB] xHCIn: MSI-X did not deliver a pending event; kicking INTID …` means the watchdog had to step
+  in: the MSI-X route is broken. USB still works, slowly; boot with `malum_usb=apple-poll` and report it.
+- `[MALUM-AUSB] DMA buffer … -> write-combine: <status>` and `cannot share DMA buffer with RP1` appear only
+  when a remap fails.
+- `[MALUM-AUSB] t=3000ms xHCIn cmd … portsc …` gives each controller's state once devices have had time to
+  enumerate, and again at 20 s. Its last field is `msi-rescues` (watchdog kicks, should be 0) or `pends`
+  (polled interrupts delivered).
+- With MSI-X, `ioreg -l -w0 | grep IOInterruptSpecifiers` should show `(<bf000000 00000000>)` and
+  `(<c4000000 00000000>)` on the two xHCI nubs: INTIDs 191 and 196 with the edge flag word 0.
 - `AppleUSBHostPort::enumerateDeviceComplete … enumerated <vid>/<pid>` means a device made it.
   `ioreg -p IOUSB -l` and `system_profiler SPUSBDataType` should list it.
 

@@ -7,7 +7,7 @@ application has drawn meanwhile: of a Terminal window three quarters of the 64-b
 
 IOSurface::parse_properties stores the mode that the property "IOSurfaceCacheMode" gives. The patch makes it store 0, which
 means that the memory's own mode is used, and that is cached. The GPU does not see the caches in either case: who shares a
-surface with it cleans them (malum-kext/mali_surface.cpp, iomfb_pi5.cpp).
+surface with it cleans them (malum-kext/mali_surface.cpp, iomfb_rk3588.cpp).
 """
 from __future__ import annotations
 

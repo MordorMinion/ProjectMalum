@@ -1,84 +1,152 @@
-# `malum-metal` — Native macOS `Metal.framework` Driver & VideoCore VII 16-QPU Engine
+# malum-metal
 
-`malum-metal` implements a native macOS 27 `Metal.framework` GPU plugin (`arm64` + `arm64e` universal binary) backed directly by physical **Broadcom VideoCore VII (`V3D 7.1.7`, 16-QPU @ 1.0 GHz)** silicon via `malum-kext`.
+The Metal driver plug-in, `MalumV3DMetal.bundle`, for the Pi 5's V3D 7.1 GPU (BCM2712) on the macOS 27.2.1
+`26B131` vma2 kernel.
 
-## Build
+Build the kernel, device tree and plug-in from the same revision. An older image can publish the same service
+name without the queue, or read framebuffer metadata differently. The plug-in checks for the accelerator and
+the six-word queue reply before it opens the device.
 
-From the repository root, on Pi OS (`sudo apt install clang lld`) or any Linux/macOS host with clang and LLVM's `ld64.lld`:
+## Building the plug-in
+
+You need an Apple silicon Mac with Xcode (the build uses its SDK, Metal and signing tools) and a checkout path
+with no spaces in it. It's tested with Xcode 27.2, Homebrew LLVM and LLD 23.1.7, Meson 1.12.1 and Ninja 1.13.2.
+Meson's Python needs Mako, packaging and PyYAML, or you can put them under `$MALUM_GRAPHICS_INPUTS/pydeps`.
+The build looks in Homebrew's arm64 prefix by default. If yours lives elsewhere, set `LLVM_CONFIG`,
+`MALUM_CLANG` and `MALUM_LD64_LLD` to your `llvm-config`, `clang` and `ld64.lld`.
+
+From the repo root, put [Mesa 26.3.2](https://archive.mesa3d.org/mesa-26.3.2.tar.xz) in `build/downloads/`,
+or set the input directory below. [mesa/build.sh](mesa/build.sh) checks its SHA-256 before extracting it and
+applies the V3D patches under `build/graphics/`. [The notices](../THIRD_PARTY_NOTICES.md) say where each piece comes from.
 
 ```bash
+export MALUM_GRAPHICS_INPUTS="$PWD/build/downloads"
 python3 malum-metal/build_malum_metal.py
+bundle="$PWD/build/malum-metal/MalumV3DMetal.bundle"
+binary="$bundle/Contents/MacOS/MalumV3DMetal"
+codesign --verify --strict --all-architectures "$bundle"
+xcrun lipo -archs "$binary"
 ```
 
-This writes `build/malum-metal/MalumV3DMetal.bundle` and prints both slices' CDHashes. Pass `build/malum-metal/MalumV3DMetal.bundle/Contents/MacOS/MalumV3DMetal` to `malum_pack.py --extra-bins` so the plugin is in the trust cache, and install the bundle in `/System/Library/Extensions` and `/Library/GPUBundles` on the target.
+The build links the AIR translator and Mesa into the plug-in, prepares the arm64e chained fixups from the arm64
+image, signs the whole bundle (metadata and notices included) and prints both final CDHashes. It's built for Malum's
+translated arm64e environment. Don't read the linker's minimum deployment version as support for older macOS
+releases.
 
-## Architecture
+## Pairing it with the image
 
-| File | Role |
-|---|---|
-| `MalumV3DMetal.m` | Complete Objective-C Metal 3/4 runtime (`MTLDevice`, `MTLCommandQueue`, `MTLCommandBuffer`, `MTLRenderCommandEncoder`, `MTLComputeCommandEncoder`, `MTLBlitCommandEncoder`, `MTLTexture`, `MTLBuffer`, `IOSurface` zero-copy import, SkyLight/QuartzCore/CompositorMetal SPIs, batched single-pass `WindowServer` compositor) |
-| `v3d71_hw_engine.h` | Bit-exact V3D 7.1.7 hardware CLE (`CT0` Tile Binner + `CT1` Tile Renderer) & CSD Compute engine using Mesa's official `v3d_packet_v71_pack.h` (`V3D_Z_CLIP_MODE_ZERO_TO_ONE`, 32-bit float Z-buffer, hardware backface culling, hardware premultiplied/straight alpha blending, `64×64` supertiles, `clipper_xy_granularity = 64.0f`) |
-| `gen_v3d71_shaders.cpp` | Compiles our 29-program core QPU shader suite directly through Mesa's Broadcom V3D 7.1.7 compiler (`v3d_compile` + `v3d_compute_vpm_config`) at 4× thread occupancy with 0 register spills |
-| `v3d71_shaders_gen.h` | Generated 64-bit V3D 7.1.7 QPU machine code & uniform streams for 2D Solid, 2D Bilinear BGRA8, 2D Bilinear RGBA16Float→sRGB, 2D 2-Plane `RGB10A8_2P_XR10`, 2D 5-Tap Liquid Glass Blur, 3D Blinn-Phong Lit, 3D Blinn-Phong Textured, and CSD Compute (`cs_saxpy_f32`, `cs_fill_u32`) |
-| `malum_v3d_3d_game.m` | Native `Metal.framework` 3D hardware showcase & benchmark (rotating 3D torus + bilinear-textured cube + orbiting Z-buffered spheres + Liquid Glass HUD at `1280×720` and `1920×1080`) |
-| `build_malum_metal.py` | Freestanding cross-compiler (`clang` → `ld64.lld` → `arm64e` USERLAND24 chained-fixup converter → universal fat Mach-O + ad-hoc `CDHash` generator), output as `build/malum-metal/MalumV3DMetal.bundle` |
+Do the [kernel build](../malum-kext/README.md) and the [packing steps](../malum-xlate/README.md). The packer
+registers the V3D HUB and CORE interrupts. Pass the plural `--trustcaches` with `--extra-bins "$binary"`, and
+check that both final CDHashes show up in the packer output. If other executables are already listed, append
+the path to the comma-separated list. Repack every time you change or re-sign the plug-in.
 
-## WindowServer Gallium path
+The bundle belongs in `/System/Library/Extensions/MalumV3DMetal.bundle` on the target's System volume. The
+installer's `--metal-bundle` puts it there on a new drive. On an installed one, the running system can't write its
+own System volume: attach the drive to a Mac and run
+`sudo malum-xlate/update_metal_bundle.py /dev/diskN MalumV3DMetal.bundle` there. It replaces the copy on the System
+volume first and only then removes `/Library/GPUBundles/MalumV3DMetal.bundle` from the Data volume. Drives set up by
+hand often have an old build on the System volume, and that one loads as soon as the `/Library` copy is gone. Keep a
+working image and its matching bundle together so you can roll back.
 
-The arm64e plug-in sends render commands to the arm64 `rwa/malum_gpud` daemon. The daemon
-links the MIT-licensed HakiOS Metal-over-Gallium AIR library (Copyright © 2026 HakiOS
-contributors), ported to Mesa by DarwinTV, and uses Gallium V3D through [libdrm-xnu](drm-xnu/README.md).
-See [AIR tools and licensing](air/README.md) for the source. When both ends negotiate explicit
-texture releases, the daemon keeps offscreen render targets across presents until their Metal
-textures are released. Older peers use the original wire behavior.
+Without a Mac, run `sudo scripts/malum-plugin-install.sh MalumV3DMetal.bundle` on the Pi and restart. The System volume
+stays as it is: a job mounts a RAM disk with the plug-in (about 80 MB) at that place at every start. A build the kernel
+doesn't trust is not used, and `remove` undoes it.
 
-The messages are described in [malum_gpu_proto.h](malum_gpu_proto.h). They start on two named pipes, because
-WindowServer's sandbox allows files but no sockets, and go on in a ring buffer in shared memory if both ends know it.
-A new plug-in must be in the trust cache of the kernel image: WindowServer does not load it otherwise.
+Don't put a build older than the configuration folding (`mfrp_pipeline_config`) here. Safari loads the plug-in from
+this location, and those builds leave its pages blank: the first accelerated draw compiles QuartzCore's generic
+shader for longer than WebKit waits. `malum-plugin-try.sh` below tests a build in Safari without installing it.
 
-### Without a GPU driver (CPU rasterizer)
+Metal looks in `/Library/GPUBundles` first, so a copy there hides the other one. Safari can't use that copy: the
+sandbox of `com.apple.WebKit.GPU` lets the process read the directory and not map code from it. The log then says
+`file system sandbox blocked mmap()`, Safari draws pages without a GPU, and CoreGraphics leaves out drop-shadowed
+icons and clipped button backgrounds. To check what Safari loaded, open a page, wait until it's drawn, and run
+`sudo vmmap $(pgrep -f com.apple.WebKit.GPU | head -1) | grep MalumV3DMetal`.
 
-For the RK3588 the daemon can also use the Mali GPU, see [drm-mali](drm-mali/README.md); the settings below apply to both.
+To try a build without installing it, run `sudo scripts/malum-plugin-try.sh on MalumV3DMetal.bundle` on the Pi. It
+mounts RAM disks over both directories, so every new process loads that build, and a restart undoes it. No file on
+disk and no sandbox rule changes. The kernel image still has to trust both CDHashes.
 
-For boards whose GPU has no driver, `rwa/build_rwa_software.sh` builds the daemon with Mesa's llvmpipe,
-after `rwa/build_llvm_macos.sh` has cross-built LLVM. Start it with `RWA_SOFTWARE=1`, and WindowServer once its log
-says `warmed`: draws that arrive before that are refused, and CoreAnimation does not repeat them.
+To see which copy WindowServer actually loaded, run
+`sudo vmmap $(pgrep -x WindowServer) | grep MalumV3DMetal.bundle` and `md5` the path it prints. A stale bundle
+from an older install shows up as a white, zoomed or wrong-colour desktop.
 
-Set these for WindowServer (`launchctl setenv NAME 1` before it starts):
+The old Gallium experiments in `air/`, `drm-xnu/` and `rwa/` aren't part of the Pi 5's build. Don't start `malum_gpud` there.
+Boards without a V3D draw with it: see [rwa/README.md](rwa/README.md).
 
-- `CA_DISABLE_GENERIC_SHADERS`: otherwise CoreAnimation draws with its general shader (`…_Xghfc`) until a specialised
-  one is ready, and llvmpipe needs longer to compile that one than the plug-in waits for a reply. Leave the `_Xghfc`
-  pipelines out of the manifest.
-- `CA_DISABLE_BACKDROP_COMPUTE`, `CA_DISABLE_COMPUTE_BLUR`, `CA_DISABLE_COMPUTE_CLASSIC_VAR_BLUR`,
-  `CA_DISABLE_COMPUTE_COPY_BASE_MIP`, `CA_DISABLE_COMPUTE_DOWNSAMPLE_BLUR`, `CA_DISABLE_LUMA_COMPUTE`: the daemon runs no
-  compute kernels. With these CoreAnimation blurs with render passes; without them blurred areas hold garbage.
+### Updating from RavynV3DMetal (the pre-rename name)
 
-The manifest lists the pipelines that the daemon compiles before the first picture. It learns others when they are first
-used: the plug-in describes them, the daemon adds them to the manifest (`learned …` in its log), so it has to be writable
-for the daemon and is complete after a while. `rwa/mk_manifest.py` makes a first one from what the plug-in records in
-`/private/tmp/malum_shaders`. Only pipelines with functions of CoreAnimation's library can be learned.
+The plug-in, the kernel classes and the `ravyn_*` boot-args (pre-rename spelling) are all called Malum now. The kernel
+tells Metal which plug-in to load, so the image and the bundle have to change together:
 
-To start the desktop at boot, install `rwa/desktop/`: `start-desktop.sh` (mode 755) and `gpud.plist` in
-`/usr/local/malum/` next to `malum_gpud` and the manifest (`pipelines.txt`), and `org.malum.desktop.plist` in
-`/Library/LaunchDaemons/`, all owned by root:wheel. Disable WindowServer once with
-`launchctl disable system/com.apple.WindowServer`; the script sets the variables above, waits until the daemon has
-compiled the manifest, and then starts it. If the daemon is not ready after five minutes there is no desktop; the reason
-is in `/var/log/malum-desktop.log` and `/tmp/gpud.log`.
+1. Install `MalumV3DMetal.bundle` in the place described above. Leave the old bundle where it is for now.
+2. Install the matching image and restart. Install the command-line tools from the same version too: they look up
+   the drivers by class name.
+3. Check the desktop, then run `sudo scripts/malum-rename-cleanup.sh -f`. It removes the old bundle once
+   WindowServer runs on the new one, and lists tools that are still old.
 
-`gpud.plist` keeps llvmpipe's compiled shaders in `/usr/local/malum/cache` (`MESA_SHADER_CACHE_DIR`; make the directory
-first, owned by root). They belong to one build of the daemon: after an update the first login compiles them again. On
-the board above, with 130 pipelines, the daemon is ready 6.7 s after its start instead of 30.7 s, and draws that took
-more than 200 ms during a login went from 76 (47 s in all) to 12 (16 s).
+To go back before step 3, boot the previous image. It loads the old bundle again. The packer accepts the old
+boot-arg names and translates them. The first start after the update is slower, because the shader cache starts empty.
 
-Tested on an Orange Pi 5 Plus with macOS 27.2.1: login window, menu bar, Dock, widgets and one application window, with
-no refusals. Known faults: the default (video) wallpaper stays black (a still picture works). Not tested: longer use,
-video, applications that use Metal themselves.
+## Render and display path
 
-`MALUM_GPUD_RECORD=FILE` in the daemon's environment appends every message to that file, for finding a drawing fault
-later on another machine. It grows by hundreds of megabytes during a login and holds what was on the screen.
+- [plugin/](plugin/) has the device, resources, command buffers and encoders. [MalumV3DMetal.m](MalumV3DMetal.m)
+  includes its parts in order and is compiled as one file, so the compiler can inline across them.
+  [Runtime AIR](../malum-air2v3d/runtime/) lowers LLVM bitcode through Mesa NIR to V3D.
+  [Fixed programs](shaders/): 29 pinned hashes, each checked by the generator before use.
+- [The renderer](renderer/) and [compositor](compositor/) send V3D commands through
+  [the shared user-client ABI](../malum-kext/v3d_jobs.h). A few paths still fall back to CPU image operations
+  and special-cased desktop draws. The original fixed-function app demo path is experimental and needs
+  `MALUM_METAL_APP=1`. Binary archives, pipeline libraries and dynamic libraries aren't supported.
+  QuartzCore effects whose kernels can't run go missing. Unsupported private selectors can still fail.
+- WindowServer negotiates display-directed swaps with `MalumV3DAccelerator`.
+  [The display driver](../malum-kext/display_bcm2712.cpp) handles HDMI timing, hot-plug, independent outputs,
+  scanout and the HVS cursor. Leave `malum_dual_hdmi=1` (the default) for this path, even with one monitor.
+  Selector 9 reports generation, width, height, pitch and size. Check the generation again after mapping: a
+  buffer snapshot can differ from the plane on screen.
 
-## Hardware Pipeline Features
+## Verification
 
-- **Real Hardware 3D:** Perspective-correct bilinear texturing, per-pixel Blinn-Phong specular lighting, hardware 32-bit float Z-buffer (`EARLY_Z_DIRECTION_LT_LE`), hardware backface culling, and hardware alpha blending.
-- **Batched Single-Pass Hardware Desktop Compositing:** Composites `BGRA8` 4K wallpaper, `RGBA16Float` HDR Dock icons (with hardware linear→sRGB gamma), 2-plane `RGB10A8_2P_XR10` Finder windows/shadows, and solid fills inside batched single-syscall `SUBMIT_CL_BATCH` passes directly from zero-copy `IOSurface` memory.
-- **Hardware Compute (`MTLComputeCommandEncoder`):** Dispatches 16-QPU SIMD16 compute kernels directly on VideoCore VII CSD (`Selector 6`).
+Run these after building. The AIR and Metal tests need access to the Metal compiler service. The last suite's
+`stitch` test also needs a Core Image stitchable shader fixture you have to provide yourself,
+`$MALUM_GRAPHICS_INPUTS/tests/fisheye_coreimage.ci.metal`, and is skipped without it. Keep it out of the repo.
+
+```bash
+python3 -m unittest discover -s tests -p test_graphics_drivers.py
+bash tests/graphics.sh
+xcrun clang++ -std=c++20 -Wall -Wextra -Werror tests/metal/test_slice.cpp -o build/test-slice
+build/test-slice
+bash tests/air.sh
+bash tests/metal.sh "$binary"
+```
+
+The offline checks cover command encoding, layout and error handling, with cold and warm shader caches. The AIR
+checks use LLVM's `llvm-as`, compile a fragment shader with two different resource layouts to V3D
+instructions, compare reflection and function constants against Metal, and compare copy and fill kernels with
+blits on the Mac GPU. The signed-bundle tests load the arm64 slice on the Mac. Running on the GPU and loading
+the arm64e slice still need a Pi.
+
+### On the Pi
+
+For an authorized bench target, build the probes on the Mac and put their signed executables in the target's
+trust cache.
+
+```bash
+bash tests/pi/build-fixed.sh
+xcrun clang -O2 -fobjc-arc -framework Metal -framework Foundation -framework IOKit \
+    tests/pi/queue.m -o build/tests/queue
+```
+
+On the target, run `probe` from `build/tests/fixed/`, then `queue` and `queue --dots`. Check the returned
+pixels and compute results, completion status and timeouts. Try mode changes, cursor clipping, unplugging and
+reconnecting on both ports, and independent swaps across two displays. Save the UART output and the boot ID.
+
+### Desktop measurements
+
+Grab `ioreg -r -c MalumV3DAccelerator -l` before and after a timed window drag. The confirmed primary flip
+rate is the change in `MalumPrimaryFlipsConfirmed` (under `PerformanceStatistics`) divided by the elapsed
+seconds. Count armed, uncertain and failed swaps separately, and look at the screen for stale frames, blur,
+color or cursor errors. App FPS end to end is a separate number. When comparing builds, keep the board,
+firmware, clocks, temperature, throttling, resolution, workload and warmup the same. Keep the raw samples, and
+log cold and warm runs separately.
+
+The same dictionary says why a flip rate is what it is. `MalumPrimaryScanoutBuffers` is how many buffers the display flips between. `MalumPrimaryFlipGap0` to `MalumPrimaryFlipGap3` count flips by how many display frames passed since the one before (`Gap1` is every refresh, `Gap2` every other one, `Gap3` three or more or unknown, `Gap0` a flip in the same frame). `MalumPrimaryAcquireWaits` and `MalumPrimaryAcquireWaitUs` count how often and how long a client waited for a free buffer, and `MalumPrimaryFlipsReplaced` counts flips that replaced one the display never showed. For frames drawn straight into a scanout buffer, `MalumPrimaryDirectEncodeUs` is the time from handing out the buffer to the conversion being submitted and `MalumPrimaryDirectGpuUs` the time from submission to the flip, both summed over `MalumPrimaryDirectFrames`.

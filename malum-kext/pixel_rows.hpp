@@ -11,7 +11,7 @@
 
 #include <stdint.h>
 
-/* 'RGhA' (half floats, R in bits 0-15, G 16-31, B 32-47) to opaque BGRA8888. The result is that of iomfb_pi5.cpp's table
+/* 'RGhA' (half floats, R in bits 0-15, G 16-31, B 32-47) to opaque BGRA8888. The result is that of iomfb_rk3588.cpp's table
  * for gamma-encoded values, except for 4 of the 65536 halves (0x1805-0x1807, 0x1e07), which come out one step darker. */
 static inline uint32_t half_to_bgra_x8(uint32_t *out, const uint64_t *in, uint32_t count) {
     static const uint8_t kOrder[16] = {2, 1, 0, 255, 6, 5, 4, 255, 10, 9, 8, 255, 14, 13, 12, 255};

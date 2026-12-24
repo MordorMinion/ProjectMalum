@@ -1,4 +1,5 @@
 /* Ported from Pectin (github.com/Cosmo/pectin, 60541f9) by Cosmo; used with permission. */
+/* Reset, RAM-size and CLM download steps follow Linux brcmfmac, (c) Broadcom Corporation, ISC: licenses/broadcom-isc.txt. */
 #include "cyw43455_firmware.hpp"
 #include "cyw43455_nvram.hpp"
 #include "cyw43455_link.hpp"
@@ -175,6 +176,41 @@ constexpr uint32_t kChunk = 4096;
     return ok;
 }
 
+// Move test data through chip RAM both ways. The CPU inside the chip is halted and its firmware is not loaded
+// yet, so the RAM is free.
+[[gnu::cold, clang::minsize]] bool link_is_clean(Backplane &bus, uint8_t *out, uint8_t *in,
+                                                 uint32_t bytes) noexcept {
+    for (uint32_t round = 0; round < 32u; ++round) {
+        for (uint32_t i = 0; i < bytes; i += 4)
+            store_le32(out + i, link_pattern(round, i / 4));
+        const uint32_t address = kTcmBase + (round % 8u) * bytes;
+        if (!bus.transfer(Direction::Write, address, out, bytes) ||
+            !bus.transfer(Direction::Read, address, in, bytes) || !same_bytes(out, in, bytes))
+            return false;
+    }
+    return true;
+}
+
+// Returns false only if the link could not be put back to 50 MHz high speed after a failed check.
+[[gnu::cold, clang::minsize]] bool try_ddr50(sdio::Bcm2712Host &host, Backplane &bus) noexcept {
+    constexpr uint32_t bytes = 2048;
+    auto *memory = host.ddr50_offered() ? static_cast<uint8_t *>(kpi_IOMallocData(2 * bytes)) : nullptr;
+    bool usable = true;
+    for (unsigned timing = 0; memory && usable && !host.ddr50() && timing < 2; ++timing) {
+        const bool clean = host.enter_ddr50(timing != 0) && link_is_clean(bus, memory, memory + bytes, bytes);
+        klog("[MALUM-WIFI-NATIVE] DDR50 link check %s (1.8 V timing=%u)\n", clean ? "passed" : "failed",
+             timing);
+        if (!clean) usable = host.leave_ddr50();
+    }
+    host.link_tested();
+    if (memory) kpi_IOFreeData(memory, 2 * bytes);
+    if (!host.ddr50()) {
+        host.fast().ban(kFastDdr50);
+        klog("[MALUM-WIFI-NATIVE] DDR50 not used (offered=%u)\n", host.ddr50_offered());
+    }
+    return usable;
+}
+
 [[gnu::cold, clang::minsize]] bool force_ht(sdio::Bcm2712Host &host) noexcept {
     constexpr uint8_t request = 0x10, force = 0x02, ready = 0xc0;
     if (!host.write(1, kClockCsr, request)) return false;
@@ -302,6 +338,22 @@ constexpr uint32_t kChunk = 4096;
     return !size || host_.transfer(direction, 2, tail_address, mode, TransferMode::Bytes, 0, data, size);
 }
 
+[[gnu::cold, clang::minsize]] void read_board_power(const MmioRegion &firmware,
+                                                    const FirmwareDescriptor &descriptor,
+                                                    uint8_t (&quarter_dbm)[2]) noexcept {
+    quarter_dbm[0] = quarter_dbm[1] = 0;
+    if (descriptor.nvram_bytes > kNvramCapacity) return;
+    auto *text = static_cast<uint8_t *>(kpi_IOMallocData(kNvramCapacity));
+    if (!text) return;
+    boot_bytes(firmware, descriptor.binary_bytes, text, descriptor.nvram_bytes);
+    constexpr const char *keys[]{"maxp2ga0", "maxp5ga0"};
+    for (unsigned band = 0; band < 2; ++band) {
+        const unsigned limit = nvram_smallest(text, descriptor.nvram_bytes, keys[band]);
+        if (limit <= 127u) quarter_dbm[band] = static_cast<uint8_t>(limit);
+    }
+    kpi_IOFreeData(text, kNvramCapacity);
+}
+
 [[gnu::cold, clang::minsize]] bool start_radio(sdio::Bcm2712Host &host, Backplane &bus,
                                                const WlanCores &cores, const MmioRegion &firmware,
                                                const FirmwareDescriptor &descriptor, ControlLink &control,
@@ -336,7 +388,13 @@ constexpr uint32_t kChunk = 4096;
     const uint32_t ram = tcm_size(bus, cores.arm_cr4.registers);
     klog("[MALUM-WIFI-NATIVE] CR4 halted, D11 cores=%u, TCM base=%08x bytes=%u\n", cores.d11_count, kTcmBase,
          ram);
-    if (!ram || !upload(bus, firmware, descriptor, ram, mac)) return false;
+    if (!ram || (host.fast().on(kFastDdr50) && !try_ddr50(host, bus))) return false;
+    if (!upload(bus, firmware, descriptor, ram, mac)) {
+        if (!host.ddr50()) return false;
+        klog("[MALUM-WIFI-NATIVE] firmware upload failed in DDR50; retrying at high speed\n");
+        host.fast().ban(kFastDdr50);
+        if (!host.leave_ddr50() || !upload(bus, firmware, descriptor, ram, mac)) return false;
+    }
 
     const uint32_t vector = firmware.rd32(0);
     uint32_t readback = 0;

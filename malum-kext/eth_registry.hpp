@@ -3,12 +3,11 @@
 
 #include <stdint.h>
 
-namespace malum::ethreg {
+namespace malum::eth {
 
 using IfnetFn = void *(*)();
 
 /* Publish en0. mac: 6 bytes, or null if unknown. ifnet: returns en0's ifnet, or null while there is none. */
-bool register_en0(const uint8_t *mac, IfnetFn ifnet) noexcept;
-void update_en0_link(bool up, uint32_t speed_mbps) noexcept;
+void register_en0(const uint8_t *mac, IfnetFn ifnet) noexcept;
 
-} // namespace malum::ethreg
+} // namespace malum::eth

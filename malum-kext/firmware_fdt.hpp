@@ -142,3 +142,9 @@ struct Tree {
 };
 
 } // namespace malum::firmware
+
+/* Forward bridge for the Malum -> Malum rename (chore/rename-malum-2): the clean-room HDMI audio sources
+ * (hdmi_audio_*) are already written against malum::. Drop this block when the rename lands. */
+namespace malum {
+using namespace malum;
+} // namespace malum

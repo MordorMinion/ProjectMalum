@@ -13,7 +13,7 @@ PROGRAM = r"""
 static void fill(uint32_t *p, unsigned n) {
     while (n) p[--n] = 0x55555555u;
 }
-/* iomfb_pi5.cpp's build_half_lut for gamma-encoded values */
+/* iomfb_rk3588.cpp's build_half_lut for gamma-encoded values */
 static uint32_t table(uint32_t h) {
     const uint32_t e = h >> 10 & 31u, m = h & 0x3ffu;
     if (h & 0x8000u) return 0u;

@@ -69,8 +69,11 @@ constexpr Battery battery_state(bool plausible, uint32_t uv, uint32_t min_uv, bo
 
 inline constexpr uint32_t kFloorEpoch = 1796083200u;
 
+/* A date this far past the build floor is a wrong clock, not an old build. */
+inline constexpr uint32_t kCeilingEpoch = kFloorEpoch + 5u * 365u * 86400u;
+
 constexpr bool epoch_plausible(uint32_t epoch) noexcept {
-    return epoch >= kFloorEpoch;
+    return epoch >= kFloorEpoch && epoch <= kCeilingEpoch;
 }
 
 struct AlarmEnableProp {
@@ -84,6 +87,64 @@ struct AlarmEnableProp {
         value = next;
         published = true;
         return true;
+    }
+};
+
+/* Write-back debounce for setGMTTimeOfDay/setUTCTimeOfDay. timed and NTP retry their adjustments
+ * in bursts, and each write is a VideoCore mailbox round trip. Within kWriteDebounceUs of the last
+ * write, skip one that lands less than kWriteStepSec from where the RTC already is (the last value
+ * written plus the elapsed time, rounded to whole seconds). A real step, such as the first NTP sync
+ * or a change in System Settings, is always written. The first write and any after the window are
+ * always written. Follows Pectin's WriteLimiter (github.com/Cosmo/pectin, drivers/rtc/rtc_bcm2712.hpp,
+ * 3c57ff2) by Cosmo. */
+inline constexpr uint64_t kWriteDebounceUs = 5000000ULL;
+inline constexpr uint32_t kWriteStepSec = 2u;
+
+struct WriteLimiter {
+    bool written{false};
+    uint32_t last_epoch{0u};
+    uint64_t last_us{0u};
+
+    constexpr bool should_write(uint32_t epoch, uint64_t now_us) const noexcept {
+        if (!written || now_us < last_us) return true;
+        const uint64_t elapsed_us = now_us - last_us;
+        if (elapsed_us >= kWriteDebounceUs) return true;
+        const uint64_t predicted = static_cast<uint64_t>(last_epoch) + (elapsed_us + 500000ULL) / 1000000ULL;
+        const uint64_t diff = epoch >= predicted ? epoch - predicted : predicted - epoch;
+        return diff >= kWriteStepSec;
+    }
+
+    constexpr void record(uint32_t epoch, uint64_t now_us) noexcept {
+        written = true;
+        last_epoch = epoch;
+        last_us = now_us;
+    }
+};
+
+/* Keeps a sudden jump far into the future out of the RTC, where it would survive a restart. Only the RTC
+ * is protected: the running clock follows whoever set it. Applies only if the RTC was plausible at boot,
+ * so a board without the RTC cell stores its first network time however long it was off.
+ * Jumps are measured from the time at boot plus the time since, not from the RTC as it is now: timed
+ * first sets the clock back to its last saved time, and after some weeks without power the network time
+ * that follows would look like a jump. Writes that go back are always stored: a real correction cannot
+ * be told from timed's saved time. */
+inline constexpr uint32_t kMaxForwardSec = 30u * 86400u;
+
+struct JumpGuard {
+    bool armed{false};
+    uint32_t boot_epoch{0u};
+    uint64_t boot_us{0u};
+
+    constexpr void start(uint32_t raw_epoch, uint64_t now_us) noexcept {
+        armed = epoch_plausible(raw_epoch);
+        boot_epoch = raw_epoch;
+        boot_us = now_us;
+    }
+
+    constexpr bool may_store(uint32_t epoch, uint64_t now_us) const noexcept {
+        if (!armed) return true;
+        const uint64_t elapsed = now_us > boot_us ? (now_us - boot_us) / 1000000ULL : 0u;
+        return epoch <= static_cast<uint64_t>(boot_epoch) + elapsed + kMaxForwardSec;
     }
 };
 

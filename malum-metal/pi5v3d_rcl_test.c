@@ -96,7 +96,6 @@ typedef struct {
 } ClBuf;
 
 static inline void emit8(ClBuf *c, uint8_t v)  { *c->p++ = v; }
-static inline void emit16(ClBuf *c, uint16_t v){ memcpy(c->p, &v, 2); c->p += 2; }
 static inline void emit24(ClBuf *c, uint32_t v){ *c->p++ = v & 0xff; *c->p++ = (v>>8)&0xff; *c->p++ = (v>>16)&0xff; }
 static inline void emit32(ClBuf *c, uint32_t v){ memcpy(c->p, &v, 4); c->p += 4; }
 static inline void emit64(ClBuf *c, uint64_t v){ memcpy(c->p, &v, 8); c->p += 8; }
@@ -282,8 +281,12 @@ static int run_rcl_clear_test(mach_port_t conn, uint32_t w, uint32_t h, uint32_t
 }
 
 int main(void) {
-    mach_port_t svc = IOServiceGetMatchingService(kIOMasterPortDefault, IOServiceMatching("MalumV3DAccelerator"));
-    if (!svc) { printf("FAIL: MalumV3DAccelerator not found\n"); return 1; }
+    mach_port_t svc =
+        IOServiceGetMatchingService(kIOMasterPortDefault, IOServiceMatching("MalumV3DAccelerator"));
+    if (!svc) {
+        printf("FAIL: MalumV3DAccelerator not found\n");
+        return 1;
+    }
     mach_port_t conn = 0;
     if (IOServiceOpen(svc, mach_task_self_, 0, &conn) != KERN_SUCCESS) {
         printf("FAIL: IOServiceOpen\n"); return 1;

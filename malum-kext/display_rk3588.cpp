@@ -1,11 +1,11 @@
 /* RK3588 display for macOS 27.2.1 (vma2): the VOP2 window that the bootloader left on screen.
  *
  * The bootloader sets up HDMI, the video timing on VP0 and a 32-bit window (Esmart0). This driver reads the
- * picture's size and address back from the window registers, gives them to iomfb_pi5.cpp, and supplies the
+ * picture's size and address back from the window registers, gives them to iomfb_rk3588.cpp, and supplies the
  * vertical sync and the page flip. Register layout: Linux rockchip_drm_vop2.h. */
 
 #include "display_rk3588.hpp"
-#include "iomfb_pi5.hpp"
+#include "iomfb_rk3588.hpp"
 #include "malum_platform.hpp"
 #include "vma2_kpi.hpp"
 

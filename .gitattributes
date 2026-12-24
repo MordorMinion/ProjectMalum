@@ -5,3 +5,4 @@ malum-metal/rwa/patches/*.patch -whitespace
 malum-metal/drm-mali/mesa-patches/*.patch -whitespace
 # Raw board console captures (CRLF, trailing blanks): kept byte for byte.
 docs/rk3588/evidence/*.log -text -whitespace
+malum-metal/mesa/patches/*.patch -whitespace

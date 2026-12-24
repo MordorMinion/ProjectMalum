@@ -14,10 +14,15 @@
  */
 
 #include "xhci_rp1.hpp"
+#include "device_memory.hpp"
 #include "eth_rp1_macb.hpp"
+#include "dwc3_quirks.hpp"
 #include "malum_platform.hpp"
+#include "quiesce_policy.hpp"
 #include "usb_protocol.hpp"
-#include "usb_storage_rp1.hpp"
+#include "usb_bulk_storage.hpp"
+#include "usb_config.hpp"
+#include "hid_report_fixup.hpp"
 #include "vma2_kpi.hpp"
 
 namespace malum::xhci {
@@ -27,6 +32,8 @@ namespace {
 inline constexpr uint64_t kRp1DmaHiMask = 0x1000000000ULL; /* RC_BAR4 64 GiB @ 0x10_0000_0000 */
 inline constexpr uint32_t kNumControllers = 2u;
 inline constexpr uint32_t kMaxSlotsPerHc = 16u;
+inline constexpr uint32_t kMaxPortResetTries = 5u; /* per connect, one per ~250 ms hot-plug scan */
+inline constexpr uint32_t kHubSilentLimit = 3u;    /* each unanswered request blocks the bus for 300 ms */
 inline constexpr uint32_t kMaxHidDevs = 16u;
 inline constexpr uint32_t kRingTrbs = 64u;
 inline constexpr uint32_t kHidInstanceSz = 0x400u;
@@ -121,12 +128,36 @@ struct HidDeviceCtx {
     uint8_t fail_count; /* consecutive recoveries without a good report */
     bool needs_reset;
     bool got_report;
+    /* Kept so the watchdog can re-add a Disabled endpoint (Pectin hid_watchdog_locked). */
+    uint8_t speed;
+    uint8_t root_port; /* 1-based root hub port */
+    uint8_t xhci_ival; /* Endpoint Context Interval (period = 125 us << xhci_ival) */
+    uint8_t readd_tries;
+    uint32_t route_str;
+    uint32_t tt_word;
+    /* Delivery statistics (HIDSTAT) and watchdog pacing. */
+    uint32_t reports;
+    uint32_t errors;
+    uint32_t recovers;
+    uint32_t stat_last_reports;
+    uint64_t next_recover_us;
+    uint64_t next_stat_us;
     uint32_t tr_enq;
     DmaPage ep_ring;
     DmaPage report_buf;
     IOMemoryDescriptor *report_md;
     void *iohid_obj;
     uint8_t report_desc[512];
+};
+
+/* What the hot-plug scan knows about the hub in a slot. */
+struct HubState {
+    uint8_t ports; /* 0: not a hub, or one that is no longer asked */
+    uint8_t speed;
+    uint8_t root_port;
+    uint8_t silent;    /* scans in a row it did not answer */
+    uint8_t up[16];    /* by port number: reset, enabled and handed to enumeration */
+    uint8_t tries[16]; /* resets that left the port disabled since the last connect */
 };
 
 struct XhciController {
@@ -145,9 +176,12 @@ struct XhciController {
     uint8_t evt_ccs;
     IOLock *lock;
     uint8_t port_enumerated[16];
+    uint8_t port_tries[16]; /* root-port resets that left the port disabled since the last connect */
     uint8_t port_slot[16];
     uint8_t slot_parent[kMaxSlotsPerHc + 1u]; /* hub slot a device hangs off (0 = root port) */
     uint8_t slot_live[kMaxSlotsPerHc + 1u];
+    uint8_t slot_hub_port[kMaxSlotsPerHc + 1u]; /* the hub's port number, with slot_parent */
+    HubState hub[kMaxSlotsPerHc + 1u];
 
     DmaPage dcbaa;
     DmaPage cmd_ring;
@@ -175,6 +209,7 @@ struct DmaBuffer {
 };
 
 struct BulkTransportCtx {
+    usb_stor::bot::Probe probe; /* TEST UNIT READY polling, resumed by xhci_worker_thread */
     bool active;
     uint8_t hc_idx;
     uint8_t slot_id;
@@ -345,6 +380,21 @@ bool alloc_dma_buffer(DmaBuffer &buf, uint32_t want_bytes) noexcept {
         return true;
     }
     return false;
+}
+
+/* Every exit of a bulk transport ends any readiness probe still pending on it (Pectin release_bulk_memory).
+ * Memory the controller may still use (idle = false) is given up, not reused. */
+void release_bulk_memory(BulkTransportCtx &b, DeviceDone done) noexcept {
+    b.probe.cancel();
+    if (!done) {
+        b.in_ring = {};
+        b.out_ring = {};
+        b.xfer_buf = {};
+        return;
+    }
+    free_dma_page(b.in_ring);
+    free_dma_page(b.out_ring);
+    free_dma_buffer(b.xfer_buf);
 }
 
 /* =========================================================================
@@ -617,6 +667,7 @@ void dispatch_hid_xfer_event_locked(XhciController &hc, const Trb &ev) noexcept 
         if (h.active && h.hc_idx == hc.idx && h.slot_id == slot_id && h.ep_dci == ep_id) {
             if (cc == usb::kCompSuccess || cc == usb::kCompShortPkt) {
                 h.fail_count = 0u;
+                ++h.reports;
                 if (!h.got_report) {
                     h.got_report = true;
                     klog("[MALUM-USB] xHCI%u slot=%u ep=%u: first HID report\n", hc.idx, slot_id, ep_id);
@@ -626,6 +677,7 @@ void dispatch_hid_xfer_event_locked(XhciController &hc, const Trb &ev) noexcept 
                     (void)kpi_IOHIDDevice_handleReport(h.iohid_obj, h.report_md, 0u, 0u);
                 }
             } else {
+                ++h.errors;
                 if (h.err_logs < 8u) {
                     ++h.err_logs;
                     klog("[MALUM-USB] xHCI%u slot=%u ep=%u: HID xfer cc=%u\n", hc.idx, slot_id, ep_id, cc);
@@ -646,23 +698,129 @@ bool usb_control_xfer(XhciController &hc, uint8_t slot_id, uint8_t bmReq, uint8_
 
 inline constexpr uint8_t kMaxHidRecoveries = 5u;
 
-/* Reset halted HID interrupt endpoints; a STALL (cc=6) also needs CLEAR_FEATURE(ENDPOINT_HALT). */
+/* Endpoint Context state (xHCI 1.1 6.2.3): 0 Disabled, 1 Running, 2 Halted, 3 Stopped, 4 Error. */
+inline constexpr uint32_t kEpDisabled = 0u, kEpHalted = 2u, kEpStopped = 3u, kEpError = 4u;
+
+uint32_t hid_ep_state(const XhciController &hc, const HidDeviceCtx &h) noexcept {
+    if (!h.slot_id || h.slot_id > kMaxSlotsPerHc || !h.ep_dci || h.ep_dci > 31u ||
+        !hc.dev_ctx[h.slot_id].nc_va)
+        return kEpDisabled;
+    __asm__ volatile("dsb ld" ::: "memory");
+    return *reinterpret_cast<const volatile uint32_t *>(hc.dev_ctx[h.slot_id].nc_va +
+                                                        h.ep_dci * hc.ctx_size) &
+           7u;
+}
+
+/* Reset halted HID interrupt endpoints, at most once per endpoint per 250 ms. Reset Endpoint
+ * zeroes the host's data toggle, so whenever the context was Halted (a STALL, or a babble or
+ * transaction error) the device side is brought back too with CLEAR_FEATURE(ENDPOINT_HALT). */
 void recover_hid_eps_locked(XhciController &hc) noexcept {
+    const uint64_t now = now_usec();
     for (uint32_t i = 0; i < kMaxHidDevs; ++i) {
         HidDeviceCtx &h = g_usb->hid[i];
-        if (!h.active || h.hc_idx != hc.idx || !h.needs_reset) continue;
+        if (!h.active || h.hc_idx != hc.idx || !h.needs_reset || now < h.next_recover_us) continue;
         h.needs_reset = false;
+        h.next_recover_us = now + 250000ULL;
         if (++h.fail_count > kMaxHidRecoveries) {
             klog("[MALUM-USB] xHCI%u slot=%u ep=%u: giving up after %u failed recoveries\n", hc.idx,
                  h.slot_id, h.ep_dci, kMaxHidRecoveries);
             continue;
         }
+        ++h.recovers;
+        const bool was_halted = hid_ep_state(hc, h) == kEpHalted;
         reset_halted_ep_locked(hc, h.slot_id, h.ep_dci, h.ep_ring.pa, h.tr_enq, h.tr_pcs);
-        if (h.reset_cc == usb::kCompStall) {
+        if (h.reset_cc == usb::kCompStall || was_halted) {
             (void)usb_control_xfer(hc, h.slot_id, 0x02u, 1u /* CLEAR_FEATURE */, 0u /* ENDPOINT_HALT */,
                                    h.ep_addr, 0u, nullptr, nullptr);
         }
         arm_hid_intr_in(hc, h);
+    }
+}
+
+bool submit_cmd(XhciController &hc, uint32_t p0, uint32_t p1, uint32_t status, uint32_t ctrl,
+                Trb &out_comp) noexcept;
+
+/* Drop and re-add a HID interrupt-IN endpoint the controller left Disabled, on a fresh ring.
+ * Context Entries stays at least what the slot already has, so other endpoints survive. */
+bool readd_hid_ep_locked(XhciController &hc, HidDeviceCtx &h) noexcept {
+    const uint32_t cs = hc.ctx_size;
+    const auto *out_slot = reinterpret_cast<const volatile uint32_t *>(hc.dev_ctx[h.slot_id].nc_va);
+    uint32_t entries = out_slot ? (out_slot[0] >> 27) : 0u;
+    if (entries < h.ep_dci) entries = h.ep_dci;
+    mem_zero(h.ep_ring.nc_va, kHostPageSize);
+    h.tr_enq = 0u;
+    h.tr_pcs = 1u;
+    mem_zero(hc.in_ctx.nc_va, 2048u); /* 33 contexts x 64 bytes */
+    auto *c_icc = reinterpret_cast<volatile uint32_t *>(hc.in_ctx.nc_va + 0u * cs);
+    auto *c_slot = reinterpret_cast<volatile uint32_t *>(hc.in_ctx.nc_va + 1u * cs);
+    auto *c_ep = reinterpret_cast<volatile uint32_t *>(hc.in_ctx.nc_va + (1u + h.ep_dci) * cs);
+    c_icc[0] = 1u << h.ep_dci; /* drop */
+    c_icc[1] = 1u | (1u << h.ep_dci);
+    c_slot[0] = (entries << 27) | (static_cast<uint32_t>(h.speed) << 20) | (h.route_str & 0xFFFFFu);
+    c_slot[1] = static_cast<uint32_t>(h.root_port) << 16;
+    c_slot[2] = h.tt_word;
+    const uint64_t tr_dma = to_rp1_dma(h.ep_ring.pa);
+    c_ep[0] = static_cast<uint32_t>(h.xhci_ival) << 16;
+    c_ep[1] = (3u << 1) | (7u << 3) /* Interrupt IN */ | (static_cast<uint32_t>(h.ep_mps) << 16);
+    c_ep[2] = static_cast<uint32_t>(tr_dma & 0xFFFFFFFFULL) | 1u;
+    c_ep[3] = static_cast<uint32_t>(tr_dma >> 32);
+    c_ep[4] = static_cast<uint32_t>(h.ep_mps) | (static_cast<uint32_t>(h.ep_mps) << 16);
+    __asm__ volatile("dsb st" ::: "memory");
+    const uint64_t in_dma = to_rp1_dma(hc.in_ctx.pa);
+    Trb comp{};
+    const bool ok =
+        submit_cmd(hc, static_cast<uint32_t>(in_dma & 0xFFFFFFFFULL), static_cast<uint32_t>(in_dma >> 32), 0u,
+                   (kTrbConfigEp << 10) | (static_cast<uint32_t>(h.slot_id) << 24), comp);
+    klog("[MALUM-USB] HIDWD xHCI%u slot=%u if#%u dci=%u re-add: %s cc=%u state=%u\n", hc.idx, h.slot_id,
+         h.if_num, h.ep_dci, ok ? "ok" : "FAILED", (comp.status >> 24) & 0xFFu, hid_ep_state(hc, h));
+    return ok;
+}
+
+/* HID health check from the worker loop every ~256 ms (from Pectin):
+ *  - an endpoint whose context is Halted/Error although no error event reached us is queued for
+ *    recovery; a Stopped one gets its doorbell rung; a Disabled one is re-added (3 tries);
+ *  - per-interface delivery counts are logged 5 s after arming, then every 10 s while they
+ *    change (plus the first periods), from a fixed line budget. */
+void hid_watchdog_locked(XhciController &hc) noexcept {
+    const uint64_t now = now_usec();
+    static uint32_t s_wd_logs = 0u;
+    static uint32_t s_stat_logs = 0u;
+    for (uint32_t i = 0; i < kMaxHidDevs; ++i) {
+        HidDeviceCtx &h = g_usb->hid[i];
+        if (!h.active || h.hc_idx != hc.idx) continue;
+        const uint32_t st = hid_ep_state(hc, h);
+        if (!h.needs_reset && (st == kEpHalted || st == kEpError)) {
+            if (s_wd_logs < 16u) {
+                ++s_wd_logs;
+                klog(
+                    "[MALUM-USB] HIDWD xHCI%u slot=%u if#%u dci=%u context state=%u without an error event\n",
+                    hc.idx, h.slot_id, h.if_num, h.ep_dci, st);
+            }
+            h.reset_cc = 0u;
+            h.needs_reset = true;
+        } else if (st == kEpStopped) {
+            ring_db(hc, h.slot_id, h.ep_dci);
+        } else if (st == kEpDisabled && h.readd_tries < 3u) {
+            ++h.readd_tries;
+            if (readd_hid_ep_locked(hc, h) && h.active) {
+                /* The re-added endpoint starts at DATA0: bring the device side there too. */
+                (void)usb_control_xfer(hc, h.slot_id, 0x02u, 1u, 0u, h.ep_addr, 0u, nullptr, nullptr);
+                if (h.active) arm_hid_intr_in(hc, h);
+            }
+        }
+        if (h.active && h.next_stat_us != 0u && now >= h.next_stat_us) {
+            h.next_stat_us = now + 10000000ULL;
+            const bool changed = h.reports != h.stat_last_reports;
+            if (s_stat_logs < 96u && (changed || s_stat_logs < 9u)) {
+                ++s_stat_logs;
+                klog("[MALUM-USB] HIDSTAT xHCI%u slot=%u if#%u proto=%u dci=%u reports=%u (+%u) errs=%u "
+                     "recov=%u "
+                     "state=%u\n",
+                     hc.idx, h.slot_id, h.if_num, h.proto, h.ep_dci, h.reports,
+                     h.reports - h.stat_last_reports, h.errors, h.recovers, hid_ep_state(hc, h));
+            }
+            h.stat_last_reports = h.reports;
+        }
     }
 }
 
@@ -716,11 +874,20 @@ bool wait_event_type(XhciController &hc, uint32_t want_type, uint32_t timeout_ms
 bool submit_cmd(XhciController &hc, uint32_t p0, uint32_t p1, uint32_t status, uint32_t ctrl,
                 Trb &out_comp) noexcept {
     auto *ring = reinterpret_cast<Trb *>(hc.cmd_ring.nc_va);
-    ring_push(ring, to_rp1_dma(hc.cmd_ring.pa), hc.cmd_enq, hc.cmd_pcs, p0, p1, status, ctrl);
+    const auto cmd = static_cast<uint32_t>(
+        ring_push(ring, to_rp1_dma(hc.cmd_ring.pa), hc.cmd_enq, hc.cmd_pcs, p0, p1, status, ctrl));
     ring_db(hc, 0u, 0u);
-    if (!wait_event_type(hc, kTrbCmdCompEvt, 250u, out_comp)) return false;
-    const uint32_t cc = (out_comp.status >> 24) & 0xFFu;
-    return cc == 1u; /* Success */
+    /* An earlier command that timed out can still complete now. The event names the command it is for: do not
+     * take another one's result (or slot number) for ours. The ring is one page: the low word is enough. */
+    const uint64_t deadline = now_usec() + 250000ULL;
+    for (uint64_t now = now_usec(); now < deadline; now = now_usec()) {
+        if (!wait_event_type(hc, kTrbCmdCompEvt, static_cast<uint32_t>((deadline - now + 999u) / 1000u),
+                             out_comp))
+            break;
+        if (out_comp.p0 == cmd) return ((out_comp.status >> 24) & 0xFFu) == usb::kCompSuccess;
+    }
+    out_comp = {}; /* completion code 0: the controller did not answer */
+    return false;
 }
 
 /* Halted endpoint -> Stopped, and skip to our enqueue pointer (xHCI 4.6.8, 4.6.10). */
@@ -769,6 +936,14 @@ bool usb_control_xfer(XhciController &hc, uint8_t slot_id, uint8_t bmReq, uint8_
     Trb ev{};
     if (!wait_event_type(hc, kTrbXferEvt, 300u, ev, slot_id, 1u)) {
         g_last_ctrl_cc = 0xFFFFu; /* timeout */
+        /* The controller still owns the transfer. Take it back: a late data stage would write into ctrl_buf,
+         * which every device shares, and the next request would take this one's event for its own. */
+        Trb comp{};
+        if (submit_cmd(hc, 0u, 0u, 0u,
+                       (usb::kTrbStopEp << 10) | (1u << 16) | (static_cast<uint32_t>(slot_id) << 24), comp) ||
+            comp.ctrl != 0u)
+            reset_halted_ep_locked(hc, slot_id, 1u, hc.ep0_ring[slot_id].pa, hc.ep0_enq[slot_id],
+                                   hc.ep0_pcs[slot_id]);
         return false;
     }
     const uint32_t cc = (ev.status >> 24) & 0xFFu;
@@ -822,6 +997,22 @@ bool resync_bulk_ep_locked(XhciController &hc, BulkTransportCtx &b, bool dir_in)
     return was_halted;
 }
 
+/* Stops both endpoints of a transport whose device stays. Any completion will do: an error means the endpoint was
+ * not running. */
+DeviceDone stop_bulk_locked(XhciController &hc, const BulkTransportCtx &b) noexcept {
+    bool stopped = true;
+    const uint8_t endpoints[] = {b.in_dci, b.out_dci};
+    for (const uint8_t dci : endpoints) {
+        Trb comp{};
+        (void)submit_cmd(hc, 0u, 0u, 0u,
+                         (usb::kTrbStopEp << 10) | (static_cast<uint32_t>(dci) << 16) |
+                             (static_cast<uint32_t>(b.slot_id) << 24),
+                         comp);
+        stopped = stopped && comp.ctrl != 0u;
+    }
+    return DeviceDone::when(stopped);
+}
+
 /* The address of a bulk context survives removal and can move to another controller.
  * Consult the owning Attachment under hc.lock before touching the transport context. */
 BulkTransportCtx *connected_transport(const usb_stor::BulkDeviceConfig &port) noexcept {
@@ -836,6 +1027,7 @@ bool xhci_bulk_xfer(const usb_stor::BulkDeviceConfig &port, bool dir_in, void *b
     XhciController &hc = g_usb->hc[port.hc_idx];
     if (!hc.online) return false;
     platform::ScopedIoLock guard(hc.lock);
+    if (!hc.online) return false; /* halted by quiesce() while we waited */
     auto *b = connected_transport(port);
     if (!b || !b->xfer_buf.va || len > b->xfer_buf.size) return false;
 
@@ -997,6 +1189,8 @@ bool xhci_bot_reset_recovery(const usb_stor::BulkDeviceConfig &port) noexcept {
 void enumerate_device_locked(XhciController &hc, uint32_t root_port_idx, uint32_t speed, uint32_t route_str,
                              uint8_t parent_hub_slot, uint8_t parent_hub_port) noexcept;
 
+void scan_hub_locked(XhciController &hc, uint8_t hub_slot, bool powered_up) noexcept;
+
 void configure_and_scan_hub_locked(XhciController &hc, uint8_t hub_slot, uint32_t root_port_idx,
                                    uint32_t speed, uint32_t parent_route) noexcept {
     uint8_t hd[16]{};
@@ -1029,35 +1223,19 @@ void configure_and_scan_hub_locked(XhciController &hc, uint8_t hub_slot, uint32_
     }
     udelay(pwr_ms * 1000u);
 
-    uint32_t enumerated = 0u;
-    for (uint8_t p = 1u; p <= nports; ++p) {
-        uint8_t pst[4]{};
-        if (!usb_control_xfer(hc, hub_slot, 0xA3u, 0u, 0u, p, 4u, pst, &got) || got < 4u) continue;
-        uint16_t st = static_cast<uint16_t>(pst[0] | (pst[1] << 8));
-        if ((st & usb::kHubPortStatConn) == 0u) continue;
-
-        /* Reset downstream hub port and enumerate attached device (tier 1 behind root hub) */
-        (void)usb_control_xfer(hc, hub_slot, 0x23u, 3u, usb::kHubFeatPortReset, p, 0u, nullptr, nullptr);
-        udelay(60000u);
-        (void)usb_control_xfer(hc, hub_slot, 0x23u, 1u, usb::kHubFeatCPortReset, p, 0u, nullptr, nullptr);
-        (void)usb_control_xfer(hc, hub_slot, 0x23u, 1u, usb::kHubFeatCPortConn, p, 0u, nullptr, nullptr);
-        if (!usb_control_xfer(hc, hub_slot, 0xA3u, 0u, 0u, p, 4u, pst, &got) || got < 4u) continue;
-        st = static_cast<uint16_t>(pst[0] | (pst[1] << 8));
-        if ((st & usb::kHubPortStatEnable) == 0u) continue;
-
-        uint32_t dev_speed = 1u; /* Full Speed */
-        if (speed >= 4u) {
-            dev_speed = 4u; /* SuperSpeed */
-        } else if (st & usb::kHubPortStatLowSpeed) {
-            dev_speed = 2u; /* Low Speed */
-        } else if (st & usb::kHubPortStatHighSpeed) {
-            dev_speed = 3u; /* High Speed */
-        }
-        if (parent_route == 0u && p <= 15u) {
-            enumerate_device_locked(hc, root_port_idx, dev_speed, static_cast<uint32_t>(p), hub_slot, p);
-            ++enumerated;
-        }
+    if (parent_route != 0u) {
+        klog("[MALUM-USB] Hub xHCI%u slot=%u: behind another hub, its %u port(s) are not used\n", hc.idx,
+             hub_slot, nports);
+        return;
     }
+    hc.hub[hub_slot] = {};
+    hc.hub[hub_slot].ports = nports;
+    hc.hub[hub_slot].speed = static_cast<uint8_t>(speed);
+    hc.hub[hub_slot].root_port = static_cast<uint8_t>(root_port_idx);
+    scan_hub_locked(hc, hub_slot, true);
+    uint32_t enumerated = 0u;
+    for (uint8_t p = 1u; p <= nports; ++p)
+        enumerated += hc.hub[hub_slot].up[p];
     klog("[MALUM-USB] Hub xHCI%u slot=%u: %u downstream port(s), %u device(s) enumerated\n", hc.idx, hub_slot,
          nports, enumerated);
 }
@@ -1074,15 +1252,28 @@ void teardown_slot_locked(XhciController &hc, uint8_t slot_id, uint32_t depth = 
         }
     }
     hc.slot_parent[slot_id] = 0u;
+    hc.slot_hub_port[slot_id] = 0u;
+    hc.hub[slot_id] = {};
 
     /* Stop the controller using this slot's rings before any of them is freed: until Disable Slot completes it
      * may still DMA into the endpoint rings and report buffers. */
     Trb comp{};
     (void)submit_cmd(hc, 0u, 0u, 0u, (usb::kTrbDisableSlot << 10) | (static_cast<uint32_t>(slot_id) << 24),
                      comp);
-    auto *dcbaa = reinterpret_cast<volatile uint64_t *>(hc.dcbaa.nc_va);
-    dcbaa[slot_id] = 0ULL;
-    __asm__ volatile("dsb st" ::: "memory");
+    /* Any completion will do: an error means the slot was not enabled. Without one the controller may still
+     * use this memory, so leave it alone for good. */
+    const auto done = DeviceDone::when(comp.ctrl != 0u);
+    auto retire_page = [done](DmaPage &pg) noexcept {
+        if (done) free_dma_page(pg);
+        pg = {};
+    };
+    if (done) {
+        auto *dcbaa = reinterpret_cast<volatile uint64_t *>(hc.dcbaa.nc_va);
+        dcbaa[slot_id] = 0ULL;
+        __asm__ volatile("dsb st" ::: "memory");
+    } else {
+        klog("[MALUM-USB] xHCI%u slot=%u: Disable Slot not confirmed, keeping its memory\n", hc.idx, slot_id);
+    }
 
     usb_stor::detach_slot(hc.idx, slot_id);
     for (uint32_t i = 0; i < kMaxHidDevs; ++i) {
@@ -1097,21 +1288,89 @@ void teardown_slot_locked(XhciController &hc, uint8_t slot_id, uint32_t depth = 
                 kpi_OSObject_release(reinterpret_cast<const OSObject *>(h.report_md));
                 h.report_md = nullptr;
             }
-            free_dma_page(h.ep_ring);
-            free_dma_page(h.report_buf);
+            retire_page(h.ep_ring);
+            retire_page(h.report_buf);
         }
     }
     for (uint32_t i = 0; i < kMaxBulkDevs; ++i) {
         BulkTransportCtx &b = g_usb->bulk[i];
         if (b.active && b.hc_idx == hc.idx && b.slot_id == slot_id) {
             b.active = false;
-            free_dma_page(b.in_ring);
-            free_dma_page(b.out_ring);
-            free_dma_buffer(b.xfer_buf);
+            release_bulk_memory(b, done);
         }
     }
-    free_dma_page(hc.dev_ctx[slot_id]);
-    free_dma_page(hc.ep0_ring[slot_id]);
+    retire_page(hc.dev_ctx[slot_id]);
+    retire_page(hc.ep0_ring[slot_id]);
+}
+
+bool hub_port_status_locked(XhciController &hc, uint8_t hub_slot, uint8_t port, uint16_t &status,
+                            uint16_t &change) noexcept {
+    uint8_t reply[4]{};
+    uint32_t got = 0u;
+    if (!usb_control_xfer(hc, hub_slot, 0xA3u, 0u, 0u, port, 4u, reply, &got) || got < 4u) return false;
+    status = static_cast<uint16_t>(reply[0] | (reply[1] << 8));
+    change = static_cast<uint16_t>(reply[2] | (reply[3] << 8));
+    return true;
+}
+
+/* Resets a hub's port and hands the device to enumeration. False leaves the port for the next scan. */
+bool enumerate_hub_port_locked(XhciController &hc, uint8_t hub_slot, uint8_t port) noexcept {
+    (void)usb_control_xfer(hc, hub_slot, 0x23u, 3u, usb::kHubFeatPortReset, port, 0u, nullptr, nullptr);
+    udelay(60000u);
+    (void)usb_control_xfer(hc, hub_slot, 0x23u, 1u, usb::kHubFeatCPortReset, port, 0u, nullptr, nullptr);
+    (void)usb_control_xfer(hc, hub_slot, 0x23u, 1u, usb::kHubFeatCPortConn, port, 0u, nullptr, nullptr);
+    uint16_t st = 0u, change = 0u;
+    if (!hub_port_status_locked(hc, hub_slot, port, st, change)) return false;
+    if ((st & usb::kHubPortStatConn) == 0u || (st & usb::kHubPortStatEnable) == 0u) return false;
+
+    const HubState &hub = hc.hub[hub_slot];
+    uint32_t dev_speed = 1u; /* Full Speed */
+    if (hub.speed >= 4u) {
+        dev_speed = 4u; /* SuperSpeed */
+    } else if (st & usb::kHubPortStatLowSpeed) {
+        dev_speed = 2u; /* Low Speed */
+    } else if (st & usb::kHubPortStatHighSpeed) {
+        dev_speed = 3u; /* High Speed */
+    }
+    enumerate_device_locked(hc, hub.root_port, dev_speed, port, hub_slot, port);
+    return true;
+}
+
+/* Looks for devices that came or went on a hub's ports: the root port shows only the hub itself. A device that
+ * just came waits for the next scan, so that its contacts have settled before the reset. powered_up: the
+ * hub's ports were switched on by us and the wait is over. */
+void scan_hub_locked(XhciController &hc, uint8_t hub_slot, bool powered_up) noexcept {
+    HubState &hub = hc.hub[hub_slot];
+    for (uint8_t port = 1u; port <= hub.ports; ++port) {
+        uint16_t st = 0u, change = 0u;
+        if (!hub_port_status_locked(hc, hub_slot, port, st, change)) {
+            if (++hub.silent >= kHubSilentLimit) {
+                klog("[MALUM-USB] Hub xHCI%u slot=%u does not answer, no longer watching its ports\n", hc.idx,
+                     hub_slot);
+                hub.ports = 0u;
+            }
+            return;
+        }
+        hub.silent = 0u;
+        const bool conn = (st & usb::kHubPortStatConn) != 0u;
+        const bool changed = (change & usb::kHubPortChangeConn) != 0u;
+        if (changed)
+            (void)usb_control_xfer(hc, hub_slot, 0x23u, 1u, usb::kHubFeatCPortConn, port, 0u, nullptr,
+                                   nullptr);
+        if (hub.up[port] && (!conn || changed || (st & usb::kHubPortStatEnable) == 0u)) {
+            klog("[MALUM-USB] Hub xHCI%u slot=%u port %u: %s\n", hc.idx, hub_slot, port,
+                 conn ? "connect changed" : "unplugged");
+            hub.up[port] = 0u;
+            for (uint32_t s = 1u; s <= kMaxSlotsPerHc; ++s)
+                if (hc.slot_live[s] && hc.slot_parent[s] == hub_slot && hc.slot_hub_port[s] == port)
+                    teardown_slot_locked(hc, static_cast<uint8_t>(s));
+        }
+        if (!conn || changed) hub.tries[port] = 0u;
+        if (!conn || (changed && !powered_up) || hub.up[port] || hub.tries[port] >= kMaxPortResetTries)
+            continue;
+        ++hub.tries[port];
+        if (enumerate_hub_port_locked(hc, hub_slot, port)) hub.up[port] = 1u;
+    }
 }
 
 void teardown_port_slot_locked(XhciController &hc, uint32_t port_idx) noexcept {
@@ -1120,10 +1379,12 @@ void teardown_port_slot_locked(XhciController &hc, uint32_t port_idx) noexcept {
     teardown_slot_locked(hc, slot_id);
 }
 
-void enumerate_port_locked(XhciController &hc, uint32_t port_idx) noexcept {
+/* True once the port came out of reset enabled and the device was handed to enumeration; false leaves the
+ * port to be retried by the next hot-plug scan. */
+bool enumerate_port_locked(XhciController &hc, uint32_t port_idx) noexcept {
     const uint32_t p_off = kOpPortScBase + port_idx * 0x10u;
     uint32_t psc = op_rd32(hc, p_off);
-    if ((psc & 1u) == 0u) return;
+    if ((psc & 1u) == 0u) return false;
 
     /* Reset even when the port is already enabled: a device takes SET_ADDRESS only in its default state, and an
      * enabled port whose device was addressed before (firmware, a disabled slot, a replug we tore down) fails
@@ -1144,10 +1405,11 @@ void enumerate_port_locked(XhciController &hc, uint32_t port_idx) noexcept {
     if ((psc & 2u) == 0u) {
         klog("[MALUM-USB] xHCI%u port %u connected but not enabled after reset (PORTSC=0x%08x)\n", hc.idx,
              port_idx + 1u, psc);
-        return;
+        return false;
     }
     const uint32_t speed = (psc >> 10) & 0xFu;
     enumerate_device_locked(hc, port_idx, speed, 0u, 0u, 0u);
+    return true;
 }
 
 void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t speed, uint32_t route_str,
@@ -1164,6 +1426,7 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
      * enumeration fails part-way. */
     hc.slot_live[slot_id] = 1u;
     hc.slot_parent[slot_id] = parent_hub_slot;
+    hc.slot_hub_port[slot_id] = parent_hub_port;
     if (route_str == 0u) hc.port_slot[port_idx] = slot_id;
     const uint32_t tt_word =
         (parent_hub_slot != 0u && speed < 3u)
@@ -1204,14 +1467,22 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
         return;
     }
 
-    udelay(10000u); /* SET_ADDRESS recovery: at least 2 ms (USB 2.0, 9.2.6.3) */
+    /* USB 2.0 9.2.6.3: the device gets 2 ms after SET_ADDRESS before it must answer; give slow LS/FS
+     * devices 10 ms, and one more try of the first descriptor read 20 ms later (as Pectin does). */
+    udelay(10000u);
 
     /* 3. GET_DESCRIPTOR (Device): first 8 bytes for bMaxPacketSize0, fix EP0 if needed, then all 18 */
     uint8_t dev_desc[18];
     mem_zero(dev_desc, sizeof(dev_desc));
     uint32_t got = 0u;
     if (speed < 3u) {
-        if (!usb_control_xfer(hc, slot_id, 0x80u, 6u, 0x0100u, 0u, 8u, dev_desc, &got) || got < 8u) {
+        bool first_ok =
+            usb_control_xfer(hc, slot_id, 0x80u, 6u, 0x0100u, 0u, 8u, dev_desc, &got) && got >= 8u;
+        if (!first_ok && g_last_ctrl_cc != 0xFFFFu) { /* not after a timeout: that TD may still be queued */
+            udelay(20000u);
+            first_ok = usb_control_xfer(hc, slot_id, 0x80u, 6u, 0x0100u, 0u, 8u, dev_desc, &got) && got >= 8u;
+        }
+        if (!first_ok) {
             klog("[MALUM-USB] xHCI%u port %u speed=%u: device descriptor (8 B) failed cc=%u\n", hc.idx,
                  port_idx + 1u, speed, g_last_ctrl_cc);
             return;
@@ -1272,48 +1543,21 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
     }
 
     /* 6. Parse interfaces: HID (0x03), Mass Storage BOT (0x08), Hub (0x09), and class diagnostics */
-    uint32_t pos = 0u;
-    bool in_hid_if = false;
-    bool in_msc_if = false;
-    uint8_t cur_if_num = 0u;
-    uint8_t cur_proto = 0u;
-    uint16_t cur_rep_len = 0u;
-    uint8_t msc_in_ep = 0u, msc_out_ep = 0u;
-    uint16_t msc_in_mps = 512u, msc_out_mps = 512u;
-    uint8_t msc_in_burst = 0u, msc_out_burst = 0u;
-    uint8_t last_msc_dir = 0u; /* 1=IN, 2=OUT (for following SuperSpeed Endpoint Companion 0x30) */
-    uint8_t msc_proto = 0u;
-    uint8_t msc_if_num = 0u;
-    while (pos + 2u <= got) {
-        const uint8_t dlen = cfg[pos];
-        const uint8_t dtype = cfg[pos + 1u];
-        if (dlen < 2u || pos + dlen > got) break;
-        if (dtype == 4u && dlen >= 9u) {
-            cur_if_num = cfg[pos + 2u];
-            const uint8_t if_cls = cfg[pos + 5u];
-            const uint8_t if_sub = cfg[pos + 6u];
-            cur_proto = cfg[pos + 7u];
+    usb::ConfigWalk walk(cfg, got);
+    for (auto item = walk.next(); item != usb::ConfigWalk::Item::End; item = walk.next()) {
+        const uint8_t cur_if_num = walk.if_num, cur_proto = walk.if_proto;
+        if (item == usb::ConfigWalk::Item::Interface) {
             klog("[MALUM-USB] xHCI%u slot=%u if#%u class=0x%02x(%s) sub=0x%02x proto=0x%02x\n", hc.idx,
-                 slot_id, cur_if_num, if_cls, usb::class_name(if_cls), if_sub, cur_proto);
-            in_hid_if = (if_cls == usb::kClassHid);
-            in_msc_if = (if_cls == usb::kClassMassStorage && if_sub == usb::kMscSubScsi &&
-                         cur_proto == usb::kMscProtoBbb && msc_in_ep == 0u);
-            if (in_msc_if) {
-                msc_proto = cur_proto;
-                msc_if_num = cur_if_num;
-            }
-            if (if_cls == usb::kClassHub && dev_desc[4] != usb::kClassHub) {
+                 slot_id, cur_if_num, walk.if_class, usb::class_name(walk.if_class), walk.if_sub, cur_proto);
+            if (walk.if_class == usb::kClassHub && dev_desc[4] != usb::kClassHub) {
                 configure_and_scan_hub_locked(hc, slot_id, port_idx, speed, route_str);
             }
-            cur_rep_len = 64u;
-        } else if (dtype == 0x21u && in_hid_if && dlen >= 9u) {
-            cur_rep_len = static_cast<uint16_t>(cfg[pos + 7u] | (cfg[pos + 8u] << 8));
-        } else if (dtype == 5u && in_hid_if && dlen >= 7u) {
-            const uint8_t ep_addr = cfg[pos + 2u];
-            const uint8_t ep_attr = cfg[pos + 3u] & 0x3u;
-            const uint16_t ep_mps = static_cast<uint16_t>(cfg[pos + 4u] | (cfg[pos + 5u] << 8)) & 0x7FFu;
-            const uint8_t ep_ival = cfg[pos + 6u];
-            if ((ep_addr & 0x80u) != 0u && ep_attr == 3u /* Interrupt IN */) {
+        } else {
+            const uint8_t ep_addr = walk.ep_addr;
+            const uint16_t ep_mps = walk.ep_mps;
+            const uint8_t ep_ival = walk.ep_ival;
+            const uint16_t cur_rep_len = walk.report_len;
+            if ((ep_addr & 0x80u) != 0u && walk.ep_attr == 3u /* Interrupt IN */) {
                 /* Allocate HidDeviceCtx slot */
                 HidDeviceCtx *h = nullptr;
                 for (uint32_t i = 0; i < kMaxHidDevs; ++i) {
@@ -1345,6 +1589,13 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
                                      &rep_got) &&
                     rep_got >= 16u) {
                     h->report_desc_len = static_cast<uint16_t>(rep_got);
+                    if (h->proto == 1u && hid::fix_keyboard_logical_max(h->report_desc, h->report_desc_len,
+                                                                        sizeof(h->report_desc))) {
+                        klog("[MALUM-USB] HID slot=%u if#%u: keyboard Logical Maximum made unsigned (%uB -> "
+                             "%uB)\n",
+                             static_cast<uint32_t>(slot_id), static_cast<uint32_t>(cur_if_num), rep_got,
+                             static_cast<uint32_t>(h->report_desc_len));
+                    }
                     if (alloc_dma_page(h->ep_ring) && alloc_dma_page(h->report_buf)) {
                         /* Configure Interrupt-IN endpoint in xHCI */
                         mem_zero(hc.in_ctx.nc_va, 1024u);
@@ -1381,6 +1632,12 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
                             h->report_md = kpi_IOMemoryDescriptor_withPhysicalAddress(
                                 h->report_buf.pa, h->ep_mps, kIODirectionInOut);
                             if (h->report_md && publish_iohid_device(*h)) {
+                                h->speed = static_cast<uint8_t>(speed);
+                                h->root_port = static_cast<uint8_t>(port_idx + 1u);
+                                h->xhci_ival = static_cast<uint8_t>(xhci_ival);
+                                h->route_str = route_str;
+                                h->tt_word = tt_word;
+                                h->next_stat_us = now_usec() + 5000000ULL;
                                 h->active = true;
                                 arm_hid_intr_in(hc, *h);
                             }
@@ -1394,36 +1651,13 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
                     klog("[MALUM-USB] xHCI%u slot=%u if#%u: HID not published (repDesc=%uB)\n", hc.idx,
                          slot_id, cur_if_num, rep_got);
                 }
-                in_hid_if = false;
+                walk.in_hid_if = false;
             }
-        } else if (dtype == 5u && in_msc_if && dlen >= 7u) {
-            const uint8_t ep_addr = cfg[pos + 2u];
-            const uint8_t ep_attr = cfg[pos + 3u] & 0x3u;
-            const uint16_t ep_mps = static_cast<uint16_t>(cfg[pos + 4u] | (cfg[pos + 5u] << 8)) & 0x7FFu;
-            last_msc_dir = 0u;
-            if (ep_attr == 2u) {
-                if ((ep_addr & 0x80u) != 0u) {
-                    msc_in_ep = ep_addr;
-                    msc_in_mps = ep_mps ? ep_mps : 512u;
-                    last_msc_dir = 1u;
-                } else {
-                    msc_out_ep = ep_addr;
-                    msc_out_mps = ep_mps ? ep_mps : 512u;
-                    last_msc_dir = 2u;
-                }
-            }
-        } else if (dtype == 0x30u && in_msc_if && dlen >= 6u && last_msc_dir != 0u) {
-            const uint8_t burst = cfg[pos + 2u] & 0x0Fu;
-            if (last_msc_dir == 1u)
-                msc_in_burst = burst;
-            else if (last_msc_dir == 2u)
-                msc_out_burst = burst;
-            last_msc_dir = 0u;
         }
-        pos += dlen;
     }
 
-    if (msc_in_ep != 0u && msc_out_ep != 0u) {
+    const usb::BulkEndpoint &msc_in = walk.msc_in, &msc_out = walk.msc_out;
+    if (msc_in.address != 0u && msc_out.address != 0u) {
         BulkTransportCtx *b = nullptr;
         for (uint32_t i = 0; i < kMaxBulkDevs; ++i) {
             if (!g_usb->bulk[i].active) {
@@ -1435,13 +1669,13 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
             alloc_dma_buffer(b->xfer_buf, kMaxBulkXferBytes)) {
             b->hc_idx = hc.idx;
             b->slot_id = slot_id;
-            b->if_num = msc_if_num;
-            b->in_ep_addr = msc_in_ep;
-            b->out_ep_addr = msc_out_ep;
-            b->in_dci = static_cast<uint8_t>(((msc_in_ep & 0x0Fu) * 2u) + 1u);
-            b->out_dci = static_cast<uint8_t>((msc_out_ep & 0x0Fu) * 2u);
-            b->in_mps = msc_in_mps;
-            b->out_mps = msc_out_mps;
+            b->if_num = walk.msc_if_num;
+            b->in_ep_addr = msc_in.address;
+            b->out_ep_addr = msc_out.address;
+            b->in_dci = static_cast<uint8_t>(((msc_in.address & 0x0Fu) * 2u) + 1u);
+            b->out_dci = static_cast<uint8_t>((msc_out.address & 0x0Fu) * 2u);
+            b->in_mps = msc_in.mps;
+            b->out_mps = msc_out.mps;
             b->in_enq = 0u;
             b->out_enq = 0u;
             b->in_pcs = 1u;
@@ -1459,13 +1693,13 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
             c_slot[2] = tt_word;
             const uint64_t in_r = to_rp1_dma(b->in_ring.pa);
             const uint64_t out_r = to_rp1_dma(b->out_ring.pa);
-            c_in[1] = (3u << 1) | (6u << 3) | (static_cast<uint32_t>(msc_in_burst) << 8) |
-                      (static_cast<uint32_t>(msc_in_mps) << 16);
+            c_in[1] = (3u << 1) | (6u << 3) | (static_cast<uint32_t>(msc_in.burst) << 8) |
+                      (static_cast<uint32_t>(msc_in.mps) << 16);
             c_in[2] = static_cast<uint32_t>(in_r & 0xFFFFFFFFULL) | 1u;
             c_in[3] = static_cast<uint32_t>(in_r >> 32);
             c_in[4] = 3072u; /* xHCI 1.1 §4.14.1.1 recommended Bulk Average TRB Length */
-            c_out[1] = (3u << 1) | (2u << 3) | (static_cast<uint32_t>(msc_out_burst) << 8) |
-                       (static_cast<uint32_t>(msc_out_mps) << 16);
+            c_out[1] = (3u << 1) | (2u << 3) | (static_cast<uint32_t>(msc_out.burst) << 8) |
+                       (static_cast<uint32_t>(msc_out.mps) << 16);
             c_out[2] = static_cast<uint32_t>(out_r & 0xFFFFFFFFULL) | 1u;
             c_out[3] = static_cast<uint32_t>(out_r >> 32);
             c_out[4] = 3072u;
@@ -1486,27 +1720,22 @@ void enumerate_device_locked(XhciController &hc, uint32_t port_idx, uint32_t spe
                 scfg.max_xfer_bytes = b->xfer_buf.size;
                 scfg.hc_idx = hc.idx;
                 scfg.slot_id = slot_id;
-                scfg.proto = msc_proto;
+                scfg.proto = walk.msc_proto;
                 scfg.is_superspeed = (speed >= 4u);
-                /* Unlock hc.lock across attach_bot_device because SCSI INQUIRY calls xhci_bulk_xfer() */
+                /* SCSI commands call xhci_bulk_xfer(), which takes hc.lock. A unit that is not ready yet stays
+                 * attached with its probe pending; xhci_worker_thread resumes it. */
                 kpi_IOLockUnlock(hc.lock);
-                const bool attached = usb_stor::attach_bot_device(scfg);
+                const bool attached = b->probe.start(scfg);
                 kpi_IOLockLock(hc.lock);
                 if (!attached) {
                     b->active = false;
-                    free_dma_page(b->in_ring);
-                    free_dma_page(b->out_ring);
-                    free_dma_buffer(b->xfer_buf);
+                    release_bulk_memory(*b, stop_bulk_locked(hc, *b));
                 }
             } else {
-                free_dma_page(b->in_ring);
-                free_dma_page(b->out_ring);
-                free_dma_buffer(b->xfer_buf);
+                release_bulk_memory(*b, DeviceDone::when(comp.ctrl != 0u));
             }
         } else if (b) {
-            free_dma_page(b->in_ring);
-            free_dma_page(b->out_ring);
-            free_dma_buffer(b->xfer_buf);
+            release_bulk_memory(*b, DeviceDone::never_given());
         }
     }
 }
@@ -1520,6 +1749,7 @@ void xhci_worker_thread(void *) {
             if (!hc.online) continue;
 
             platform::ScopedIoLock guard(hc.lock);
+            if (!hc.online) continue; /* quiesce() halted it while we waited for the lock */
             /* 1. Drain live Interrupt-IN HID transfer events */
             Trb ev{};
             while (poll_event(hc, ev)) {
@@ -1541,23 +1771,54 @@ void xhci_worker_thread(void *) {
             /* 2. Periodic hot-plug port scan (~250ms) */
             if ((tick & 63u) == 0u) {
                 for (uint32_t p = 0; p < hc.max_ports && p < 16u; ++p) {
-                    const uint32_t psc = op_rd32(hc, kOpPortScBase + p * 0x10u);
+                    const uint32_t p_off = kOpPortScBase + p * 0x10u;
+                    const uint32_t psc = op_rd32(hc, p_off);
                     const bool conn = (psc & 1u) != 0u;
-                    if (conn && !hc.port_enumerated[p]) {
-                        hc.port_enumerated[p] = 1u;
-                        for (uint32_t attempt = 0; attempt < 3u; ++attempt) {
-                            udelay(100000u); /* debounce, and the time a hub needs after its reset */
-                            g_enum_ok = false;
-                            enumerate_port_locked(hc, p);
-                            if (g_enum_ok || (op_rd32(hc, kOpPortScBase + p * 0x10u) & 1u) == 0u) break;
-                            teardown_port_slot_locked(hc, p);
-                        }
-                    } else if (!conn && hc.port_enumerated[p]) {
+                    const bool ped = (psc & 2u) != 0u;
+                    const bool csc = (psc & (1u << 17)) != 0u;
+                    if (hc.port_enumerated[p] && (!conn || !ped || csc)) {
+                        /* Unplug, or a fast replug/soft reconnect between scans (CCS=1 with PED=0 or CSC=1):
+                         * retire the old slot, then enumerate again below. From Pectin. */
+                        if (conn)
+                            klog("[MALUM-USB] xHCI%u port %u %s (PORTSC=0x%08x): re-enumerating\n", hc.idx,
+                                 p + 1u, ped ? "connect changed" : "disabled", psc);
+                        op_wr32(hc, p_off, (psc & 0x0E01C3E0u) | (1u << 17) | (1u << 9));
                         hc.port_enumerated[p] = 0u;
                         teardown_port_slot_locked(hc, p);
                     }
+                    if (!conn || (csc && !hc.port_enumerated[p])) hc.port_tries[p] = 0u;
+                    /* Mark the port only once its reset left it enabled, so a reset that did not take is
+                     * retried on the next scans instead of never again until a replug. */
+                    if (conn && !hc.port_enumerated[p] && hc.port_tries[p] < kMaxPortResetTries) {
+                        udelay(100000u); /* debounce, and the time a hub needs after its reset */
+                        g_enum_ok = false;
+                        const bool enabled = enumerate_port_locked(hc, p);
+                        if (enabled && !g_enum_ok) teardown_port_slot_locked(hc, p); /* no answer: once more */
+                        if (enabled && g_enum_ok) {
+                            hc.port_enumerated[p] = 1u;
+                            hc.port_tries[p] = 0u;
+                        } else if (++hc.port_tries[p] == kMaxPortResetTries) {
+                            klog("[MALUM-USB] xHCI%u port %u: no device after %u resets, waiting for a "
+                                 "replug\n",
+                                 hc.idx, p + 1u, kMaxPortResetTries);
+                        }
+                    }
                 }
+                /* the ports behind hubs, half as often: several requests each */
+                if ((tick & 127u) == 0u)
+                    for (uint8_t s = 1u; s <= kMaxSlotsPerHc; ++s)
+                        if (hc.slot_live[s] && hc.hub[s].ports != 0u) scan_hub_locked(hc, s, false);
+                hid_watchdog_locked(hc);
             }
+        }
+        /* 3. Resume USB storage units still becoming ready, outside hc.lock (their SCSI commands take it). */
+        const uint64_t now = now_usec();
+        for (auto &b : g_usb->bulk) {
+            if (!b.active || !b.probe.readiness.due(now) || b.probe.resume()) continue;
+            XhciController &hc = g_usb->hc[b.hc_idx];
+            platform::ScopedIoLock guard(hc.lock);
+            b.active = false;
+            release_bulk_memory(b, stop_bulk_locked(hc, b));
         }
         tick++;
         kpi_IOSleep(any_event ? 1u : 4u);
@@ -1579,14 +1840,22 @@ bool init_controller(XhciController &hc, uint8_t idx, uint64_t phys) noexcept {
         return false;
     }
 
-    /* Configure Synopsys DWC3 global registers (rp1.dtsi: host mode + axi-pipe-limit=8) */
+    /* Configure Synopsys DWC3 global registers (rp1.dtsi: host mode + axi-pipe-limit=8).
+     * malum_usb_quirks=0 restores the earlier values exactly (pipe field 8, no quirk bits), which is also what
+     * controllers outside the RP1 get: the bits are from its device tree. */
+    uint32_t quirks_arg = g_dma_offset != 0u ? 1u : 0u;
+    kpi_PE_parse_boot_argn("malum_usb_quirks", &quirks_arg, sizeof(quirks_arg));
+    const bool quirks = quirks_arg != 0u;
     const uint32_t snpsid = hc.mmio.rd32(kDwc3Gsnpsid);
     if ((snpsid >> 16) == 0x5533u || (snpsid >> 16) == 0x3331u) {
         uint32_t gctl = hc.mmio.rd32(kDwc3Gctl);
         gctl = (gctl & ~(3u << 12)) | (1u << 12); /* PRTCAPDIR = Host */
         hc.mmio.wr32(kDwc3Gctl, gctl);
         hc.mmio.wr32(kDwc3Gsbuscfg0, (hc.mmio.rd32(kDwc3Gsbuscfg0) & ~0xFFu) | 0x0Eu);
-        hc.mmio.wr32(kDwc3Gsbuscfg1, (hc.mmio.rd32(kDwc3Gsbuscfg1) & ~0xF00u) | (8u << 8));
+        /* The field holds the limit minus one: the DT's limit of 8 is written as 7. */
+        const uint32_t bus1 = hc.mmio.rd32(kDwc3Gsbuscfg1);
+        hc.mmio.wr32(kDwc3Gsbuscfg1, quirks ? dwc3::gsbuscfg1_with_pipe_limit(bus1, dwc3::kAxiPipeLimit)
+                                            : ((bus1 & ~0xF00u) | (dwc3::kLegacyPipeField << 8)));
     }
 
     const uint32_t hcs1 = hc.mmio.rd32(kCapHcsParams1);
@@ -1616,6 +1885,25 @@ bool init_controller(XhciController &hc, uint8_t idx, uint64_t phys) noexcept {
     for (uint32_t i = 0; i < 500u; ++i) {
         if ((op_rd32(hc, kOpUsbCmd) & (1u << 1)) == 0u && (op_rd32(hc, kOpUsbSts) & (1u << 11)) == 0u) break;
         udelay(1000u);
+    }
+
+    /* Pi 5 DT quirk bits (dwc3_quirks.hpp), applied after HCRST and before Run/Stop so they hold
+     * whether or not the reset touches the global block. DWC_usb3 only: the GTXTHRCFG layout
+     * differs on DWC_usb31/32. The log shows the read-back so a missing bit is visible. */
+    if (quirks && dwc3::is_dwc_usb3(snpsid)) {
+        const uint32_t bus1_was = hc.mmio.rd32(dwc3::kGsbuscfg1);
+        hc.mmio.wr32(dwc3::kGsbuscfg1, dwc3::gsbuscfg1_with_pipe_limit(bus1_was, dwc3::kAxiPipeLimit));
+        hc.mmio.wr32(dwc3::kGtxthrcfg, dwc3::gtxthrcfg_host(hc.mmio.rd32(dwc3::kGtxthrcfg)));
+        hc.mmio.wr32(dwc3::kGusb3pipectl0, dwc3::pipectl_with_quirks(hc.mmio.rd32(dwc3::kGusb3pipectl0)));
+        if (dwc3::has_guctl1(snpsid))
+            hc.mmio.wr32(dwc3::kGuctl1, dwc3::guctl1_with_quirks(hc.mmio.rd32(dwc3::kGuctl1)));
+        klog("[MALUM-USB] xHCI%u DWC3 quirks: GSBUSCFG1 0x%08x->0x%08x GTXTHRCFG=0x%08x GUCTL1=0x%08x "
+             "GUSB3PIPECTL0=0x%08x\n",
+             idx, bus1_was, hc.mmio.rd32(dwc3::kGsbuscfg1), hc.mmio.rd32(dwc3::kGtxthrcfg),
+             hc.mmio.rd32(dwc3::kGuctl1), hc.mmio.rd32(dwc3::kGusb3pipectl0));
+    } else {
+        klog("[MALUM-USB] xHCI%u DWC3 quirks skipped (%s, GSNPSID=0x%08x)\n", idx,
+             quirks ? "not DWC_usb3" : "malum_usb_quirks=0", snpsid);
     }
 
     /* Allocate uncached DMA rings & device tables */
@@ -1686,6 +1974,25 @@ bool init_controller(XhciController &hc, uint8_t idx, uint64_t phys) noexcept {
          "conn=0x%x\n",
          idx, static_cast<unsigned long long>(phys), snpsid, hciv, hc.max_ports, hc.max_slots, hc.ctx_size,
          max_sp, conn_mask);
+    /* Which root-hub ports are USB 2 and which USB 3 (xHCI 1.1 section 7.2, Supported Protocol capability), to
+     * tell the black USB 2 sockets from the blue ones in a log. */
+    uint32_t xecp = ((hcc1 >> 16) & 0xFFFFu) << 2;
+    for (uint32_t n = 0; xecp != 0u && xecp < 0x10000u && n < 32u; ++n) {
+        const uint32_t cap = hc.mmio.rd32(xecp);
+        if ((cap & 0xFFu) == 2u) {
+            const uint32_t range = hc.mmio.rd32(xecp + 8u);
+            const uint32_t first = range & 0xFFu;
+            const uint32_t count = (range >> 8) & 0xFFu;
+            klog("[MALUM-USB] xHCI%u USB %x.%x root ports %u-%u\n", idx, cap >> 24, (cap >> 20) & 0xFu, first,
+                 count ? first + count - 1u : first);
+        }
+        const uint32_t next = (cap >> 8) & 0xFFu;
+        if (next == 0u) break;
+        xecp += next << 2;
+    }
+    for (uint32_t p = 0; p < hc.max_ports && p < 16u; ++p)
+        klog("[MALUM-USB] xHCI%u port %u PORTSC=0x%08x\n", idx, p + 1u,
+             op_rd32(hc, kOpPortScBase + p * 0x10u));
     return hc.online;
 }
 
@@ -1727,5 +2034,25 @@ bool register_usb() noexcept {
     return start_usb(rp1_bar1 + 0x200000ULL, rp1_bar1 + 0x300000ULL);
 }
 #endif
+
+/* Halt/restart path: stop both RP1 controllers so neither keeps DMA-ing into RAM while the
+ * firmware resets the board. Clearing RS stops the schedule after the current microframe and
+ * the controller confirms with USBSTS.HCH; INTE goes off with it. Marking the controller
+ * offline under its lock keeps the worker and storage paths away from it afterwards. */
+void quiesce() noexcept {
+    if (!g_usb) return; /* malum_usb=apple or no controller: nothing of ours to stop */
+    for (uint32_t c = 0; c < kNumControllers; ++c) {
+        XhciController &hc = g_usb->hc[c];
+        if (!hc.online) continue;
+        platform::ScopedIoLock guard(hc.lock);
+        hc.online = false;
+        op_wr32(hc, kOpUsbCmd, quiesce::xhci_cmd_stopped(op_rd32(hc, kOpUsbCmd)));
+        const bool halted = platform::wait_us_until(quiesce::kXhciHaltTimeoutUs, 100u, [&]() noexcept {
+            return (op_rd32(hc, kOpUsbSts) & quiesce::kXhciStsHch) != 0u;
+        });
+        klog("[MALUM-USB] xHCI%u quiesce: %s (USBSTS=0x%08x)\n", hc.idx, halted ? "halted" : "HALT TIMED OUT",
+             op_rd32(hc, kOpUsbSts));
+    }
+}
 
 } // namespace malum::xhci

@@ -2,6 +2,7 @@
 
 import importlib.util
 import re
+import sys
 import unittest
 from pathlib import Path
 
@@ -11,6 +12,8 @@ PACK_PATH = REPO_ROOT / "malum-xlate" / "malum_pack.py"
 
 
 def _load_malum_pack():
+    if str(PACK_PATH.parent) not in sys.path:
+        sys.path.insert(0, str(PACK_PATH.parent))
     spec = importlib.util.spec_from_file_location("malum_pack_cli", PACK_PATH)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -105,7 +108,7 @@ class TestPlatformProfilesAndPacker(unittest.TestCase):
         src = PACK_PATH.read_text(encoding="utf-8")
         self.assertIn("/device-tree/arm-io/rp1-msi", src)
         self.assertIn("brcm,bcm2712-mip", src)
-        self.assertIn("160, 0, 161, 0, 162, 0, 163, 0, 164, 0, 165, 0", src)
+        self.assertIn("for n in range(160, 167) for x in (n, 0)", src)  # the last one is Ethernet
 
     def test_packer_bluetooth_hcd_helper(self):
         import struct
@@ -113,6 +116,7 @@ class TestPlatformProfilesAndPacker(unittest.TestCase):
         import zlib
 
         mod = _load_malum_pack()
+        rf = mod.radio_firmware
         with tempfile.TemporaryDirectory() as td:
             hcd = Path(td) / "BCM4345C0.hcd"
             sample = b"\x01\x02\x03\x04\x05\x06\x07\x08\x09"
@@ -120,7 +124,7 @@ class TestPlatformProfilesAndPacker(unittest.TestCase):
             payload, desc = mod.load_bluetooth_hcd(hcd)
             self.assertEqual(payload, sample)
             pa, size, crc, reserved = struct.unpack("<QQII", desc)
-            self.assertEqual(pa, mod.BT_HCD_PA)
+            self.assertEqual(pa, rf.BT_HCD_PA)
             self.assertEqual(size, len(sample))
             self.assertEqual(crc, zlib.crc32(sample) & 0xFFFFFFFF)
             self.assertEqual(reserved, 0)
@@ -130,12 +134,12 @@ class TestPlatformProfilesAndPacker(unittest.TestCase):
 
             empty = Path(td) / "empty.hcd"
             empty.write_bytes(b"")
-            with self.assertRaises(SystemExit):
+            with self.assertRaises(ValueError):
                 mod.load_bluetooth_hcd(empty)
 
             huge = Path(td) / "huge.hcd"
-            huge.write_bytes(b"\x00" * (mod.RADIO_FW_LIMIT - mod.BT_HCD_PA + 1))
-            with self.assertRaises(SystemExit):
+            huge.write_bytes(b"\x00" * (rf.RADIO_FW_LIMIT - rf.BT_HCD_PA + 1))
+            with self.assertRaises(ValueError):
                 mod.load_bluetooth_hcd(huge)
 
 

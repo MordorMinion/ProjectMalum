@@ -7,9 +7,11 @@
 namespace malum::xhci {
 
 bool register_usb() noexcept;
+/* Halt/restart path only: halt both controllers (RS off, wait HCH) and leave them offline. */
+void quiesce() noexcept;
 
 /* DWC3 xHCI controllers that the bootloader left running, at these addresses (0: none), with 1:1 DMA.
  * low_dma: 4 MiB of unused RAM below 4 GiB for controllers with 32-bit DMA (0: none). */
 bool register_usb_at(uint64_t bar0, uint64_t bar1, uint64_t low_dma) noexcept;
 
-}  // namespace malum::xhci
+} // namespace malum::xhci

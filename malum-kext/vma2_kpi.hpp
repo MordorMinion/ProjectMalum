@@ -5,6 +5,7 @@
  * vma2_arm64.img by gen_vma2_kpi.py (zero hardcoded offsets).
  */
 
+#include "hot_memory.hpp"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -44,7 +45,12 @@ inline constexpr IOReturn kIOReturnAborted = static_cast<IOReturn>(0xe00002ebU);
 inline constexpr IODirection kIODirectionIn = 0x1u;
 inline constexpr IODirection kIODirectionOut = 0x2u;
 inline constexpr IODirection kIODirectionInOut = 0x3u;
-inline constexpr IOOptionBits kIOMemoryKernelUserShared = 0x00000100u;
+inline constexpr IOOptionBits kIOMemoryKernelUserShared = 0x00010000u; /* IOBufferMemoryDescriptor.h */
+/* Cache mode of an allocation or a mapping (IOMapTypes.h). It belongs to the pages: setting it for one
+ * mapping changes the others XNU made of the same memory, but not those from ml_io_map. */
+inline constexpr IOOptionBits kIOMapInhibitCache = 0x00000100u;
+inline constexpr IOOptionBits kIOMapCopybackCache = 0x00000300u;
+inline constexpr IOOptionBits kIOMapWriteCombineCache = 0x00000400u;
 
 inline constexpr size_t kHostPageSize = 16384u; /* Apple ARM64 16 KiB pages */
 
@@ -64,6 +70,7 @@ struct IOAudioDevice;
 struct IOAudioEngine;
 struct IOAudioStream;
 struct IOAudioEngineUserClient;
+struct IOAudioControl;
 struct _IOAudioSampleRate;
 struct _IOAudioStreamFormat;
 struct IONetworkMedium;
@@ -89,6 +96,7 @@ inline constexpr uint32_t kThreadAbortsafe = 2u;
 inline constexpr int32_t kThreadWaiting = -1;
 inline constexpr int32_t kThreadAwakened = 0;
 inline constexpr int32_t kThreadTimedOut = 1;
+inline constexpr int32_t kThreadInterrupted = 2;
 using ifnet_t = ifnet *;
 using mbuf_t = mbuf *;
 using errno_t = int;
@@ -228,6 +236,7 @@ void kpi_IOSimpleLockLock(malum::IOSimpleLock *lock);
 void kpi_IOSimpleLockUnlock(malum::IOSimpleLock *lock);
 void kpi_IORecursiveLockLock(malum::IORecursiveLock *lock);
 void kpi_IORecursiveLockUnlock(malum::IORecursiveLock *lock);
+extern malum::IORecursiveLock *kpi_OSKext_sKextLock;
 bool kpi_ml_set_interrupts_enabled(bool enable);
 int kpi_assert_wait_deadline(void *event, uint32_t interruptible, uint64_t deadline);
 int kpi_thread_block(void (*continuation)(void *, int));
@@ -242,6 +251,7 @@ malum::IOReturn kpi_IOService_unregisterInterrupt(malum::IOService *self, int so
 char *kpi_PE_boot_args(void);
 int kpi_PE_parse_boot_argn(const char *arg_string, void *arg_ptr, int max_len);
 void kpi_clock_get_uptime(uint64_t *result);
+void kpi_read_random(void *buffer, uint32_t bytes);
 void kpi_absolutetime_to_nanoseconds(uint64_t abstime, uint64_t *result);
 uint64_t kpi_mach_absolute_time(void);
 void *kpi_IOCreateThread(malum::IOThreadFunc fn, void *arg);
@@ -256,8 +266,10 @@ extern int kpi_hz;
 int kpi_IOFindBSDRoot(char *rootName, unsigned int rootNameSize, uint32_t *rootDev, uint32_t *flags);
 int kpi_OSKextLoadKextWithIdentifier(const char *kext_id);
 
-/* OSMetaClass / OSObject */
-extern malum::IORecursiveLock *kpi_sKextLock;
+/* OSMetaClass / OSObject (raw preModLoad/postModLoad wrapped in osmetaclass_lock.cpp with
+ * OSKext::sKextLock around OSMetaClass::sStalledClassesLock to match XNU's lock order) */
+void *kpi_OSMetaClass_preModLoad_raw(const char *kmodName);
+int kpi_OSMetaClass_postModLoad_raw(void *loadHandle);
 void *kpi_OSMetaClass_preModLoad(const char *kmodName);
 int kpi_OSMetaClass_postModLoad(void *loadHandle);
 void kpi_OSMetaClass_ctor(malum::OSMetaClass *self, const char *className,
@@ -320,6 +332,8 @@ malum::IOReturn kpi_IOReportLegend_addReporterLegend(malum::IOService *reporting
                                                      malum::IOReporter *reporter, const char *groupName,
                                                      const char *subGroupName);
 void kpi_IORTC_ctor(malum::IOService *self, const malum::OSMetaClass *mc);
+void kpi_IONVRAMController_ctor(malum::IOService *self, const malum::OSMetaClass *mc);
+void kpi_IONVRAMController_registerService(malum::IOService *self, malum::IOOptionBits options);
 bool kpi_IOService_terminate(malum::IOService *self, malum::IOOptionBits options);
 void kpi_clock_initialize_calendar(void);
 malum::IORegistryEntry *kpi_IORegistryEntry_alloc(const malum::OSMetaClass *mc);
@@ -355,6 +369,18 @@ int kpi_uuid_parse(const char *in, uint8_t *uu);
 /* IOBlockStorageDevice */
 void kpi_IOBlockStorageDevice_ctor(void *self, const malum::OSMetaClass *mc);
 bool kpi_IOBlockStorageDevice_init(void *self, malum::OSDictionary *props);
+
+/* IOBlockStorageDriver of the startup disk (apple_block_raw.cpp) */
+malum::IOReturn kpi_IOStorage_read(void *self, void *client, uint64_t byteStart,
+                                   malum::IOMemoryDescriptor *buffer, malum::IOStorageAttributes *attributes,
+                                   uint64_t *actualByteCount);
+malum::IOReturn kpi_IOStorage_write(void *self, void *client, uint64_t byteStart,
+                                    malum::IOMemoryDescriptor *buffer, malum::IOStorageAttributes *attributes,
+                                    uint64_t *actualByteCount);
+malum::IOReturn kpi_IOBlockStorageDriver_synchronize(void *self, void *client, uint64_t byteStart,
+                                                     uint64_t byteCount, uint32_t options);
+bool kpi_IOService_isInactive(const void *self);
+uint64_t kpi_OSNumber_unsigned64BitValue(const malum::OSObject *self);
 
 /* IOUserClient, IOAccelerator, IOGPU, IOMobileFramebuffer, IOEthernetInterface */
 void kpi_IOUserClient_ctor(void *self, const malum::OSMetaClass *mc);
@@ -477,6 +503,7 @@ malum::errno_t kpi_ifnet_set_flags(malum::ifnet_t interface, uint16_t new_flags,
 malum::errno_t kpi_ifnet_set_eflags(malum::ifnet_t interface, uint32_t new_flags, uint32_t mask);
 malum::errno_t kpi_ifnet_set_offload(malum::ifnet_t interface, malum::ifnet_offload_t offload);
 malum::errno_t kpi_ifnet_set_mtu(malum::ifnet_t interface, uint32_t mtu);
+malum::errno_t kpi_ifnet_set_tso_mtu(malum::ifnet_t interface, uint32_t family, uint32_t mtu);
 malum::errno_t kpi_ifnet_set_addrlen(malum::ifnet_t interface, uint8_t addrlen);
 malum::errno_t kpi_ifnet_set_hdrlen(malum::ifnet_t interface, uint8_t hdrlen);
 malum::errno_t kpi_ifnet_set_baudrate(malum::ifnet_t interface, uint64_t baudrate);
@@ -510,6 +537,7 @@ malum::errno_t kpi_mbuf_pkthdr_setrcvif(malum::mbuf_t mbuf, malum::ifnet_t ifp);
 void kpi_mbuf_pkthdr_setheader(malum::mbuf_t mbuf, void *header);
 malum::errno_t kpi_mbuf_set_csum_performed(malum::mbuf_t mbuf, malum::mbuf_csum_performed_flags_t flags,
                                            uint32_t value);
+malum::errno_t kpi_mbuf_get_tso_requested(malum::mbuf_t mbuf, uint32_t *request, uint32_t *value);
 malum::errno_t kpi_mbuf_copydata(const malum::mbuf_t mbuf, size_t offset, size_t length, void *out_data);
 void kpi_bpfattach(malum::ifnet_t ifp, uint32_t dlt, uint32_t hdrlen);
 void kpi_bpf_tap_in(malum::ifnet_t ifp, uint32_t dlt, malum::mbuf_t packet, void *header, size_t header_len);
@@ -593,6 +621,12 @@ malum::IOReturn kpi_IOAudioEngine_decrementActiveUserClients(void *self);
 malum::IOReturn kpi_IOAudioEngine_startClient(void *self, malum::IOAudioEngineUserClient *client);
 void kpi_IOAudioEngine_setSampleRate(void *self, const malum::_IOAudioSampleRate *rate);
 malum::IOReturn kpi_IOAudioEngine_addAudioStream(void *self, malum::IOAudioStream *stream);
+malum::IOReturn kpi_IOAudioEngine_hardwareSampleRateChanged(void *self,
+                                                            const malum::_IOAudioSampleRate *rate);
+malum::IOReturn kpi_IOAudioEngine_pauseAudioEngine(void *self);
+malum::IOReturn kpi_IOAudioEngine_resumeAudioEngine(void *self);
+void kpi_IOAudioEngine_beginConfigurationChange(void *self);
+void kpi_IOAudioEngine_completeConfigurationChange(void *self);
 void kpi_IOAudioEngine_setDescription(void *self, const char *description);
 void kpi_IOAudioEngine_setSampleOffset(void *self, uint32_t numSamples);
 void kpi_IOAudioEngine_setNumSampleFramesPerBuffer(void *self, uint32_t numFrames);
@@ -611,8 +645,32 @@ void kpi_IOAudioStream_addAvailableFormat(malum::IOAudioStream *self,
                                           const malum::_IOAudioSampleRate *minRate,
                                           const malum::_IOAudioSampleRate *maxRate, const void *driverExt,
                                           uint32_t driverExtSize);
+void kpi_IOAudioStream_clearAvailableFormats(malum::IOAudioStream *self);
+malum::IOReturn kpi_IOAudioStream_hardwareFormatChanged(malum::IOAudioStream *self,
+                                                        const malum::_IOAudioStreamFormat *format);
 malum::IOReturn kpi_IOAudioStream_setFormat(malum::IOAudioStream *self,
                                             const malum::_IOAudioStreamFormat *format, bool callDriver);
+/* IOAudioFamily controls (IOAudioLevelControl / IOAudioToggleControl / IOAudioControl).
+ * createVolumeControl(initialValue, minValue, maxValue, minDB, maxDB, channelID, channelName, cntrlID, usage):
+ * minDB/maxDB are IOFixed (16.16) decibels. createMuteControl(initialValue, channelID, channelName, cntrlID,
+ * usage). Both return a new control holding one reference (nullptr on failure). The int value-change handler
+ * runs on the owning engine's work loop when a client changes the value; its return value is the IOReturn
+ * of the change. addDefaultAudioControl attaches the control to the engine and retains it. */
+malum::IOAudioControl *kpi_IOAudioLevelControl_createVolumeControl(int32_t initialValue, int32_t minValue,
+                                                                   int32_t maxValue, int32_t minDB,
+                                                                   int32_t maxDB, uint32_t channelID,
+                                                                   const char *channelName, uint32_t cntrlID,
+                                                                   uint32_t usage);
+malum::IOAudioControl *kpi_IOAudioToggleControl_createMuteControl(bool initialValue, uint32_t channelID,
+                                                                  const char *channelName, uint32_t cntrlID,
+                                                                  uint32_t usage);
+void kpi_IOAudioControl_setValueChangeHandler(malum::IOAudioControl *control,
+                                              malum::IOReturn (*handler)(malum::OSObject *target,
+                                                                         malum::IOAudioControl *control,
+                                                                         int32_t oldValue, int32_t newValue),
+                                              malum::OSObject *target);
+int32_t kpi_IOAudioControl_getIntValue(malum::IOAudioControl *control);
+malum::IOReturn kpi_IOAudioEngine_addDefaultAudioControl(void *self, malum::IOAudioControl *control);
 
 /* IO80211 / IOSkywalk / CoreCapture (native macOS Wi-Fi) */
 void kpi_IO80211Controller_ctor(void *self, const malum::OSMetaClass *meta);
@@ -666,7 +724,7 @@ malum::CCFaultReporter *kpi_CCFaultReporter_withStreamWorkloop(malum::CCDataStre
 malum::IO80211FaultReporter *kpi_IO80211FaultReporter_allocWithParams(malum::CCFaultReporter *reporter);
 bool kpi_IOSkywalkEthernetInterface_initRegistrationInfo(void *self, void *regInfo, uint32_t version,
                                                          size_t size);
-void kpi_IOSkywalkNetworkInterface_deferBSDAttach(void *self, bool defer);
+malum::IOReturn kpi_IOSkywalkNetworkInterface_deferBSDAttach(void *self, bool defer);
 malum::IOSkywalkPacketBufferPool *kpi_IOSkywalkPacketBufferPool_withName(const char *name,
                                                                          malum::OSObject *owner,
                                                                          uint32_t flags,
@@ -721,6 +779,7 @@ extern const uint64_t kpi_vtable_IOMobileFramebufferLegacy[];
 extern const uint64_t kpi_vtable_IOEthernetInterface[];
 extern const uint64_t kpi_vtable_IOHIDDevice[];
 extern const uint64_t kpi_vtable_IORTC[];
+extern const uint64_t kpi_vtable_IONVRAMController[];
 extern const malum::OSMetaClass kpi_gMetaClass_IOService;
 extern const malum::OSMetaClass kpi_gMetaClass_IOBlockStorageDevice;
 extern const malum::OSMetaClass kpi_gMetaClass_IOUserClient;
@@ -732,6 +791,7 @@ extern const malum::OSMetaClass kpi_gMetaClass_IOMobileFramebufferLegacy;
 extern const malum::OSMetaClass kpi_gMetaClass_IOEthernetInterface;
 extern const malum::OSMetaClass kpi_gMetaClass_IOHIDDevice;
 extern const malum::OSMetaClass kpi_gMetaClass_IORTC;
+extern const malum::OSMetaClass kpi_gMetaClass_IONVRAMController;
 extern const malum::OSMetaClass kpi_gMetaClass_AppleARMIODevice;
 extern const malum::OSMetaClass kpi_gMetaClass_AppleUSBHostController;
 extern const malum::OSMetaClass kpi_gMetaClass_IOUSBHostDevice;
@@ -763,7 +823,6 @@ inline int make_current_thread_realtime(uint32_t period_us, uint32_t computation
 
 namespace malum {
 
-/* Minimal freestanding memory helpers (avoids compiler calls to libc memcpy/memset) */
 extern "C" void malum_darwin_iolog_tramp(const char *fmt, const uint64_t *args, size_t count);
 
 /* Own pointer trait: `__is_pointer` is a builtin in some clangs but a libstdc++ template name in
@@ -794,19 +853,6 @@ template <typename... Args> inline void klog(const char *fmt, Args... args) noex
     }
 }
 
-inline void mem_zero(void *dst, size_t len) noexcept {
-    auto *p = static_cast<uint8_t *>(dst);
-    for (size_t i = 0; i < len; ++i)
-        p[i] = 0;
-}
-
-inline void mem_copy(void *dst, const void *src, size_t len) noexcept {
-    auto *d = static_cast<uint8_t *>(dst);
-    const auto *s = static_cast<const uint8_t *>(src);
-    for (size_t i = 0; i < len; ++i)
-        d[i] = s[i];
-}
-
 inline uint64_t now_usec() noexcept {
     uint64_t abstime = 0;
     uint64_t ns = 0;
@@ -819,6 +865,7 @@ inline uint64_t now_usec() noexcept {
  * Deterministic across all cores without triggering a sleeping timer callout. */
 inline void udelay(uint32_t us) noexcept {
     if (us == 0u) return;
+#if defined(__aarch64__)
     uint64_t freq = 0;
     uint64_t start = 0;
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
@@ -830,15 +877,43 @@ inline void udelay(uint32_t us) noexcept {
         __asm__ volatile("mrs %0, cntvct_el0" : "=r"(cur));
         if ((cur - start) >= ticks) break;
     }
+#endif
 }
 
 inline void cpu_cache_clean_inv(void *vaddr, size_t len) noexcept {
+#if defined(__aarch64__)
     uintptr_t p = reinterpret_cast<uintptr_t>(vaddr) & ~63ULL;
     const uintptr_t end = reinterpret_cast<uintptr_t>(vaddr) + len;
     for (; p < end; p += 64) {
         __asm__ volatile("dc civac, %0" ::"r"(p) : "memory");
     }
     __asm__ volatile("dsb sy" ::: "memory");
+#else
+    (void)vaddr;
+    (void)len;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#endif
+}
+
+/* The memory attribute of a kernel address as the CPU translates it, in MAIR encoding: 0xff cached, 0x44
+ * Normal uncached, 0x0? Device, ~0 not mapped. Interrupts stay off so that nothing else uses PAR_EL1. */
+inline uint32_t memory_attribute(const void *vaddr) noexcept {
+#if defined(__aarch64__)
+    uint64_t daif = 0, par = 0;
+    __asm__ volatile("mrs %0, daif\n"
+                     "msr daifset, #3\n"
+                     "at s1e1r, %2\n"
+                     "isb\n"
+                     "mrs %1, par_el1\n"
+                     "msr daif, %0\n"
+                     : "=&r"(daif), "=&r"(par)
+                     : "r"(vaddr)
+                     : "memory");
+    return (par & 1u) ? ~0u : static_cast<uint32_t>(par >> 56);
+#else
+    (void)vaddr;
+    return 0xffu;
+#endif
 }
 
 inline void complete_storage(IOStorageCompletion *completion, IOReturn status,
@@ -867,26 +942,46 @@ class MmioRegion {
 
     uint16_t rd16(uint32_t off) const noexcept {
         const uint16_t v = *reinterpret_cast<const volatile uint16_t *>(base_ + off);
+#if defined(__aarch64__)
         __asm__ volatile("dmb ld" ::: "memory");
+#else
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+#endif
         return v;
     }
 
     void wr16(uint32_t off, uint16_t val) const noexcept {
+#if defined(__aarch64__)
         __asm__ volatile("dmb st" ::: "memory");
         *reinterpret_cast<volatile uint16_t *>(base_ + off) = val;
         __asm__ volatile("dsb sy" ::: "memory");
+#else
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+        *reinterpret_cast<volatile uint16_t *>(base_ + off) = val;
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#endif
     }
 
     uint32_t rd32(uint32_t off) const noexcept {
         const uint32_t v = *reinterpret_cast<const volatile uint32_t *>(base_ + off);
+#if defined(__aarch64__)
         __asm__ volatile("dmb ld" ::: "memory");
+#else
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+#endif
         return v;
     }
 
     void wr32(uint32_t off, uint32_t val) const noexcept {
+#if defined(__aarch64__)
         __asm__ volatile("dmb st" ::: "memory");
         *reinterpret_cast<volatile uint32_t *>(base_ + off) = val;
         __asm__ volatile("dsb sy" ::: "memory");
+#else
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+        *reinterpret_cast<volatile uint32_t *>(base_ + off) = val;
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#endif
     }
 
   private:
@@ -912,31 +1007,6 @@ inline void install_vptr(void *obj, const uint64_t *vptr) noexcept {
     *reinterpret_cast<const uint64_t **>(obj) = vptr;
 }
 
-/* Registers metaclasses for a kext, between begin() and end(). preModLoad returns with the class lock held and
- * postModLoad then takes OSKext's lock, while the kernel starts its own kexts with OSKext's lock held and
- * calls preModLoad under it. Taking OSKext's lock (recursive) first keeps that order: otherwise a kext
- * starting on another CPU at that moment deadlocks with us. */
-class ClassRegistration {
-  public:
-    explicit ClassRegistration(const char *kext_id) noexcept {
-        kpi_IORecursiveLockLock(kpi_sKextLock);
-        handle_ = kpi_OSMetaClass_preModLoad(kext_id);
-    }
-    ~ClassRegistration() { end(); }
-    ClassRegistration(const ClassRegistration &) = delete;
-    ClassRegistration &operator=(const ClassRegistration &) = delete;
-    void end() noexcept {
-        if (ended_) return;
-        ended_ = true;
-        if (handle_) kpi_OSMetaClass_postModLoad(handle_);
-        kpi_IORecursiveLockUnlock(kpi_sKextLock);
-    }
-
-  private:
-    void *handle_ = nullptr;
-    bool ended_ = false;
-};
-
 /* Custom runtime OSMetaClass storage (sizeof(OSMetaClass) == 40B; we reserve 64B). */
 struct alignas(8) CustomMetaClass {
     uint8_t storage[64];
@@ -957,4 +1027,10 @@ struct alignas(8) CustomMetaClass {
     }
 };
 
+} // namespace malum
+
+/* Forward bridge for the Malum -> Malum rename (chore/rename-malum-2): the clean-room HDMI audio sources
+ * (hdmi_audio_*) are already written against malum::. Drop this block when the rename lands. */
+namespace malum {
+using namespace malum;
 } // namespace malum

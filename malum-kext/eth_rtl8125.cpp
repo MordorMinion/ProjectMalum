@@ -8,6 +8,7 @@
 
 #include "eth_rtl8125.hpp"
 #include "eth_registry.hpp"
+#include "eth_rp1_macb.hpp"
 #include "malum_platform.hpp"
 #include "vma2_kpi.hpp"
 
@@ -432,7 +433,7 @@ void poll_link(Port &p) noexcept {
     p.phy = phy;
     const uint32_t mbps = speed_mbps(phy);
     kpi_ifnet_set_baudrate(p.ifp, static_cast<uint64_t>(mbps) * 1000000u);
-    if (p.unit == 0u) ethreg::update_en0_link(mbps != 0u, mbps);
+    if (p.unit == 0u) eth::update_ethernet_stub_link(mbps != 0u, mbps);
     klog("[MALUM-ETH] en%u: link %s, %u Mbit/s %s duplex\n", p.unit, mbps ? "up" : "down", mbps,
          (phy & kPhyFullDuplex) != 0u ? "full" : "half");
 }
@@ -615,7 +616,7 @@ bool register_ethernet_at(uint64_t bar, uint32_t unit) noexcept {
     g_ports[unit] = p;
     p->last_activity_us = now_usec();
     p->running = true;
-    if (unit == 0u) (void)ethreg::register_en0(p->mac, []() noexcept -> void * { return g_ports[0]->ifp; });
+    if (unit == 0u) eth::register_en0(p->mac, []() noexcept -> void * { return g_ports[0]->ifp; });
     poll_link(*p);
     kpi_IOCreateThread(worker, p);
     klog("[MALUM-ETH] en%u: RTL8125B at %#llx online\n", unit, static_cast<unsigned long long>(bar));

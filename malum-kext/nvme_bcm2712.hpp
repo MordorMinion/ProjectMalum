@@ -24,6 +24,9 @@ struct ControllerInfo {
     uint32_t max_transfer_bytes;
     uint32_t hmpre_pages;
     uint32_t hmmin_pages;
+    uint32_t hmminds_pages;
+    uint16_t hmmaxd;
+    uint64_t hmb_bytes; /* host memory buffer actually enabled */
     bool supports_trim;
     bool supports_vwc;
     char model[41];
@@ -42,5 +45,8 @@ void query_info(ControllerInfo &out) noexcept;
 bool trim_range(uint64_t start_lba, uint32_t block_count) noexcept;
 void poll_smart(uint32_t now_ms) noexcept;
 bool read_temperature_millic(uint32_t *out_millic) noexcept;
+/* Halt/restart path only: CC.SHN normal shutdown, bounded wait for CSTS.SHST complete. The
+ * driver stays offline afterwards. Returns true when the controller reported completion. */
+bool shutdown_notify() noexcept;
 
 } // namespace malum::nvme

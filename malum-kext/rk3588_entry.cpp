@@ -1,0 +1,60 @@
+/* Start of the drivers on RK3588 boards (see rk3588_entry.hpp). */
+
+#include "rk3588_entry.hpp"
+#include "accel_rk3588.hpp"
+#include "display_rk3588.hpp"
+#include "eth_rtl8125.hpp"
+#include "mali_rk3588.hpp"
+#include "nvme_bcm2712.hpp"
+#include "rtc_boot.hpp"
+#include "shutdown_pi5.hpp"
+#include "trap_census.hpp"
+#include "vma2_kpi.hpp"
+#include "xhci_rp1.hpp"
+
+namespace malum::rk3588 {
+
+namespace {
+
+/* The number in a boot-arg, 0 when it is absent. */
+uint64_t arg(const char *name) noexcept {
+    uint64_t value = 0u;
+    return kpi_PE_parse_boot_argn(name, &value, sizeof(value)) ? value : 0u;
+}
+
+} // namespace
+
+void start_drivers() noexcept {
+    if (const uint64_t epoch = arg("malum_epoch")) (void)rtc::register_boot_clock(epoch);
+
+    if (const uint64_t bar = arg("malum_nvme_bar")) {
+        if (nvme::register_nvme_at(bar)) udelay(300000u);
+    }
+
+    static constexpr const char *kEthBars[] = {"malum_eth_bar", "malum_eth_bar2"};
+    for (uint32_t unit = 0; unit < 2u; ++unit)
+        if (const uint64_t bar = arg(kEthBars[unit])) (void)rtl8125::register_ethernet_at(bar, unit);
+
+    const uint64_t usb0 = arg("malum_xhci_bar"), usb1 = arg("malum_xhci_bar2");
+    if (usb0 != 0u || usb1 != 0u) (void)xhci::register_usb_at(usb0, usb1, arg("malum_usb_dma"));
+
+    if (const uint64_t vop = arg("malum_vop"))
+        (void)display::register_rk3588_display(vop, arg("malum_vop_fb"));
+
+    bool gpu = false;
+    if (const uint64_t memory = arg("malum_mali_mem")) {
+        uint32_t mhz = 198u;
+        (void)kpi_PE_parse_boot_argn("malum_mali_mhz", &mhz, sizeof(mhz));
+        gpu = mali::start(memory, arg("malum_mali_pool"), arg("malum_mali_pool_size"), mhz) &&
+              mali::register_service();
+    }
+    if (arg("malum_cpu_gfx") == 1u) (void)accel::register_accelerator(gpu);
+
+    /* Last, so every driver it quiesces at halt or restart already exists. */
+    (void)shutdown::register_quiesce();
+    /* Before the root mounts, so that the EL1 shim's switches are fixed before any program runs. */
+    (void)trap_census::configure_shim();
+    (void)trap_census::start(); /* only with malum_trapstat=1 */
+}
+
+} // namespace malum::rk3588
