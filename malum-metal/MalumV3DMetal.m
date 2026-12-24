@@ -4371,6 +4371,13 @@ static void malum_gpu_tex_release(RavynV3DMTLTexture *tex) {
 
 static int malum_gpu_reply(struct mg_reply *r) {
     struct mg_hdr h;
+    if (gGpuRingOn && (gGpuCaps & MG_CAP_ANSWERED)) {
+        /* The end of a picture takes the daemon about a millisecond, and being woken takes as long again. */
+        const uint64_t until = malum_gpu_now() + 4000000;
+        while (__atomic_load_n(&gGpuRing->answered, __ATOMIC_ACQUIRE) != gGpuSeq && malum_gpu_now() < until)
+            for (int i = 0; i < 32; i++)
+                __asm__ volatile("yield");
+    }
     if (malum_gpu_rd(&h, sizeof h)) return -1;
     if (h.magic != MG_MAGIC || h.type != MG_REPLY || h.len != sizeof *r || h.seq != gGpuSeq) {
         *__error() = MG_EPROTO;
@@ -4424,7 +4431,8 @@ static int malum_gpu_ready(void) {
     struct mg_reply rep;
     gGpuHelloDeadline = now + 250000000ull;
     malum_gpu_ring_open();
-    uint32_t caps = MG_CAP_TEX_RELEASE | MG_CAP_COPY | MG_CAP_SAMPLERS | (gGpuRing ? MG_CAP_RING : 0u);
+    uint32_t caps = MG_CAP_TEX_RELEASE | MG_CAP_COPY | MG_CAP_SAMPLERS | MG_CAP_SURFACE |
+                    (gGpuRing ? MG_CAP_RING | MG_CAP_ANSWERED : 0u);
     int hok = malum_gpu_msg(MG_HELLO, &caps, sizeof caps, NULL, 0) == 0 && malum_gpu_reply(&rep) == 0 &&
               rep.status == 0;
     gGpuHelloDeadline = 0;
@@ -4511,6 +4519,24 @@ static int malum_gpu_texture(RavynV3DMTLTexture *t) {
     return 2;
 }
 
+/* The display's buffers, about to be drawn into for the first time. Smaller surfaces may get draws that only the CPU
+ * compositor knows, which must not mix with the GPU's writes. */
+static int malum_gpu_surface(RavynV3DMTLTexture *tex) {
+    if (!(gGpuCaps & MG_CAP_SURFACE) || !tex->_iosurface || tex->_levels > 1 || tex->_width < 1024 ||
+        tex->_height < 700)
+        return 0;
+    const struct mg_surface m = {
+        .id = malum_gpu_id(tex),
+        .surface = IOSurfaceGetID(tex->_iosurface),
+        .pid = (uint32_t)getpid(),
+        .w = (uint32_t)tex->_width,
+        .h = (uint32_t)tex->_height,
+        .fmt = (uint32_t)tex->_pixelFormat,
+        .pitch = (uint32_t)tex->_pitch,
+    };
+    return malum_gpu_msg(MG_SURFACE, &m, sizeof m, NULL, 0);
+}
+
 /* a render pass begins; 1 when the daemon is taking this encoder */
 static uint32_t malum_gpu_pass(RavynV3DMTLTexture *tex, NSUInteger level, NSUInteger load, double r, double g,
                                double b, double a) {
@@ -4540,7 +4566,8 @@ static uint32_t malum_gpu_pass(RavynV3DMTLTexture *tex, NSUInteger level, NSUInt
         init = tex->_contents;
         m.init_len = (uint32_t)(tex->_pitch * tex->_height);
     }
-    int ok = gGpuFd >= 0 && malum_gpu_msg(MG_PASS, &m, sizeof m, init, m.init_len) == 0;
+    int ok = (tex->_gpuRT == gGpuEpoch || !malum_gpu_surface(tex)) && gGpuFd >= 0 &&
+             malum_gpu_msg(MG_PASS, &m, sizeof m, init, m.init_len) == 0;
     uint32_t epoch = ok ? gGpuEpoch : 0;
     if (epoch) tex->_gpuRT = epoch;
     malum_gpu_unlock();

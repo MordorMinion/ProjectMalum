@@ -36,13 +36,17 @@ enum {
     MG_REPLY = 6,
     MG_TEX_RELEASE = 7, /* uint64_t texture ID, when MG_CAP_TEX_RELEASE was accepted */
     MG_COPY = 8,        /* pixels from one texture to another, when MG_CAP_COPY was accepted */
-    MG_SAMPLERS = 9,    /* the samplers of the draws that follow, when MG_CAP_SAMPLERS was accepted */
+    MG_SURFACE =
+        10, /* a render target is an IOSurface: draw into its memory, when MG_CAP_SURFACE was accepted */
+    MG_SAMPLERS = 9, /* the samplers of the draws that follow, when MG_CAP_SAMPLERS was accepted */
 };
 
 #define MG_CAP_TEX_RELEASE (1u << 0)
 #define MG_CAP_COPY (1u << 1)
 #define MG_CAP_RING (1u << 2)
 #define MG_CAP_SAMPLERS (1u << 3)
+#define MG_CAP_SURFACE (1u << 4)
+#define MG_CAP_ANSWERED (1u << 5)
 
 /* macOS wakes both ends of a FIFO late and often: with the messages in it, plug-in and daemon spent most of a frame asleep
  * at the same time. When MG_CAP_RING was accepted, everything after MG_HELLO goes through a ring buffer in this file
@@ -58,6 +62,10 @@ struct mg_ring {
     uint64_t tail; /* bytes read so far, by the daemon */
     uint8_t pad2[120];
     uint32_t sleeping;
+    uint8_t pad3[124];
+    /* With MG_CAP_ANSWERED: the `seq` of the message whose answer is in MG_REP now. A client that watches it before it reads
+     * need not be woken. */
+    uint32_t answered;
 };
 
 struct mg_hdr {
@@ -73,6 +81,14 @@ struct mg_pass {
         init_len; /* bytes of initial contents of level 0 that follow, when the daemon has no such target */
     /* The mip level drawn into (w, h: of level 0) and how many the target has, 0 for one: older clients send 0. */
     uint16_t level, levels;
+};
+
+/* Before the first MG_PASS on it. MG_PRESENT then waits for the GPU and answers with an empty rectangle: the pixels are in
+ * place. A daemon that cannot have the memory draws into its own, as without this message. */
+struct mg_surface {
+    uint64_t id;
+    uint32_t surface, pid; /* IOSurfaceGetID() and the process that made it */
+    uint32_t w, h, fmt, pitch;
 };
 
 struct mg_tex {

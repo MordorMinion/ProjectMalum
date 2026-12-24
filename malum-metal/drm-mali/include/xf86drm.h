@@ -13,6 +13,11 @@ extern "C" {
 
 /* Open the GPU: a descriptor for Mesa to use as its DRM fd, or -1 with errno set. */
 int malum_drm_open(void);
+/* macOS shares images as IOSurfaces. drmPrimeFDToHandle() takes a surface's number (IOSurfaceGetID) in place of a dma-buf's
+ * descriptor; the kernel lets it through if the process named here, the client's, made or uses that surface. */
+void malum_drm_surface_owner(uint32_t pid);
+/* Its size, for a handle from drmPrimeFDToHandle() */
+uint64_t malum_drm_surface_size(uint32_t handle);
 
 typedef struct _drmVersion {
     int version_major, version_minor, version_patchlevel;

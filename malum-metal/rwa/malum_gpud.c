@@ -25,11 +25,15 @@
 #include <unistd.h>
 #include <time.h>
 #include <mach/arm/thread_status.h>
+#include <pwd.h>
 
 #include "air_metal.h"
 #include "nir_air.h"
 #include "util/ralloc.h"
 #include "malum_gpu_proto.h"
+#ifdef GALLIUM_PANFROST
+#include "xf86drm.h" /* ../drm-mali */
+#endif
 
 /* ---- manifest -------------------------------------------------------------------------------------------------- */
 enum { SPEC_MAX_CONSTANTS = 96 };
@@ -204,7 +208,7 @@ struct tex {
     uint64_t id;
     struct rwa_texture *t;
     unsigned w, h, fmt, bpp, levels;
-    int rt;
+    int rt, surface; /* surface: in an IOSurface's memory */
     uint64_t last_use;
     unsigned dx0, dy0, dx1, dy1;
 };
@@ -272,6 +276,21 @@ static void tex_drop(struct tex *e) {
     *e = texs[--ntex];
 }
 
+static struct tex *tex_add(uint64_t id, struct rwa_texture *t, unsigned w, unsigned h, unsigned fmt,
+                           unsigned levels, int rt) {
+    struct tex *e = &texs[ntex++];
+    *e = (struct tex){.id = id,
+                      .t = t,
+                      .w = w,
+                      .h = h,
+                      .fmt = fmt,
+                      .bpp = fmt_bpp(fmt),
+                      .levels = levels,
+                      .rt = rt,
+                      .last_use = frame_no};
+    return e;
+}
+
 static struct tex *tex_make(uint64_t id, unsigned w, unsigned h, unsigned fmt, unsigned levels, int rt,
                             char *why, size_t ws) {
     if (ntex >= 1024) {
@@ -289,18 +308,7 @@ static struct tex *tex_make(uint64_t id, unsigned w, unsigned h, unsigned fmt, u
         .sample_count = 1,
         .usage = 1 | 4}; /* read + render target: a texture CoreAnimation sent may be drawn into later */
     struct rwa_texture *t = rwa_texture_create(dev, &sh, why, ws);
-    if (!t) return NULL;
-    struct tex *e = &texs[ntex++];
-    e->id = id;
-    e->t = t;
-    e->w = w;
-    e->h = h;
-    e->fmt = fmt;
-    e->bpp = fmt_bpp(fmt);
-    e->levels = levels;
-    e->rt = rt;
-    e->last_use = frame_no;
-    return e;
+    return t ? tex_add(id, t, w, h, fmt, levels, rt) : NULL;
 }
 
 static uint64_t tex_bytes(void) {
@@ -436,6 +444,15 @@ static unsigned char *bake_swizzle(const unsigned char *src, unsigned fmt, unsig
     return out;
 }
 
+/* Whether targets can be in the memory of IOSurfaces: only with a driver for a GPU of this machine */
+static int surfaces_work(void) {
+#ifdef GALLIUM_PANFROST
+    return !getenv("RWA_SOFTWARE");
+#else
+    return 0;
+#endif
+}
+
 /* ---- messages ----------------------------------------------------------------------------------------------------- */
 static void on_pass(const struct mg_pass *m, const uint8_t *init) {
     char why[600] = "";
@@ -461,7 +478,7 @@ static void on_pass(const struct mg_pass *m, const uint8_t *init) {
     e->rt = 1;
     e->last_use = frame_no;
     if (fresh || (m->load != 1 && !level)) dirty_full(e);
-    const int has_init = init && m->init_len >= (size_t)m->pitch * m->h;
+    const int has_init = init && !e->surface && m->init_len >= (size_t)m->pitch * m->h;
     for (unsigned l = 0; l < e->levels; l++) {
         const int clear = l == level && m->load == 2;
         if (!clear && (!fresh || (l == 0 && has_init))) continue;
@@ -477,6 +494,25 @@ static void on_pass(const struct mg_pass *m, const uint8_t *init) {
         if (rwa_texture_write(e->t, 0, 0, o3, s3, init, m->pitch, why, sizeof why))
             printf("pass init: %s\n", why);
     }
+}
+
+static void on_surface(const struct mg_surface *m) {
+#ifdef GALLIUM_PANFROST
+    char why[600] = "";
+    struct tex *e = tex_find(m->id);
+    if (e) tex_drop(e);
+    if (ntex >= 1024) return;
+    const struct rwa_texture_shape sh = {
+        .pixel_format = m->fmt, .type = 2, .width = m->w, .height = m->h, .usage = 1 | 4};
+    malum_drm_surface_owner(m->pid);
+    struct rwa_texture *t = rwa_texture_from_surface(dev, &sh, (int)m->surface, 0, m->pitch, why, sizeof why);
+    if (t)
+        tex_add(m->id, t, m->w, m->h, m->fmt, 1, 1)->surface = 1;
+    else
+        note("surface", why);
+#else
+    (void)m;
+#endif
 }
 
 static void on_tex(const struct mg_tex *m, const uint8_t *bytes) {
@@ -982,11 +1018,12 @@ static void on_present(const struct mg_present *m, struct mg_reply *rep) {
         rep->status = 4;
         return;
     }
+    if (e->surface) w = h = 0;
     unsigned o3[3] = {x, y, 0}, s3[3] = {w, h, 1};
     /* raw texels in the target's own format, at the target's position: the plug-in writes them back into the drawable,
      * which the display (IOMFB) composes from */
     uint8_t *to = fb_map + (size_t)y * MG_FB_STRIDE + (size_t)x * e->bpp;
-    if (rwa_texture_read(e->t, 0, 0, o3, s3, to, MG_FB_STRIDE, why, sizeof why)) {
+    if (!e->surface && rwa_texture_read(e->t, 0, 0, o3, s3, to, MG_FB_STRIDE, why, sizeof why)) {
         printf("present read: %s\n", why);
         rep->status = 6;
         return;
@@ -1049,11 +1086,18 @@ static struct mg_ring *ring;
 static const uint8_t *ring_data; /* mapped twice in a row, so that every message is in one piece */
 static uint64_t ring_tail;
 
+/* What passes through these files is what is on the screen. Only WindowServer needs them. */
+static void keep_private(const char *path) {
+    const struct passwd *user = geteuid() == 0 ? getpwnam("_windowserver") : NULL;
+    if ((user && chown(path, user->pw_uid, user->pw_gid)) || chmod(path, 0600)) perror(path);
+}
+
 static void ring_open(void) {
-    const int fd = open(MG_RING, O_RDWR | O_CREAT, 0666);
+    const int fd = open(MG_RING, O_RDWR | O_CREAT, 0600);
     void *header = MAP_FAILED;
     uint8_t *data = MAP_FAILED;
-    if (fd >= 0 && !ftruncate(fd, MG_RING_DATA + (off_t)MG_RING_SIZE) && !fchmod(fd, 0666)) {
+    if (fd >= 0 && !ftruncate(fd, MG_RING_DATA + (off_t)MG_RING_SIZE)) {
+        keep_private(MG_RING);
         header = mmap(NULL, sizeof *ring, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
         data = mmap(NULL, 2 * (size_t)MG_RING_SIZE, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
     }
@@ -1086,7 +1130,10 @@ static void ring_advance(uint64_t bytes) {
 static uint64_t ring_wait(int rfd, uint64_t need) {
     for (;;) {
         uint64_t have = 0;
-        for (unsigned i = 0; i < 8000; i++) { /* about 20 us */
+        /* A picture comes as hundreds of messages with gaps of up to a millisecond. macOS needs as long as that to wake a
+         * thread, and WindowServer waits for the last answer. */
+        const double until = now_ms() + 2;
+        for (unsigned i = 0; i % 256 || now_ms() < until; i++) {
             have = __atomic_load_n(&ring->head, __ATOMIC_ACQUIRE) - ring_tail;
             if (have > MG_RING_SIZE) {
                 printf("the ring's positions make no sense\n");
@@ -1140,11 +1187,13 @@ static int dispatch(const struct mg_hdr *h, uint8_t *buf, struct mg_reply *rep) 
         if (h->len != 0 && h->len != sizeof client_caps) return -1;
         client_caps = 0;
         if (h->len) memcpy(&client_caps, buf, sizeof client_caps);
-        client_caps &= MG_CAP_TEX_RELEASE | MG_CAP_COPY | MG_CAP_SAMPLERS | (ring ? MG_CAP_RING : 0u);
-        printf("client hello (texture release %s, copies %s, samplers %s, %s)\n",
+        client_caps &= MG_CAP_TEX_RELEASE | MG_CAP_COPY | MG_CAP_SAMPLERS |
+                       (ring ? MG_CAP_RING | MG_CAP_ANSWERED : 0u) | (surfaces_work() ? MG_CAP_SURFACE : 0u);
+        printf("client hello (texture release %s, copies %s, samplers %s, surfaces %s, %s)\n",
                client_caps & MG_CAP_TEX_RELEASE ? "enabled" : "disabled",
                client_caps & MG_CAP_COPY ? "enabled" : "disabled",
                client_caps & MG_CAP_SAMPLERS ? "enabled" : "disabled",
+               client_caps & MG_CAP_SURFACE ? "enabled" : "disabled",
                client_caps & MG_CAP_RING ? "ring" : "pipe");
         if (client_caps & MG_CAP_RING) ring_reset();
         memset(rep, 0, sizeof *rep);
@@ -1193,6 +1242,13 @@ static int dispatch(const struct mg_hdr *h, uint8_t *buf, struct mg_reply *rep) 
         if (!(client_caps & MG_CAP_COPY) || h->len != sizeof copy) return -1;
         memcpy(&copy, buf, sizeof copy);
         on_copy(&copy);
+        break;
+    }
+    case MG_SURFACE: {
+        struct mg_surface surface;
+        if (!(client_caps & MG_CAP_SURFACE) || h->len != sizeof surface) return -1;
+        memcpy(&surface, buf, sizeof surface);
+        on_surface(&surface);
         break;
     }
     case MG_SAMPLERS:
@@ -1294,6 +1350,7 @@ static int serve(int rfd, int fd, int keeper) {
                 struct mg_reply rep;
             } answer = {{MG_MAGIC, MG_REPLY, sizeof rep, h.seq}, rep};
             if (write_full(fd, &answer, sizeof answer)) return 0;
+            if (ring) __atomic_store_n(&ring->answered, h.seq, __ATOMIC_RELEASE);
         }
     }
 }
@@ -1314,12 +1371,12 @@ static void crash(int sig, siginfo_t *si, void *uc) {
 static int open_listener(void) {
     unlink(MG_REQ);
     unlink(MG_REP);
-    if (mkfifo(MG_REQ, 0666) || mkfifo(MG_REP, 0666)) {
+    if (mkfifo(MG_REQ, 0600) || mkfifo(MG_REP, 0600)) {
         perror("mkfifo");
         return -1;
     }
-    chmod(MG_REQ, 0666);
-    chmod(MG_REP, 0666);
+    keep_private(MG_REQ);
+    keep_private(MG_REP);
     int keeper = open(MG_REQ, O_RDWR);
     if (keeper < 0) perror(MG_REQ);
     return keeper;
@@ -1358,12 +1415,12 @@ int main(int argc, char **argv) {
     if (!getenv("RWA_SOFTWARE")) rwa_draw_wait(0);
     if (load_manifest(argv[1], argv[2])) return 1;
 
-    int ffd = open(MG_FB, O_RDWR | O_CREAT, 0666);
+    int ffd = open(MG_FB, O_RDWR | O_CREAT, 0600);
     if (ffd < 0 || ftruncate(ffd, MG_FB_SIZE)) {
         perror(MG_FB);
         return 1;
     }
-    fchmod(ffd, 0666);
+    keep_private(MG_FB);
     fb_map = mmap(NULL, MG_FB_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, ffd, 0);
     if (fb_map == MAP_FAILED) {
         perror("mmap fb");

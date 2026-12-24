@@ -486,10 +486,6 @@ int drmPrimeHandleToFD(int fd, uint32_t handle, uint32_t flags, int *prime_fd) {
     (void)fd, (void)handle, (void)flags, (void)prime_fd;
     return result(-ENOSYS);
 }
-int drmPrimeFDToHandle(int fd, int prime_fd, uint32_t *handle) {
-    (void)fd, (void)prime_fd, (void)handle;
-    return result(-ENOSYS);
-}
 
 /* ---- memory mappings: Mesa's os_mmap and os_munmap (mesa-patches/0001) ---- */
 
@@ -555,6 +551,30 @@ int malum_drm_munmap(void *address, size_t length) {
     if (!handle) return munmap(address, length);
     const int ret = to_errno(IOConnectUnmapMemory64(g_conn, handle, mach_task_self(), (uintptr_t)address));
     return ret ? (errno = ret, -1) : 0;
+}
+
+/* ---- IOSurfaces ---- */
+
+static _Atomic uint32_t g_surface_owner;
+static _Atomic uint64_t g_surface_size[MAX_BUFFERS];
+
+void malum_drm_surface_owner(uint32_t pid) {
+    atomic_store(&g_surface_owner, pid);
+}
+uint64_t malum_drm_surface_size(uint32_t handle) {
+    return handle < MAX_BUFFERS ? atomic_load(&g_surface_size[handle]) : 0;
+}
+int drmPrimeFDToHandle(int fd, int prime_fd, uint32_t *handle) {
+    (void)fd;
+    const struct mali_bo_import in = {(uint32_t)prime_fd, atomic_load(&g_surface_owner)};
+    struct mali_bo bo = {0};
+    const int ret = call(MALI_BO_IMPORT, &in, sizeof in, &bo, sizeof bo);
+    if (!ret && bo.handle < MAX_BUFFERS) {
+        atomic_store(&g_surface_size[bo.handle], bo.size);
+        atomic_store(&g_cached[bo.handle], 0);
+    }
+    *handle = bo.handle;
+    return result(ret);
 }
 
 /* ---- ioctls ---- */
@@ -818,6 +838,12 @@ static int ioctl_panthor(unsigned long request, void *arg) {
         struct drm_panthor_bo_mmap_offset *a = arg;
         const int cached = a->handle < MAX_BUFFERS && atomic_load(&g_cached[a->handle]);
         a->offset = (uint64_t)(a->handle | (cached ? CACHED_OFFSET : 0)) << 12;
+        return 0;
+    }
+    case DRM_IOCTL_PANTHOR_BO_QUERY_INFO: { /* asked for imported buffers only */
+        struct drm_panthor_bo_query_info *a = arg;
+        a->extra_flags = DRM_PANTHOR_BO_IS_IMPORTED;
+        a->create_flags = 0;
         return 0;
     }
     case DRM_IOCTL_PANTHOR_BO_SET_LABEL: /* a name for debugfs, which macOS does not have */

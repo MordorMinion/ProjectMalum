@@ -9,7 +9,7 @@ driver behind libdrm; here `malum_drm_mali.c` answers the calls it makes and pas
 | `malum_drm_mali.c`, `include/xf86drm.h` | The part of libdrm that panfrost uses: Panthor's ioctls, buffer mapping, sync objects |
 | `iokit_min.h`, `libIOKit.tbd` | IOKit declarations for the Zig toolchain, which has none |
 | `mali_selftest.c` | Checks the service without Mesa; `fault` as argument adds a page fault |
-| `mesa-patches/` | Changes to Mesa: build on macOS, a page fault with unbound textures, compile time |
+| `mesa-patches/` | Changes to Mesa: build on macOS, a page fault with unbound textures, compile time, drawing into IOSurfaces |
 
 Build: `../rwa/build_rwa_software.sh` with `MALI_TOOLS`; it says what it needs. The result runs as root.
 
@@ -27,5 +27,9 @@ For the desktop, install `malum_gpud` as `/usr/local/malum/malum_gpud.mali` and 
 `/usr/local/malum/cache-mali` first, owned by root.
 
 Limits: 8 command queue groups and 7 address spaces at a time for all programs together; a tiler heap that does not grow
-(64 MiB from the start; a frame with more geometry fails); no buffers shared between processes, so finished frames are
-copied by the CPU; no compute through `malum_gpud`.
+(64 MiB from the start; a frame with more geometry fails); no compute through `malum_gpud`.
+
+Of other processes' memory the GPU only reaches IOSurfaces: `MALI_BO_IMPORT` takes a surface's number and the process that
+made or uses it. The daemon draws the display's buffers that way, straight into WindowServer's memory. The kernel lets
+only root open the service, and the daemon passes on what WindowServer tells it, so its files in `/private/tmp` belong to
+`_windowserver` with mode 600.

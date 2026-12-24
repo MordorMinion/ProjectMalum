@@ -1,8 +1,10 @@
 /* Exercises the MalumMali service without Mesa: buffers, address spaces, queues, a compute shader, bad arguments and
  * clean-up. Run it as root on the board; it prints one line per check and returns the number of failed ones. */
+#include <dlfcn.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "iokit_min.h"
 #include "mali_uapi.h"
@@ -183,6 +185,75 @@ static int shader_job(struct context *x) {
     return finished(x, submit(x, count)) && x->data[64] == 0xc0ffee42u;
 }
 
+/* An IOSurface of 1024x1024 BGRA pixels, or NULL. Looked up at run time: the Zig toolchain has neither framework. */
+static void *surface_make(uint32_t *id, volatile uint32_t **pixels) {
+    void *cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", RTLD_LAZY);
+    void *io = dlopen("/System/Library/Frameworks/IOSurface.framework/IOSurface", RTLD_LAZY);
+    if (!cf || !io) return NULL;
+    void *(*dictionary)(void *, long, const void *, const void *) = dlsym(cf, "CFDictionaryCreateMutable");
+    void (*set)(void *, const void *, const void *) = dlsym(cf, "CFDictionarySetValue");
+    void *(*number)(void *, long, const void *) = dlsym(cf, "CFNumberCreate");
+    void *(*create)(void *) = dlsym(io, "IOSurfaceCreate");
+    uint32_t (*get_id)(void *) = dlsym(io, "IOSurfaceGetID");
+    void *(*address)(void *) = dlsym(io, "IOSurfaceGetBaseAddress");
+    int (*lock)(void *, uint32_t, uint32_t *) = dlsym(io, "IOSurfaceLock");
+    const struct {
+        const char *key;
+        int32_t value;
+    } wanted[] = {{"kIOSurfaceWidth", 1024},
+                  {"kIOSurfaceHeight", 1024},
+                  {"kIOSurfaceBytesPerElement", 4},
+                  {"kIOSurfacePixelFormat", 0x42475241}};
+    void *d = dictionary(NULL, 0, dlsym(cf, "kCFTypeDictionaryKeyCallBacks"),
+                         dlsym(cf, "kCFTypeDictionaryValueCallBacks"));
+    for (unsigned i = 0; i < 4; ++i)
+        set(d, *(void **)dlsym(io, wanted[i].key),
+            number(NULL, 3 /* kCFNumberSInt32Type */, &wanted[i].value));
+    void *surface = create(d);
+    if (!surface || lock(surface, 0, NULL)) return NULL;
+    *id = get_id(surface);
+    *pixels = address(surface);
+    return surface;
+}
+
+static kern_return_t import(io_connect_t c, uint32_t surface, uint32_t pid, struct mali_bo *bo) {
+    const struct mali_bo_import in = {surface, pid};
+    return call(c, MALI_BO_IMPORT, &in, sizeof in, bo, sizeof *bo);
+}
+
+static void surface_checks(io_connect_t c, struct context *x) {
+    const uint64_t va = 0x90000000ull;
+    uint32_t id = 0;
+    volatile uint32_t *pixels = NULL;
+    struct mali_bo bo = {0}, none = {0};
+    if (!check(surface_make(&id, &pixels) != NULL, "make an IOSurface")) return;
+    pixels[5000] = 77; /* in the CPU's cache, to be written back before the GPU writes beside it */
+    if (!check(import(c, id, (uint32_t)getpid(), &bo) == KERN_SUCCESS && bo.size >= 4u << 20, "import it"))
+        return;
+    check(import(c, 0x7fffffff, (uint32_t)getpid(), &none) != KERN_SUCCESS, "refuse an unknown surface");
+    check(import(c, id, 1, &none) != KERN_SUCCESS, "refuse a surface that is not the process's");
+    check(bind(c, x->vm, bo.handle, va, 0x4000, 0) != KERN_SUCCESS, "refuse to map a part of it");
+    check(bind(c, x->vm, bo.handle, va, bo.size, 0) == KERN_SUCCESS, "map it");
+    check(bind(c, x->vm, bo.handle, va + (16u << 20), bo.size, 0) != KERN_SUCCESS, "refuse to map it twice");
+    check(bind(c, x->vm, 0, va, 0x4000, 0) != KERN_SUCCESS, "refuse to unmap a part of it");
+    int ok = 1;
+    for (uint64_t at = 4u * 5001u; at < 4u << 20 && ok; at += 0x4f004) {
+        ok = store_job(x, (uint32_t)at, va + at);
+        __asm__ volatile("dc civac, %0\n\tdsb sy" ::"r"(&pixels[at / 4]));
+        ok = ok && pixels[at / 4] == (uint32_t)at;
+    }
+    check(ok && pixels[5000] == 77, "the GPU writes into all of it");
+    check(drop(c, MALI_BO_DESTROY, bo.handle) == KERN_SUCCESS && store_job(x, 9, va),
+          "it lives on while mapped");
+    check(bind(c, x->vm, 0, va, bo.size, 0) == KERN_SUCCESS, "unmap it");
+    for (unsigned i = 0; i < 100 && ok; ++i)
+        ok = import(c, id, (uint32_t)getpid(), &bo) == KERN_SUCCESS &&
+             bind(c, x->vm, bo.handle, va, bo.size, 0) == KERN_SUCCESS &&
+             bind(c, x->vm, 0, va, bo.size, 0) == KERN_SUCCESS &&
+             drop(c, MALI_BO_DESTROY, bo.handle) == KERN_SUCCESS;
+    check(ok, "import it 100 times");
+}
+
 static void context_drop(struct context *x) {
     int ok = drop(x->c, MALI_GROUP_DESTROY, x->group) == KERN_SUCCESS;
     for (int i = 0; i < 4; ++i)
@@ -282,6 +353,7 @@ int main(int argc, char **argv) {
     check(bind(c, a.vm, 0, cached_va, BO_SIZE, 0) == KERN_SUCCESS &&
               drop(c, MALI_BO_DESTROY, cached_bo) == KERN_SUCCESS,
           "drop it");
+    surface_checks(c, &a);
 
     context_drop(&b);
     began = seconds();
