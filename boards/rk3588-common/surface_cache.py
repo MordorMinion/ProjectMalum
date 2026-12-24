@@ -8,6 +8,10 @@ application has drawn meanwhile: of a Terminal window three quarters of the 64-b
 IOSurface::parse_properties stores the mode that the property "IOSurfaceCacheMode" gives. The patch makes it store 0, which
 means that the memory's own mode is used, and that is cached. The GPU does not see the caches in either case: who shares a
 surface with it cleans them (malum-kext/mali_surface.cpp, iomfb_rk3588.cpp).
+
+Since December 2026 malum-xlate/a76_cache.S cleans such pages before they are mapped write-combined, which cures the zeros
+too. This patch stays because the display driver and WindowServer read surfaces with the CPU, and reads of write-combined
+memory are slow. The desktop has not been measured without it.
 """
 from __future__ import annotations
 
