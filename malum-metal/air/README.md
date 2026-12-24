@@ -8,7 +8,7 @@ can take.
 - `build_air_host.sh` builds, on Linux, the **AIR front end of HakiOS** (`oosexgang/hakios-xnu-kernel`,
   MIT, `Copyright © 2026 HakiOS contributors`) as ported to Mesa 27 by **DarwinTV** (`elkir0/darwintv`,
   `tools/gpu/air/`, pinned commit in the script), plus `air2nir`. The front end is fetched, not vendored.
-  Only DarwinTV's `tools/gpu/air/` is MIT; its `tools/gpu/metal/` is APSL-2.0 and is not used here.
+  Only DarwinTV's `tools/gpu/air/` is MIT; its `tools/gpu/metal/` is APSL-2.0 and used only by [programs](../programs/README.md).
 - `airspec.c` (Malum, MIT): translate one function of a `.metallib` with given function constants.
 - `spec_batch.py`: run `airspec` over every specialization the capture plug-in logged
   (`/private/tmp/malum_shaders/index.txt`, `spec`/`c` lines), mapping named constants to indices from

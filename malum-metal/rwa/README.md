@@ -4,7 +4,7 @@ For boards whose GPU `MalumV3DMetal` cannot drive, such as the RK3588's Mali-G61
 2026; its own plug-in has replaced it there.
 
 `build_gpud_metal.py` builds the plug-in from `MalumGpudMetal.m`: `build/malum-metal/MalumGpudMetal.bundle`, for
-`/Library/GPUBundles`. The kernel's accelerator service (`malum-kext/accel_rk3588.cpp`, boot-arg `malum_cpu_gfx=1`) names it.
+`/Library/GPUBundles`, or `/System/Library/Extensions` when it also serves Safari. The kernel's accelerator service (`malum-kext/accel_rk3588.cpp`, boot-arg `malum_cpu_gfx=1`) names it.
 
 The arm64e plug-in sends render commands to the arm64 `malum_gpud` daemon. The daemon
 links the MIT-licensed HakiOS Metal-over-Gallium AIR library (Copyright © 2026 HakiOS
@@ -52,8 +52,7 @@ the board above, with 130 pipelines, the daemon is ready 6.7 s after its start i
 more than 200 ms during a login went from 76 (47 s in all) to 12 (16 s).
 
 Tested on an Orange Pi 5 Plus with macOS 27.2.1: login window, menu bar, Dock, widgets and one application window, with
-no refusals. Known faults: the default (video) wallpaper stays black (a still picture works). Not tested: longer use,
-applications that use Metal themselves.
+no refusals. Metal for programs other than WindowServer: [programs](../programs/README.md), for Mali GPUs only.
 
 `MALUM_GPUD_RECORD=FILE` in the daemon's environment appends every message to that file, for finding a drawing fault
 later on another machine. It grows by hundreds of megabytes during a login and holds what was on the screen.

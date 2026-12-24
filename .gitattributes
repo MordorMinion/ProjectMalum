@@ -3,6 +3,7 @@ malum-metal/drm-xnu/mesa-patches/*.patch -whitespace
 boards/rk3588-common/u-boot/*.patch -whitespace
 malum-metal/rwa/patches/*.patch -whitespace
 malum-metal/drm-mali/mesa-patches/*.patch -whitespace
+malum-metal/programs/*.patch -whitespace
 # Raw board console captures (CRLF, trailing blanks): kept byte for byte.
 docs/rk3588/evidence/*.log -text -whitespace
 malum-metal/mesa/patches/*.patch -whitespace

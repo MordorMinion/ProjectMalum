@@ -129,6 +129,11 @@ typedef struct {
     void *dli_saddr;
 } MalumDlInfo;
 extern int dladdr(const void *addr, MalumDlInfo *info);
+extern void *dlopen(const char *path, int mode);
+extern const char *dlerror(void);
+extern char *strrchr(const char *s, int c);
+extern char *strstr(const char *s, const char *what);
+extern int sysctlbyname(const char *name, void *old, size_t *old_size, void *new_value, size_t new_size);
 
 typedef struct {
     int si_signo, si_errno, si_code;
@@ -5870,6 +5875,30 @@ MALUM_RESOLVE_FALLBACK
 }
 @end
 
+/* The Metal device for programs other than WindowServer: another bundle next to this one, with Mesa in the program itself.
+ * nil: there is none, or the GPU does not take more programs. */
+static id malum_program_device(mach_port_t port) {
+    const char *want = getenv("MALUM_APP_METAL"), *driver = getenv("MALUM_PROGRAM_DRIVER");
+    char args[1024] = "";
+    size_t size = sizeof args - 1;
+    int on = sysctlbyname("kern.bootargs", args, &size, NULL, 0) || !strstr(args, "malum_app_metal=0");
+    if (want) on = strcmp(want, "0") != 0;
+    if (!on) return nil;
+    static void *bundle;
+    MalumDlInfo here;
+    char path[1024];
+    if (!bundle && driver) bundle = dlopen(driver, 2);
+    if (!bundle && dladdr((const void *)&malum_program_device, &here) && here.dli_fname) {
+        const char *slash = strrchr(here.dli_fname, '/');
+        const int dir = slash ? (int)(slash + 1 - here.dli_fname) : 0;
+        snprintf(path, sizeof path, "%.*sMalumMaliMetal", dir, here.dli_fname);
+        bundle = dlopen(path, 2 /* RTLD_NOW */);
+        if (!bundle) malum_public_log(dlerror());
+    }
+    id class = bundle ? objc_getClass("DtvMetalDevice") : nil;
+    return class ? [[class alloc] initWithAcceleratorPort:port] : nil;
+}
+
 @implementation MalumV3DMTLDevice
 MALUM_RESOLVE_FALLBACK
 - (instancetype)initWithAcceleratorPort:(mach_port_t)port {
@@ -5885,7 +5914,9 @@ MALUM_RESOLVE_FALLBACK
         gDev.isWindowServer = 1;
         gMalumIsWS = 1;
         malum_install_fc_hooks();
-    } else if (!getenv("MALUM_METAL_APP") && !getenv("MALUM_METAL_APP")) {
+    } else if (!getenv("MALUM_METAL_APP")) {
+        id device = malum_program_device(port);
+        if (device) return device;
         /* Let client apps use macOS's native CPU CoreGraphics / CoreImage software renderers!
          * Do NOT call [self release] before [super init], as -[_MTLDevice dealloc] calls dispatch_release() on NULL ivars. */
         static int asked = 0;

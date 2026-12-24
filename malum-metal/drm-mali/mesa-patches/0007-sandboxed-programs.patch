@@ -1,0 +1,24 @@
+Patch to Mesa dba445e0f6bb2e3c8b271dbe20f0bb782d1b920c (MIT) for ../../rwa/build_rwa_software.sh with MALI_TOOLS. Apply with
+`patch -p1` in the Mesa source, after 0006.
+
+Why: programs other than WindowServer use the library too, and the sandbox of Safari's GPU process stops fcntl's
+F_DUPFD_CLOEXEC. panfrost then made no screen and the pages stayed black.
+
+--- a/src/util/os_file.c
++++ b/src/util/os_file.c
+@@ -60,6 +60,15 @@ int
+ os_dupfd_cloexec(int fd)
+ {
+    int minfd = 3;
++#ifdef __APPLE__
++   /* The sandbox of Safari's GPU process allows this pair of calls, but not F_DUPFD_CLOEXEC. */
++   int copy = dup(fd);
++   if (copy >= 0 && fcntl(copy, F_SETFD, FD_CLOEXEC) == -1) {
++      close(copy);
++      return -1;
++   }
++   return copy;
++#endif
+    int newfd = fcntl(fd, F_DUPFD_CLOEXEC, minfd);
+ 
+    if (newfd >= 0)

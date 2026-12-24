@@ -3,7 +3,7 @@
  * instead of Linux' Panthor driver. Derived from darwin-drm/drm_darwin.c of https://github.com/Ken-u/MaliMetal at ed4d549 (see
  * THIRD_PARTY_NOTICES.md).
  *
- * A process has one connection to the service. The DRM descriptor is one of /dev/null, which Mesa may duplicate and close.
+ * A process has one connection to the service. The DRM descriptor is one of STAND_IN, which Mesa may duplicate and close.
  * Sync objects live here: a fence is "job n of queue q of group g", and is signaled when the job counter that the driver
  * maps into this process has reached n. The kernel driver does not queue anything, so a submission first waits here for
  * what it depends on, except for jobs of its own queue, which run in order anyway.
@@ -31,7 +31,9 @@
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER; /* all tables; not held during a call or a wait */
 static io_connect_t g_conn;
 static struct mali_dev_info g_info;
-static struct stat g_null;
+/* A file that every sandbox lets a program read: Safari's GPU process may not even open /dev/null. */
+#define STAND_IN "/System/Library/CoreServices/SystemVersion.plist"
+static struct stat g_stand_in;
 
 static int to_errno(kern_return_t kr) {
     switch (kr) {
@@ -72,24 +74,26 @@ int malum_drm_open(void) {
     int ret = 0;
     pthread_mutex_lock(&g_lock);
     if (!g_conn) {
-        io_service_t service = IOServiceGetMatchingService(MACH_PORT_NULL, IOServiceMatching(MALI_SERVICE));
-        ret = service ? -to_errno(IOServiceOpen(service, mach_task_self(), 0, &g_conn)) : -ENODEV;
+        io_service_t service =
+            IOServiceGetMatchingService(MACH_PORT_NULL, IOServiceMatching(MALI_ACCELERATOR));
+        ret = service ? -to_errno(IOServiceOpen(service, mach_task_self(), MALI_CLIENT_TYPE, &g_conn))
+                      : -ENODEV;
         if (service) IOObjectRelease(service);
         if (!ret) ret = call(MALI_DEV_QUERY, NULL, 0, &g_info, sizeof g_info);
-        if (!ret && stat("/dev/null", &g_null)) ret = -errno;
+        if (!ret && stat(STAND_IN, &g_stand_in)) ret = -errno;
         if (ret) {
             if (g_conn) IOServiceClose(g_conn);
             g_conn = 0;
         }
     }
     pthread_mutex_unlock(&g_lock);
-    return ret ? (errno = -ret, -1) : open("/dev/null", O_RDWR | O_CLOEXEC);
+    return ret ? (errno = -ret, -1) : open(STAND_IN, O_RDONLY | O_CLOEXEC);
 }
 
 static int is_drm_fd(int fd) {
     struct stat st;
-    return g_conn && fd >= 0 && fstat(fd, &st) == 0 && st.st_dev == g_null.st_dev &&
-           st.st_ino == g_null.st_ino;
+    return g_conn && fd >= 0 && fstat(fd, &st) == 0 && st.st_dev == g_stand_in.st_dev &&
+           st.st_ino == g_stand_in.st_ino;
 }
 
 static int64_t now_ns(void) {
@@ -429,7 +433,7 @@ int drmSyncobjWait(int fd, uint32_t *handles, unsigned count, int64_t deadline, 
     return drmSyncobjTimelineWait(fd, handles, NULL, count, deadline, flags, first);
 }
 
-/* A sync file is another descriptor of /dev/null; what it stands for is remembered by its number. */
+/* A sync file is another descriptor of STAND_IN; what it stands for is remembered by its number. */
 static struct sync_file {
     int fd;
     struct fence fence;
@@ -437,7 +441,8 @@ static struct sync_file {
 static unsigned g_sync_file_count;
 
 int drmSyncobjExportSyncFile(int fd, uint32_t handle, int *sync_file_fd) {
-    const int file = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+    const int file = dup(fd); /* and not F_DUPFD_CLOEXEC, for the same sandbox */
+    if (file >= 0) (void)fcntl(file, F_SETFD, FD_CLOEXEC);
     if (file < 0) return -errno;
     pthread_mutex_lock(&g_lock);
     struct syncobj *so = syncobj_get(handle);
@@ -495,7 +500,7 @@ static struct mapping {
 } *g_mappings;
 static unsigned g_mapping_count;
 
-#define MAX_BUFFERS 4097          /* mali_rk3588.cpp has 4096 */
+#define MAX_BUFFERS 16385         /* mali_state.hpp has 16384 */
 #define CACHED_OFFSET 0x40000000u /* beside the handle in a buffer's mmap offset: map it cached */
 static _Atomic uint8_t g_cached[MAX_BUFFERS];
 
@@ -566,9 +571,30 @@ void malum_drm_surface_owner(uint32_t pid) {
 uint64_t malum_drm_surface_size(uint32_t handle) {
     return handle < MAX_BUFFERS ? atomic_load(&g_surface_size[handle]) : 0;
 }
+/* Numbers that no IOSurface has */
+#define MEMORY_NUMBER 0x40000000
+
+int malum_drm_import_memory(void *memory, size_t size, int read_only) {
+    const struct mali_bo_user in = {(uintptr_t)memory, size, (uint32_t)read_only, 0};
+    struct mali_bo bo = {0};
+    const int ret = call(MALI_BO_USER, &in, sizeof in, &bo, sizeof bo);
+    if (ret || bo.handle >= MAX_BUFFERS) return errno = ret ? -ret : ENOMEM, -1;
+    atomic_store(&g_surface_size[bo.handle], bo.size);
+    atomic_store(&g_cached[bo.handle], 0);
+    return MEMORY_NUMBER | (int)bo.handle;
+}
+uint32_t malum_drm_memory_handle(int number) {
+    return (uint32_t)number & ~(uint32_t)MEMORY_NUMBER;
+}
+
 int drmPrimeFDToHandle(int fd, int prime_fd, uint32_t *handle) {
     (void)fd;
-    const struct mali_bo_import in = {(uint32_t)prime_fd, atomic_load(&g_surface_owner)};
+    if (prime_fd >= MEMORY_NUMBER) {
+        *handle = malum_drm_memory_handle(prime_fd);
+        return 0;
+    }
+    const uint32_t owner = atomic_load(&g_surface_owner); /* 0: nobody said, so this process */
+    const struct mali_bo_import in = {(uint32_t)prime_fd, owner ? owner : (uint32_t)getpid()};
     const uint64_t of = (uint64_t)in.pid << 32 | in.surface;
     struct mali_bo bo = {0};
     int ret = 0;

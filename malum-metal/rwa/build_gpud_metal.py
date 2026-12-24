@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Builds the Universal (arm64 + arm64e USERLAND24) MalumGpudMetal.bundle: the Metal plug-in that draws with malum_gpud."""
+"""Builds the Universal (arm64 + arm64e USERLAND24) MalumGpudMetal.bundle: the Metal plug-in that draws with malum_gpud.
+
+With --programs DIR it also holds what ../programs/build_programs.sh built there, the Metal driver for all other programs.
+"""
+import argparse
 import glob
 import os
 import hashlib
@@ -92,6 +96,11 @@ exports:
       - _fchmod
       - _sigaction
       - _dladdr
+      - _dlopen
+      - _dlerror
+      - _strrchr
+      - _strstr
+      - _sysctlbyname
       - ___stack_chk_fail
       - ___stack_chk_guard
       - __NSConcreteGlobalBlock
@@ -328,7 +337,23 @@ def make_universal(arm64_path: Path, arm64e_path: Path, out_path: Path) -> None:
     out_path.write_bytes(hdr)
 
 
+def add_programs(built: Path) -> None:
+    """The driver for programs and its library, Universal like the plug-in. Their slices stay in WORK: the kernel image has to
+    trust each one (pack_rk3588.py --trust-tool), or Apple's programs do not load it."""
+    for name in ("MalumMaliMetal", "libmalum-rwa.dylib"):
+        arm64, arm64e = WORK / f"{name}.arm64", WORK / f"{name}.arm64e"
+        shutil.copy(built / name, arm64)
+        convert_arm64_to_arm64e_chained(arm64, arm64e)
+        make_universal(arm64, arm64e, BUNDLE / "Contents/MacOS" / name)
+        (BUNDLE / "Contents/MacOS" / name).chmod(0o755)
+        for part in (arm64, arm64e):
+            print(f"TRUST={part} CDHASH={compute_cdhash(part.read_bytes()).hex()}")
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
+    parser.add_argument("--programs", type=Path, help="directory with MalumMaliMetal and libmalum-rwa.dylib (arm64)")
+    args = parser.parse_args()
     INC.mkdir(parents=True, exist_ok=True)
     TBD.mkdir(parents=True, exist_ok=True)
     (INC / "math.h").write_text(MATH_H)
@@ -387,6 +412,8 @@ size_t strlen(const char *s);
     print(f"BINARY_SHA256={hashlib.sha256(binary.read_bytes()).hexdigest()}")
     print(f"CDHASH_ARM64={cd_arm64}")
     print(f"CDHASH_ARM64E={cd_arm64e}")
+    if args.programs:
+        add_programs(args.programs)
 
 
 if __name__ == "__main__":

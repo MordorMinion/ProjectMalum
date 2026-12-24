@@ -1,0 +1,60 @@
+# Metal for programs on a Mali GPU
+
+WindowServer draws through the [`malum_gpud`](../rwa/README.md) daemon. Every other program gets a Metal device of its own:
+`MalumGpudMetal`, the plug-in Metal loads, hands it to `MalumMaliMetal`, which translates shaders and submits work inside the
+program, with `libmalum-rwa.dylib` (HakiOS' `air_metal.c` on Mesa's panfrost and [drm-mali](../drm-mali/README.md)). The
+kernel lets each program open the GPU through the accelerator's service, which macOS' sandboxes allow.
+
+| File | Role |
+| --- | --- |
+| `build_programs.sh` | Fetches the driver, applies the patch, builds driver, library and tests. It says what it needs. |
+| `dtv-metal.patch` | What Malum changes in DarwinTV's Metal driver, and why. APSL-2.0 like the driver. |
+| `rw_null.ll` | A fragment shader that draws nothing, for the driver |
+| `tests/` | Programs that check drawing on the board, see below |
+
+## Install
+
+```bash
+MESA_SRC=… WORK=… MACOS_SDK=… OUT=out ./build_programs.sh       # after ../rwa/build_rwa_software.sh with MALI_TOOLS
+python3 ../rwa/build_gpud_metal.py --programs out               # the bundle; prints four TRUST= files
+```
+
+Pack the kernel image with each `TRUST=` file as `--trust-tool`: Apple's programs load only what the kernel trusts, and use no
+GPU otherwise. The bundle belongs in `/System/Library/Extensions` on the System volume, not in `/Library/GPUBundles`:
+the sandbox of Safari's GPU process maps code only from there. Image and bundle have to change together.
+
+`malum_app_metal=0` in the boot-args leaves Metal to WindowServer, as before.
+
+## Environment variables
+
+| Variable | Effect |
+| --- | --- |
+| `MALUM_APP_METAL` | `0`: no device for this program; `1`: one although the boot-args say no |
+| `MALUM_PROGRAM_DRIVER` | Path of another `MalumMaliMetal`, for trying a build without a restart. The library is taken from beside it. Apple's own programs refuse it. |
+| `MALUM_METAL_LOG=1` | The driver's messages on stderr, not only in the system log (`eventMessage CONTAINS "malum-metal["`) |
+| `MALUM_METAL_TRACE=1` | Every draw, dispatch and blit with what is bound to it, and who asked for a command buffer. Slow. |
+| `MALUM_METAL_TARGETS=DIR` | With the trace: the render targets after every draw, as raw files |
+| `MALUM_METAL_DUMP=1` | Keeps shaders that could not be translated in `malum-air/` in the program's temporary directory; `all` keeps every one |
+
+## Tests
+
+They run on the board, after the driver was installed or with `MALUM_PROGRAM_DRIVER`. The last line is `all good`.
+
+| Program | Checks |
+| --- | --- |
+| `mtltest`, `mtltest2` | Compute, drawing, depth, stencil, blending, multisampling, mipmaps, IOSurfaces, argument buffers, instances |
+| `mtlstat` | Reading texels in a compute kernel |
+| `mtlpong` | Textures drawn into and read again within a command buffer |
+| `mtlfetch` | Shaders that read the framebuffer, front faces, strips with restarts |
+| `regid` | Metal finds the device by its registry ID |
+| `cifilters` | 24 Core Image filters against the CPU's pictures: `MALUM_APP_METAL=0 cifilters ref FILE`, then `cifilters FILE` |
+| `cgasync` | 41 CoreGraphics operations on the GPU against the CPU, in the session of the logged in user |
+
+`cifilters` and `cgasync` refuse to compare the CPU with itself: Core Image and CoreAnimation choose the renderer without
+saying so, and a first version of both passed because both sides used the same one.
+
+## Limits
+
+- `-commit` waits for the GPU, so a program never has more than one command buffer running.
+- No BC, ETC2 or ASTC textures, no heaps, no ray tracing, no tile shaders, no indirect command buffers.
+- An IOSurface whose rows are not a multiple of 64 bytes is copied for the GPU and back.

@@ -100,8 +100,13 @@ It fetches `tools/gpu/air/` at the pinned commit
 `14c2b4894156ecd74c9a6cb4854db53e2a293688` into a scratch tree. Those files are
 `Copyright © 2026 HakiOS contributors` under the MIT license
 (`SPDX-License-Identifier: MIT`) and keep their notices. They are not committed here
-and are not part of the Metal plug-in. DarwinTV's `tools/gpu/metal/` is APSL-2.0 and
-is not used. `malum-metal/air/airspec.c` is Malum's own (MIT).
+and are not part of the Pi 5's Metal plug-in. `malum-metal/air/airspec.c` is Malum's own (MIT).
+
+DarwinTV's `tools/gpu/metal/` (`DtvMetalDevice.m`, `drawable.m`, `drawable.h`), from the same commit, is under the
+Apple Public Source License 2.0 (`APSL-2.0`), copyright HakiOS and DarwinTV contributors.
+[`malum-metal/programs/build_programs.sh`](malum-metal/programs/build_programs.sh) fetches it and applies
+`malum-metal/programs/dtv-metal.patch`, which is under `APSL-2.0` too. Whoever distributes the resulting
+`MalumMaliMetal` has to offer its source, which is those files with the patch, under that license.
 
 The experimental `malum-metal/rwa/` tree, which is outside the build, compiles the
 same `tools/gpu/air/` files, including HakiOS's Metal-over-Gallium `air_metal.c`, into

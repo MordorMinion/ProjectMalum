@@ -18,6 +18,10 @@ int malum_drm_open(void);
 void malum_drm_surface_owner(uint32_t pid);
 /* Its size, for a handle from drmPrimeFDToHandle() */
 uint64_t malum_drm_surface_size(uint32_t handle);
+/* Memory of this process for drmPrimeFDToHandle(): a number to use once in place of a dmabuf's descriptor, or -1 and errno.
+ * malum_drm_memory_handle: the handle that it stands for */
+int malum_drm_import_memory(void *memory, size_t size, int read_only);
+uint32_t malum_drm_memory_handle(int number);
 
 typedef struct _drmVersion {
     int version_major, version_minor, version_patchlevel;

@@ -121,6 +121,13 @@ precedence = "override"
 SPDX-FileCopyrightText = ["Mesa contributors", "2026 MordorMinion"]
 SPDX-License-Identifier = "MIT"
 
+# DarwinTV's Metal driver (elkir0/darwintv, tools/gpu/metal), changed for the RK3588.
+[[annotations]]
+path = "malum-metal/programs/dtv-metal.patch"
+precedence = "override"
+SPDX-FileCopyrightText = ["2026 HakiOS contributors", "2026 DarwinTV contributors", "2026 MordorMinion"]
+SPDX-License-Identifier = "APSL-2.0"
+
 [[annotations]]
 path = "boards/rk3588-common/u-boot/*.patch"
 precedence = "override"

@@ -1,0 +1,383 @@
+Patch to HakiOS/DarwinTV src/compiler/air/air_metal.c, air_metal.h and air_to_nir.c (MIT, commit
+14c2b4894156ecd74c9a6cb4854db53e2a293688) for build_rwa_software.sh. Apply with `patch -p1` in the Mesa source, after 0009.
+
+Why: programs other than WindowServer draw with this library too (../../programs), and they use more of Metal.
+
+- An index of all ones ends a strip, always, as in Metal. The pieces of SwiftUI's curves were joined through vertex 65535.
+- A sampler in slot 0 whenever a texture is bound: panfrost reads texels with it. Without one they read as zero.
+- A function of the module that returns a struct with a pointer in it (Core Image's samplers) is translated where it is
+  called; the pointer was lost before.
+- Buffers over the program's own memory (rwa_buffer_from_memory, rwa_buffer_sync), an empty buffer or texture for what an
+  argument buffer leaves unset, stencil textures on panfrost.
+
+--- a/src/compiler/air/air_metal.c
++++ b/src/compiler/air/air_metal.c
+@@ -116,6 +116,7 @@
+ struct rwa_device {
+    struct pipe_screen *screen;
+    struct pipe_context *pipe;
++   struct rwa_buffer *empty; /* empty_buffer() */
+ #if defined(GALLIUM_V3D) || defined(GALLIUM_PANFROST)
+    int drm_fd;
+    driOptionCache option_info;
+@@ -244,6 +245,9 @@
+    struct rwa_argbuf_encoding *encodings;
+    struct rwa_buffer *next_encoded;
+    bool listed;
++
++   /* rwa_buffer_from_memory: `map` is the program's own memory */
++   bool foreign, read_only;
+ };
+ 
+ /* A texture, with the shape Metal asked for kept as it was given rather than as it was
+@@ -1822,6 +1826,10 @@
+ void
+ rwa_device_close(struct rwa_device *device)
+ {
++   if (device && device->empty) {
++      rwa_buffer_destroy(device->empty);
++      device->empty = NULL;
++   }
+    if (!device)
+       return;
+    if (device->default_sampler)
+@@ -1929,6 +1937,81 @@
+    return buffer->map;
+ }
+ 
++/* Project Malum: 64 KiB of zeros, for a buffer that a shader declares and the program leaves out. */
++static struct rwa_buffer *
++empty_buffer(struct rwa_device *device)
++{
++   if (!device->empty) {
++      char why[128];
++      device->empty = rwa_buffer_create(device, 65536, why, sizeof(why));
++      if (device->empty)
++         memset(device->empty->map, 0, 65536);
++   }
++   return device->empty;
++}
++
++/* Project Malum: see air_metal.h */
++struct rwa_buffer *
++rwa_buffer_from_memory(struct rwa_device *device, void *memory, size_t size, int read_only, char *why,
++                       size_t why_size)
++{
++#ifdef GALLIUM_PANFROST
++   if (device->software || !memory || size == 0 || size > UINT32_MAX - 65535) {
++      say(why, why_size, "no buffer over %zu bytes of the program's memory here", size);
++      return NULL;
++   }
++   const int fd = malum_drm_import_memory(memory, size, read_only);
++   if (fd < 0) {
++      say(why, why_size, "the kernel does not share %zu bytes of the program's memory (%s)", size,
++          strerror(errno));
++      return NULL;
++   }
++   struct rwa_buffer *buffer = calloc(1, sizeof(*buffer));
++   const struct pipe_resource templ = {
++      .target = PIPE_BUFFER, .format = PIPE_FORMAT_R8_UNORM, .width0 = size, .height0 = 1, .depth0 = 1,
++      .array_size = 1, .usage = PIPE_USAGE_STAGING,
++      .bind = PIPE_BIND_SHADER_BUFFER | PIPE_BIND_CONSTANT_BUFFER | PIPE_BIND_INDEX_BUFFER,
++   };
++   struct winsys_handle handle = {
++      .type = WINSYS_HANDLE_TYPE_FD, .handle = fd, .modifier = DRM_FORMAT_MOD_LINEAR,
++   };
++   if (buffer)
++      buffer->res = device->screen->resource_from_handle(device->screen, &templ, &handle, 0);
++   if (!buffer || !buffer->res) {
++      drmCloseBufferHandle(device->drm_fd, malum_drm_memory_handle(fd));
++      free(buffer);
++      say(why, why_size, "the GPU driver does not take the program's memory as a buffer");
++      return NULL;
++   }
++   buffer->device = device;
++   buffer->size = size;
++   buffer->map = memory;
++   buffer->foreign = true;
++   buffer->read_only = read_only;
++   return buffer;
++#else
++   say(why, why_size, "this build does not share the program's memory");
++   return NULL;
++#endif
++}
++
++void
++rwa_buffer_sync(struct rwa_buffer *buffer)
++{
++#if defined(__aarch64__)
++   if (!buffer->foreign)
++      return;
++   for (uintptr_t line = (uintptr_t)buffer->map & ~(uintptr_t)63,
++                  end = (uintptr_t)buffer->map + buffer->size; line < end; line += 64) {
++      if (buffer->read_only)
++         __asm__ volatile("dc cvac, %0" : : "r"(line) : "memory");
++      else
++         __asm__ volatile("dc civac, %0" : : "r"(line) : "memory");
++   }
++   __asm__ volatile("dsb sy" : : : "memory");
++#endif
++}
++
+ size_t
+ rwa_buffer_size(struct rwa_buffer *buffer)
+ {
+@@ -1947,7 +2030,8 @@
+     */
+    argbuf_scrub(buffer->device, buffer, NULL, NULL);
+    argbuf_forget_all(buffer);
+-   pipe_buffer_unmap(buffer->device->pipe, buffer->xfer);
++   if (buffer->xfer)
++      pipe_buffer_unmap(buffer->device->pipe, buffer->xfer);
+    pipe_resource_reference(&buffer->res, NULL);
+    free(buffer);
+ }
+@@ -2137,7 +2221,12 @@
+     */
+    { 250, "MTLPixelFormatDepth16Unorm",    PIPE_FORMAT_Z16_UNORM },
+    { 252, "MTLPixelFormatDepth32Float",    PIPE_FORMAT_Z32_FLOAT },
++#ifdef GALLIUM_PANFROST
++   /* Project Malum: panfrost has no stencil without depth beside it. The depth is not used. */
++   { 253, "MTLPixelFormatStencil8",        PIPE_FORMAT_Z24_UNORM_S8_UINT },
++#else
+    { 253, "MTLPixelFormatStencil8",        PIPE_FORMAT_S8_UINT },
++#endif
+    { 260, "MTLPixelFormatDepth32Float_Stencil8", PIPE_FORMAT_Z32_FLOAT_S8X24_UINT },
+ };
+ 
+@@ -3952,6 +4041,19 @@
+    /* Encoded, but not this member: Metal would have written a handle of zero there and
+     * the GPU would read descriptor zero of the device, which is some other resource.
+     */
++   /*
++    * Project Malum: that is a program's right as long as its shader does not get there, and a shader reads as `reads` here
++    * whatever it only declares. So: an empty texture, the default sampler, or a buffer of zeros.
++    */
++   if (!sl || !sl->set || sl->destroyed) {
++      if (r->kind != AIR_RESOURCE_SAMPLER && r->kind != AIR_RESOURCE_TEXTURE && r->kind != AIR_RESOURCE_IMAGE) {
++         if (buffer && !(*buffer = empty_buffer(bind->buffer->device)))
++            return -1;
++         return 0;
++      }
++      if (r->kind != AIR_RESOURCE_IMAGE)
++         return 0;
++   }
+    if (!sl || !sl->set) {
+       say(why, why_size, "%s reads %s `%s` at id %u of the argument buffer at Metal "
+                          "buffer index %u, and that id was never set on the encoder "
+@@ -4890,12 +4992,9 @@
+          struct rwa_buffer *b = mbuffer;
+ 
+          if (!member) {
+-            if (r->index >= bindings->buffer_count || !bindings->buffers[r->index]) {
+-               say(why, why_size, "%s reads buffer %u and %u buffer%s bound", name,
+-                   r->index, bindings->buffer_count,
+-                   bindings->buffer_count == 1 ? " was" : "s were");
+-               return -1;
+-            }
++            /* Project Malum: a buffer of zeros where the program has bound none, as for the members of argument buffers */
++            if (r->index >= bindings->buffer_count || !bindings->buffers[r->index])
++               break;
+             b = bindings->buffers[r->index];
+             /* METAL'S OWN `offset:` on a buffer argument, which this contract used to
+              * have nowhere to put: an application that packs several uniform blocks
+@@ -4937,8 +5036,8 @@
+          }
+          /* (another level of an image is the texture bound at that image's slot) */
+          unsigned src = r->alias ? r->alias_of : r->index;
+-         if (!member && !stored && (src >= bindings->texture_count ||
+-                                    !bindings->textures[src]))
++         if (member ? !mtexture : !stored && (src >= bindings->texture_count ||
++                                              !bindings->textures[src]))
+             break;      /* sampled from a slot left empty: null_view stands in (bind_stage) */
+          if (!member && (src >= bindings->texture_count || !bindings->textures[src])) {
+             say(why, why_size, "%s %s texture %u and %u texture%s bound", name,
+@@ -5153,7 +5252,13 @@
+          switch (r->kind) {
+          case AIR_RESOURCE_DEVICE_BUFFER:
+          case AIR_RESOURCE_CONSTANT_BUFFER:
+-            b = bindings->buffers[r->index];
++            b = r->index < bindings->buffer_count ? bindings->buffers[r->index] : NULL;
++            if (!b) {
++               b = empty_buffer(device);
++               if (!b)
++                  return -1;
++               break;
++            }
+             /* and Metal's own offset on it, which check_bindings has already judged */
+             if (direct_buffer_offset(r, bindings, table, table_count, name, &boffset, why,
+                                      why_size) != 0)
+@@ -5436,9 +5541,13 @@
+    /* A sampler in every slot a sampler view went into, whether a sampler was declared
+     * for it or not: see default_sampler() -- softpipe dereferences the state of every
+     * unit the shader touches, so a slot left empty is a crash rather than a default.
++    *
++    * Slot 0 always: panfrost reads a texel (txf) with the sampler there, and makes one itself only
++    * when no slot has any. With a kernel's one texture at index 1, as Metal's own statistics
++    * kernels have it, slot 0 was empty and every read gave zero.
+     */
+    for (unsigned i = 0; i < num_views; i++) {
+-      if (!views[i] || samplers[i])
++      if ((!views[i] && i != 0) || samplers[i])
+          continue;
+       samplers[i] = stage == MESA_SHADER_COMPUTE ? default_sampler(device) : null_sampler(device);
+       if (!samplers[i]) {
+@@ -6076,8 +6185,8 @@
+  * larger of the two by far.
+  */
+ static void
+-index_range(const uint8_t *indices, unsigned count, unsigned index_size, unsigned *min_out,
+-            unsigned *max_out)
++index_range(const uint8_t *indices, unsigned count, unsigned index_size, bool restart,
++            unsigned *min_out, unsigned *max_out)
+ {
+    unsigned min = UINT32_MAX, max = 0;
+    for (unsigned i = 0; i < count; i++) {
+@@ -6091,12 +6200,14 @@
+          memcpy(&u, indices + (size_t)i * 4, sizeof(u));
+          v = u;
+       }
++      if (restart && v == (index_size == 2 ? 0xffffu : 0xffffffffu))
++         continue;   /* it ends a strip and names no vertex */
+       if (v < min)
+          min = v;
+       if (v > max)
+          max = v;
+    }
+-   *min_out = min;
++   *min_out = MIN2(min, max);   /* (nothing but ends of strips) */
+    *max_out = max;
+ }
+ 
+@@ -9415,6 +9526,8 @@
+     * the draw at the bottom reads one field and not a flag plus a field.
+     */
+    unsigned index_size = 0, index_start = 0;
++   /* MTLPrimitiveTypeLineStrip and TriangleStrip: see primitive_restart below */
++   const bool restart = draw->index_buffer && (draw->primitive == 2 || draw->primitive == 4);
+    unsigned min_index = draw->vertex_start;
+    unsigned max_index = draw->vertex_start + draw->vertex_count - 1;
+    if (!draw->index_buffer) {
+@@ -9473,7 +9586,7 @@
+       }
+       index_start = (unsigned)(draw->index_buffer_offset / index_size);
+       index_range((const uint8_t *)rwa_buffer_map(draw->index_buffer) +
+-                  draw->index_buffer_offset, draw->vertex_count, index_size, &min_index,
++                  draw->index_buffer_offset, draw->vertex_count, index_size, restart, &min_index,
+                   &max_index);
+       /* The generated vertex stage's own quad has four corners and this library owns the
+        * buffer they are in, so an index past it is not the application's mistake to make
+@@ -9919,9 +10032,10 @@
+        * buffer's base), and `index_bias` is the base vertex. Nothing below is
+        * conditional except what the index buffer itself provides.
+        *
+-       * primitive_restart stays off, and that is a decision: Metal has no restart index
+-       * anywhere in MTLRenderCommandEncoder, so 0xFFFF is an ordinary index and a strip
+-       * drawn with one would break into two primitives for nobody's reason.
++       * primitive_restart is on for indexed strips and only for them: in Metal the largest
++       * index of the type always ends a strip and there is no switch for it. RenderBox puts
++       * one between the pieces of a curve; without the restart all of them were joined
++       * through vertex 65535, and the login window's clock was a blob.
+        *
+        * take_index_buffer_ownership stays off as well: the reference belongs to the
+        * caller's rwa_buffer, which outlives this draw and may be drawn with again.
+@@ -9929,6 +10043,8 @@
+       struct pipe_draw_info info = {
+          .mode = prim, .index_bounds_valid = true,
+          .index_size = (uint16_t)index_size,
++         .primitive_restart = restart,
++         .restart_index = index_size == 2 ? 0xffffu : 0xffffffffu,
+          .min_index = min_index, .max_index = max_index,
+          .instance_count = instances,
+          .start_instance = draw->base_instance,
+--- a/src/compiler/air/air_metal.h
++++ b/src/compiler/air/air_metal.h
+@@ -124,6 +124,15 @@
+ 				     char *why, size_t why_size);
+ void *rwa_buffer_map(struct rwa_buffer *buffer);
+ size_t rwa_buffer_size(struct rwa_buffer *buffer);
++/*
++ * Project Malum: a buffer over whole pages of the program's own memory, which stay in place while it exists. The GPU does
++ * not see the CPU's caches: rwa_buffer_sync() before the work that uses it is submitted, and again when that is done. It does
++ * nothing for other buffers. read_only: the program cannot write them, and no shader may. NULL and a sentence when the
++ * kernel or the GPU driver does not share memory: make a buffer and copy.
++ */
++struct rwa_buffer *rwa_buffer_from_memory(struct rwa_device *device, void *memory, size_t size, int read_only,
++					  char *why, size_t why_size);
++void rwa_buffer_sync(struct rwa_buffer *buffer);
+ void rwa_buffer_destroy(struct rwa_buffer *buffer);
+ 
+ /*
+--- a/src/compiler/air/air_to_nir.c
++++ b/src/compiler/air/air_to_nir.c
+@@ -6293,6 +6293,60 @@
+ }
+ 
+ static bool
++holds_pointer(const struct air_type *t)
++{
++   if (t->kind == AIR_TYPE_POINTER)
++      return true;
++   if (t->kind == AIR_TYPE_STRUCT)
++      for (unsigned i = 0; i < t->num_members; i++)
++         if (holds_pointer(t->members[i]))
++            return true;
++   return t->kind == AIR_TYPE_ARRAY && holds_pointer(t->elem);
++}
++
++/* A pointer here is a resolution and has no bits an out-parameter could carry, so a function that
++ * returns a struct with one in it gave its caller an undefined value for that member. Core Image
++ * builds its samplers so (_ci_sampler_builder: texture, sampler, matrix pointer, coordinate), and
++ * its motion blur then stopped at the getelementptr on the matrix. Such a function of one block is
++ * translated where it is called instead, with the caller's resolutions for its arguments. */
++static bool
++returns_pointers_in_place(const struct air_function *f, const struct air_type *rt)
++{
++   if (!rt || rt->kind != AIR_TYPE_STRUCT || f->is_declaration || f->num_blocks != 1 ||
++       !f->blocks[0].num_insts || !holds_pointer(rt))
++      return false;
++   const struct air_inst *last = f->blocks[0].insts[f->blocks[0].num_insts - 1];
++   return last->op == AIR_OP_RET && last->num_operands == 1;
++}
++
++static bool
++call_in_place(struct air_ctx *c, const struct air_inst *in, const struct air_function *f,
++              struct air_val **argv)
++{
++   const struct air_block *blk = &f->blocks[0];
++   const struct air_function *caller = c->fn;
++   struct hash_table *values = c->values;
++   struct air_val *ret = NULL;
++
++   /* the caller's globals and constants hold here too: the same impl is being built */
++   c->values = _mesa_hash_table_clone(values, c->mem_ctx);
++   c->fn = f;
++   for (unsigned i = 0; i < f->num_args; i++)
++      air_set(c, &f->args[i], argv[i]);
++   bool ok = true;
++   for (unsigned i = 0; i + 1 < blk->num_insts && ok; i++)
++      ok = translate_instruction(c, blk->insts[i]);
++   if (ok)
++      ret = air_get(c, blk->insts[blk->num_insts - 1]->operands[0]);
++   c->values = values;
++   c->fn = caller;
++   if (!ok || !ret)
++      return false;
++   air_set(c, &in->base, ret);
++   return true;
++}
++
++static bool
+ air_call_function(struct air_ctx *c, const struct air_inst *in, const struct air_function *f,
+                   const char *name)
+ {
+@@ -6311,6 +6365,8 @@
+    }
+ 
+    const struct air_type *rt = f->fn_type->elem;   /* FUNCTION: the return type */
++   if (returns_pointers_in_place(f, rt))
++      return call_in_place(c, in, f, argv);
+    bool has_ret = rt && rt->kind != AIR_TYPE_VOID;
+    bool ret_struct = has_ret && (rt->kind == AIR_TYPE_STRUCT || ret_array_of_numbers(rt));
+ 

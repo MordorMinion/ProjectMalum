@@ -14,7 +14,7 @@ driver behind libdrm; here `malum_drm_mali.c` answers the calls it makes and pas
 Build: `../rwa/build_rwa_software.sh` with `MALI_TOOLS`; it says what it needs. The result runs as root.
 
 Start: boot with `malum_mali_mem=` (see `malum-kext/README.md`) and an image packed with
-`pack_rk3588.py --gpu-memory 0x70000000`. The programs are not signed, so macOS runs them only if they were given to
+`pack_rk3588.py --high-memory --gpu-memory 0x80000000`. The programs are not signed, so macOS runs them only if they were given to
 `pack_rk3588.py` with `--trust-tool`. Then:
 
 ```bash
@@ -26,10 +26,12 @@ For the desktop, install `malum_gpud` as `/usr/local/malum/malum_gpud.mali` and 
 `gpud.plist`: `start-desktop.sh` uses them when the service is there, and the CPU daemon otherwise. Make
 `/usr/local/malum/cache-mali` first, owned by root.
 
-Limits: 8 command queue groups and 7 address spaces at a time for all programs together; a tiler heap that does not grow
-(64 MiB from the start; a frame with more geometry fails); no compute through `malum_gpud`.
+Limits: 32 command queue groups and 39 address spaces for all programs together. The firmware runs 8 groups at a time and
+the hardware has 7 address spaces to spare, so an idle group gives its place to one that has work. A tiler heap does not
+grow (64 MiB from the start; a frame with more geometry fails). No compute through `malum_gpud`.
 
 Of other processes' memory the GPU only reaches IOSurfaces: `MALI_BO_IMPORT` takes a surface's number and the process that
 made or uses it. The daemon draws the display's buffers that way, straight into WindowServer's memory. The kernel lets
-only root open the service, and the daemon passes on what WindowServer tells it, so its files in `/private/tmp` belong to
+only root open that service. Other programs open the accelerator's service with `MALI_CLIENT_TYPE` instead
+(`mali_uapi.h`): there a client reaches surfaces of its own process only, and with `MALI_BO_USER` its own memory. The daemon passes on what WindowServer tells it, so its files in `/private/tmp` belong to
 `_windowserver` with mode 600.
