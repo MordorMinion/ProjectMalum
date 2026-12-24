@@ -1,0 +1,32 @@
+Patch to HakiOS/DarwinTV src/compiler/air/air_metal.c (MIT, commit
+14c2b4894156ecd74c9a6cb4854db53e2a293688) for build_rwa_software.sh. Apply with `patch -p1` in the Mesa source, after 0008.
+
+Why: lines and points were 0 pixels wide. llvmpipe draws them with one pixel anyway, panfrost gives the width to the GPU,
+which draws nothing. CoreAnimation fills the mask behind the text of Safari's address field with lines, so there was no text.
+In Metal a line is one pixel wide, and so is a point whose vertex shader does not say otherwise.
+
+--- a/src/compiler/air/air_metal.c
++++ b/src/compiler/air/air_metal.c
+@@ -8567,7 +8567,7 @@
+ {
+    struct pipe_context *pipe = render->device->pipe;
+    struct pipe_rasterizer_state key = {
+-      .half_pixel_center = 1, .bottom_edge_rule = 1,
++      .half_pixel_center = 1, .bottom_edge_rule = 1, .line_width = 1.0f, .point_size = 1.0f,
+       .clip_halfz = render->rast_halfz, .multisample = render->rast_multisample,
+       .scissor = draw->scissor != NULL,
+       .cull_face = draw->cull_mode == 1 ? PIPE_FACE_FRONT
+@@ -9076,11 +9076,13 @@
+    render->rast = device->pipe->create_rasterizer_state(device->pipe,
+       &(struct pipe_rasterizer_state){
+          .cull_face = PIPE_FACE_NONE, .half_pixel_center = 1, .bottom_edge_rule = 1,
++         .line_width = 1.0f, .point_size = 1.0f,
+          .depth_clip_near = 1, .depth_clip_far = 1, .clip_halfz = zs_format != 0,
+          .multisample = samples > 1 });
+    render->rast_scissor = device->pipe->create_rasterizer_state(device->pipe,
+       &(struct pipe_rasterizer_state){
+          .cull_face = PIPE_FACE_NONE, .half_pixel_center = 1, .bottom_edge_rule = 1,
++         .line_width = 1.0f, .point_size = 1.0f,
+          .depth_clip_near = 1, .depth_clip_far = 1, .clip_halfz = zs_format != 0,
+          .multisample = samples > 1, .scissor = 1 });
+    if (!render->blend || !render->dsa || !render->rast) {

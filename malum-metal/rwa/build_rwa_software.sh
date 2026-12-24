@@ -15,7 +15,7 @@
 # Tools: ninja, and in PATH or a venv: meson, mako, pyyaml, packaging, ziglang 0.17.1 (pip).
 # MESA_SRC is Mesa dba445e0f6bb2e3c8b271dbe20f0bb782d1b920c with DarwinTV's tools/gpu/mesa-patches 0004 and 0006
 # applied and its tools/gpu/air copied to src/compiler/air (elkir0/darwintv, commit in ../air/build_air_host.sh; MIT)
-# with patches/0002-*.patch to patches/0008-*.patch applied to that, in this order, and for Mali those in
+# with patches/0002-*.patch to patches/0009-*.patch applied to that, in this order, and for Mali those in
 # ../drm-mali/mesa-patches.
 # Result: $WORK/malum_gpud. Run it with RWA_SOFTWARE=1 unless it is for a Mali.
 set -euo pipefail
