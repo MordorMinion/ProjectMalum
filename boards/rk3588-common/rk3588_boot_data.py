@@ -48,6 +48,8 @@ HIGH_SHIFT, HIGH_END = 0xC000_0000, 0x3_FC00_0000
 HIGH_MEM_SIZE = 0x2_F800_0000  # PHYS_BASE + HIGH_SHIFT .. 0x3faf04000
 PAGE_BYTES = 0x4000
 GPU_BLOCK = 0x20_0000
+# Between the GPU's firmware (malum_mali_mem=0x61000000, 64 MiB) and what the bootloader keeps at the end of bank 0
+GPU_POOL, GPU_POOL_END = 0x6800_0000, 0xE800_0000
 DROP_ARM_IO = ("pcie", "aes", "avp-ctrr", "avp-rtc", "avp-sealed-registers", "gfx", "pl061-buttons", "pvpanic",
                "iosurface-mapper", "pl031-rtc")  # malum_pack.py's list
 # The RK3588 has no PL031. Without an RTC the kernel boots, but waits about 60 s for one and starts its
@@ -88,18 +90,13 @@ def check_layout(mem_size: int, rd_len: int, reserved: list[tuple[int, int]], pa
                               f"{MALUM_LOW + pa_shift:#x}..{mem_end:#x}")
 
 
-def gpu_pool_args(mem_size: int, gpu_size: int, pa_shift: int, used_end: int) -> str:
-    """Boot-args that keep the last gpu_size bytes of the kernel's memory for the GPU's buffers (mali_rk3588.cpp).
-    maxmem= makes XNU leave them alone. They have to stay inside dram-size, because XNU maps anything else as device
-    memory even when asked for write-combining (wimg_to_pte), and programs cannot copy to that with unaligned or
-    cache-line instructions. A dram-size larger than boot_args' memSize would do as well, but the kernel hangs on it."""
-    start = PHYS_BASE + pa_shift
-    managed = (mem_size - gpu_size) >> 20
-    base = -(-(start + (managed << 20)) // GPU_BLOCK) * GPU_BLOCK
-    size = (start + mem_size - base) // GPU_BLOCK * GPU_BLOCK
-    if gpu_size <= GPU_BLOCK or size <= 0 or start + (managed << 20) < used_end:
-        raise LayoutError(f"cannot keep {gpu_size:#x} bytes for the GPU")
-    return f"maxmem={managed} malum_mali_pool={base:#x} malum_mali_pool_size={size:#x}"
+def gpu_pool_args(gpu_size: int) -> str:
+    """Boot-args for the memory of the GPU's buffers (mali_rk3588.cpp), with --high-memory: DRAM below 4 GiB, which macOS does
+    not have. low_memory.py lets macOS map it write-combined."""
+    size = gpu_size // GPU_BLOCK * GPU_BLOCK
+    if not 0 < size <= GPU_POOL_END - GPU_POOL:
+        raise LayoutError(f"{gpu_size:#x} bytes for the GPU do not fit in {GPU_POOL:#x}..{GPU_POOL_END:#x}")
+    return f"malum_mali_pool={GPU_POOL:#x} malum_mali_pool_size={size:#x}"
 
 
 def _drop(dt: DeviceTree, path: str) -> None:
