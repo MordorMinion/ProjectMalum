@@ -1,0 +1,113 @@
+Patch to Mesa dba445e0f6bb2e3c8b271dbe20f0bb782d1b920c (MIT) for ../../rwa/build_rwa_software.sh with MALI_TOOLS. Apply with
+`patch -p1` in the Mesa source.
+
+Why: builds panfrost for macOS. libdrm is ../malum_drm_mali.c, which also maps the buffers; the backend for Linux' older
+"panfrost" driver is left out, as it needs eventfd; a global label in inline assembly is not valid in Mach-O.
+
+--- a/meson.build
++++ b/meson.build
+@@ -809,7 +809,7 @@ endif
+ allow_fallback_for_libdrm = get_option('allow-fallback-for').contains('libdrm')
+ 
+ with_gallium_drisw_kms = false
+-if system_has_kms_drm
++if system_has_kms_drm or (host_machine.system() == 'darwin' and with_gallium_panfrost)
+   dep_libdrm = dependency(
+     'libdrm', version : '>=' + _drm_ver,
+     required : with_dri2 or with_dri or with_gbm,
+--- a/src/panfrost/lib/kmod/meson.build
++++ b/src/panfrost/lib/kmod/meson.build
+@@ -6,9 +6,12 @@ libpankmod_lib_link_with = []
+ libpankmod_lib_inc = []
+ libpankmod_lib_code = [
+   'pan_kmod.c',
+-  'panfrost_kmod.c',
+   'panthor_kmod.c',
+ ]
++# Project Malum: Linux' driver for older Malis, whose user side needs eventfd
++if host_machine.system() != 'darwin'
++  libpankmod_lib_code += 'panfrost_kmod.c'
++endif
+ 
+ if with_panfrost_vdrm
+   libpankmod_lib_inc += [inc_virtio_gpu, inc_virtio_vdrm, include_directories('virtio')]
+--- a/src/panfrost/lib/kmod/pan_kmod.c
++++ b/src/panfrost/lib/kmod/pan_kmod.c
+@@ -12,6 +12,17 @@
+ #include "pan_kmod.h"
+ #include "pan_kmod_backend.h"
+ 
++#ifdef __APPLE__
++/* Project Malum: panfrost_kmod.c is Linux' driver for Malis without command streams, which macOS has none for. */
++#include <errno.h>
++#include "panfrost_kmod.h"
++int
++panfrost_kmod_submit(UNUSED struct pan_kmod_dev *dev, UNUSED struct drm_panfrost_submit *args)
++{
++   errno = ENOSYS;
++   return -1;
++}
++#endif
+ extern const struct pan_kmod_ops panfrost_kmod_ops;
+ extern const struct pan_kmod_ops panthor_kmod_ops;
+ #ifdef HAVE_PANFROST_VDRM
+@@ -23,10 +34,12 @@ static const struct backend {
+    const char *name;
+    const struct pan_kmod_ops *ops;
+ } backends[] = {
++#ifndef __APPLE__
+    {
+       "panfrost",
+       &panfrost_kmod_ops,
+    },
++#endif
+    {
+       "panthor",
+       &panthor_kmod_ops,
+--- a/src/util/os_mman.h
++++ b/src/util/os_mman.h
+@@ -51,7 +51,23 @@ extern "C" {
+ #endif
+ 
+ 
+-#if DETECT_OS_ANDROID && !defined(__LP64__)
++#if DETECT_OS_APPLE && defined(HAVE_LIBDRM)
++/* Project Malum: buffers of the DRM fd are mapped by malum_drm_mali.c; it passes every other descriptor to mmap(). */
++#ifdef __cplusplus
++extern "C" {
++#endif
++void *malum_drm_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset);
++int malum_drm_munmap(void *addr, size_t length);
++#ifdef __cplusplus
++}
++#endif
++#  define os_mmap(addr, length, prot, flags, fd, offset) \
++             malum_drm_mmap(addr, length, prot, flags, fd, offset)
++
++#  define os_munmap(addr, length) \
++             malum_drm_munmap(addr, length)
++
++#elif DETECT_OS_ANDROID && !defined(__LP64__)
+ /* 32-bit needs mmap64 for 64-bit offsets */
+ #  define os_mmap(addr, length, prot, flags, fd, offset) \
+              mmap64(addr, length, prot, flags, fd, offset)
+--- a/src/util/streaming-load-memcpy.c
++++ b/src/util/streaming-load-memcpy.c
+@@ -104,7 +104,7 @@ util_streaming_load_memcpy(void *restrict dst, void *restrict src, size_t len)
+ 
+          /* Based on ARM optimized routines, using non-temporal loads:
+           * https://github.com/ARM-software/optimized-routines/blob/master/string/aarch64/memcpy-sve.S */
+-         "loop64:\n"
++         "1:\n"
+          "  ldnp q0, q1, [%[s]]\n"
+          "  stp q0, q1, [%[d]]\n"
+          "  ldnp q0, q1, [%[s], #32]\n"
+@@ -112,7 +112,7 @@ util_streaming_load_memcpy(void *restrict dst, void *restrict src, size_t len)
+          "  add %[s], %[s], #64\n"
+          "  add %[d], %[d], #64\n"
+          "  subs %[len], %[len], #64\n"
+-         "  b.pl loop64\n"
++         "  b.pl 1b\n"
+ 
+          /* Restore <len>. */
+          "  add %[len], %[len], #64\n"

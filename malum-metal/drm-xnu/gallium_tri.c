@@ -1,4 +1,4 @@
-/* First Mesa rendering on Project Malum: Gallium v3d over libdrm-xnu.
+/* First Mesa rendering on Project Malum: Gallium v3d over libdrm-xnu, or with -DGALLIUM_PANFROST panfrost over drm-mali.
  * Clears a 256x256 RGBA8 render target to blue, draws a red triangle with Gallium's pass-through shaders,
  * reads it back through the CPU, checks a few pixels, and writes a PPM.
  *   usage: gallium_tri [out.ppm] [--split-sampler] */
@@ -19,12 +19,23 @@
 #include "util/u_inlines.h"
 #include "util/u_sampler.h"
 #include "util/u_simple_shaders.h"
-#include "v3d/drm/v3d_drm_public.h"
 #include "util/driconf.h"
 #include "util/xmlconfig.h"
 #include "util/macros.h"
 
+#ifdef GALLIUM_PANFROST
+#include "panfrost/drm/panfrost_drm_public.h"
+#include "xf86drm.h"
+#define DRIVER "panfrost"
+#define DRICONF "panfrost/driinfo_panfrost.h"
+#define screen_create panfrost_drm_screen_create
+#else
 #include "malum_drm_xnu.h"
+#include "v3d/drm/v3d_drm_public.h"
+#define DRIVER "v3d"
+#define DRICONF "v3d/driinfo_v3d.h"
+#define screen_create v3d_drm_screen_create
+#endif
 
 /* The Pi has no working crash reporter during these runs, so say where it faulted ourselves. */
 static void crash(int sig, siginfo_t *si, void *uc) {
@@ -96,19 +107,19 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     /* Mesa 27's v3d reads its driconf options through the screen config, so NULL faults in
      * v3d_screen_create (seen on the Pi: NULL+8). Same setup as DarwinTV's rwa_device_open. */
-    static const driOptionDescription v3d_driconf[] = {
-#include "v3d/driinfo_v3d.h"
+    static const driOptionDescription driconf[] = {
+#include DRICONF
     };
     static driOptionCache option_info, option_cache;
-    driParseOptionInfo(&option_info, v3d_driconf, ARRAY_SIZE(v3d_driconf));
+    driParseOptionInfo(&option_info, driconf, ARRAY_SIZE(driconf));
     struct pipe_screen_config config = {
         .driver_name_is_inferred = false,
         .options = &option_cache,
         .options_info = &option_info,
     };
-    struct pipe_screen *screen = v3d_drm_screen_create(fd, &config);
+    struct pipe_screen *screen = screen_create(fd, &config);
     if (!screen) {
-        fprintf(stderr, "FAIL v3d_drm_screen_create\n");
+        fprintf(stderr, "FAIL " DRIVER " screen_create\n");
         return 1;
     }
     printf("screen: %s / %s\n", screen->get_vendor(screen), screen->get_name(screen));
@@ -287,7 +298,7 @@ int main(int argc, char **argv) {
     /* expected triangle area: 0.5 * (0.8*W) * (0.8*H) = 20972 px for 256x256 */
     const int ok = c[0] > 200 && c[2] < 40 && k[2] > 200 && k[0] < 40 && red > 18000 && red < 24000;
     ctx->texture_unmap(ctx, xfer);
-    printf("%s: Mesa gallium v3d triangle%s\n", ok ? "PASS" : "FAIL",
+    printf("%s: Mesa gallium " DRIVER " triangle%s\n", ok ? "PASS" : "FAIL",
            split_sampler ? " (separate texture and sampler indices)" : "");
 
     if (split_sampler) {

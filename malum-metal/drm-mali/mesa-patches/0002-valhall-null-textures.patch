@@ -1,0 +1,30 @@
+Patch to Mesa dba445e0f6bb2e3c8b271dbe20f0bb782d1b920c (MIT) for ../../rwa/build_rwa_software.sh with MALI_TOOLS. Apply with
+`patch -p1` in the Mesa source.
+
+Why: a shader that declares a texture nobody bound read address 0 through the descriptor panfrost writes for it, on a
+Mali-G610 a page fault that ends the context. QuartzCore's shaders declare up to 15 textures and use those they need.
+
+--- a/src/gallium/drivers/panfrost/pan_cmdstream.c
++++ b/src/gallium/drivers/panfrost/pan_cmdstream.c
+@@ -1921,6 +1921,13 @@ static void
+ panfrost_emit_null_texture(struct mali_texture_packed *out)
+ 
+ {
++#if PAN_ARCH >= 9
++   /* The texture unit follows the plane pointer of a texture descriptor even
++    * if the format is constant. All zero is a null descriptor, which reads as
++    * zero.
++    */
++   memset(out, 0, sizeof(*out));
++#else
+    /* Annoyingly, an all zero texture descriptor is not valid and will raise
+     * a DATA_INVALID_FAULT if you try to texture it, instead of returning
+     * 0000s! Fill in with sometthing that will behave robustly.
+@@ -1936,6 +1943,7 @@ panfrost_emit_null_texture(struct mali_texture_packed *out)
+       cfg.texel_ordering = MALI_TEXTURE_LAYOUT_LINEAR;
+ #endif
+    }
++#endif
+ }
+ #endif
+ 

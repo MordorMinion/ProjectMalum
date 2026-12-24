@@ -1147,6 +1147,9 @@ int main(int argc, char **argv) {
         return 1;
     }
     printf("device: %s\n", rwa_device_name(dev));
+    /* finish() waits for all draws at once, which lets a GPU driver put them into one pass. The CPU rasterizers have
+     * only been tested with a wait for each draw. */
+    if (!getenv("RWA_SOFTWARE")) rwa_draw_wait(0);
     if (load_manifest(argv[1], argv[2])) return 1;
 
     int ffd = open(MG_FB, O_RDWR | O_CREAT, 0666);

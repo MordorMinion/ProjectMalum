@@ -34,7 +34,9 @@ textures are released. Older peers use the original wire behavior.
 
 ### Without a GPU driver (CPU rasterizer)
 
-For boards whose GPU has no driver yet (RK3588), `rwa/build_rwa_software.sh` builds the daemon with Mesa's llvmpipe,
+For the RK3588 the daemon can also use the Mali GPU, see [drm-mali](drm-mali/README.md); the settings below apply to both.
+
+For boards whose GPU has no driver, `rwa/build_rwa_software.sh` builds the daemon with Mesa's llvmpipe,
 after `rwa/build_llvm_macos.sh` has cross-built LLVM. Start it with `RWA_SOFTWARE=1`, and WindowServer once its log
 says `warmed`: draws that arrive before that are refused, and CoreAnimation does not repeat them.
 

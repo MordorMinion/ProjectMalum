@@ -1,5 +1,5 @@
 #!/bin/sh
-# Project Malum: start the graphics daemon and then WindowServer, for boards drawn by the CPU (see ../../README.md).
+# Project Malum: start the graphics daemon and then WindowServer, for boards without the V3D driver (see ../../README.md).
 # Installed as /usr/local/malum/start-desktop.sh and run once at boot by org.malum.desktop.plist. WindowServer is
 # disabled in launchd so that it does not start by itself: draws sent before the daemon is ready are lost.
 D=/usr/local/malum
@@ -10,8 +10,11 @@ for v in GENERIC_SHADERS BACKDROP_COMPUTE COMPUTE_BLUR COMPUTE_CLASSIC_VAR_BLUR 
     COMPUTE_DOWNSAMPLE_BLUR LUMA_COMPUTE; do
     launchctl setenv "CA_DISABLE_$v" 1
 done
+GPUD=$D/gpud.plist
+# The service is there if the bootloader has loaded the GPU's firmware; otherwise the CPU draws.
+[ -f $D/gpud-mali.plist ] && ioreg -rc MalumMali | grep -q MalumMali && GPUD=$D/gpud-mali.plist
 rm -f $LOG
-launchctl bootstrap system $D/gpud.plist || exit 1
+launchctl bootstrap system $GPUD || exit 1
 i=0
 until grep -q '^warmed ' $LOG 2>/dev/null; do
     i=$((i + 1))

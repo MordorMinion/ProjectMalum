@@ -1,0 +1,80 @@
+Patch to Mesa dba445e0f6bb2e3c8b271dbe20f0bb782d1b920c (MIT) for ../../rwa/build_rwa_software.sh with MALI_TOOLS. Apply with
+`patch -p1` in the Mesa source.
+
+Why: compile time. QuartzCore's general fragment shader has about 1500 blocks and 180 loops. The search for the blocks of a
+loop always made as many passes as there are blocks, and the compiler did not finish within a minute; it now stops at the
+first pass without a change. The register allocator skips nodes that are not live eight at a time: 7.3 s instead of 19.6 s
+for that shader on a Cortex-A76 at 2.15 GHz. The results are the same.
+
+--- a/src/panfrost/compiler/bifrost/bi_ra.c
++++ b/src/panfrost/compiler/bifrost/bi_ra.c
+@@ -215,12 +215,14 @@ bi_liveness_ins_update_ra(uint8_t *live, bi_instr *ins)
+ static bool
+ liveness_block_update(bi_block *blk, unsigned temp_count)
+ {
+-   bool progress = false;
+-
+    /* live_out[s] = sum { p in succ[s] } ( live_in[p] ) */
+    bi_foreach_successor(blk, succ) {
++      /* Locals, or the compiler cannot vectorize this */
++      uint8_t *restrict live_out = blk->live_out;
++      const uint8_t *restrict live_in = succ->live_in;
++
+       for (unsigned i = 0; i < temp_count; ++i)
+-         blk->live_out[i] |= succ->live_in[i];
++         live_out[i] |= live_in[i];
+    }
+ 
+    uint8_t *live = ralloc_array(blk, uint8_t, temp_count);
+@@ -231,8 +233,7 @@ liveness_block_update(bi_block *blk, unsigned temp_count)
+ 
+    /* To figure out progress, diff live_in */
+ 
+-   for (unsigned i = 0; (i < temp_count) && !progress; ++i)
+-      progress |= (blk->live_in[i] != live[i]);
++   bool progress = memcmp(blk->live_in, live, temp_count) != 0;
+ 
+    ralloc_free(blk->live_in);
+    blk->live_in = live;
+@@ -349,6 +350,16 @@ bi_mark_interference(bi_block *block, struct lcra_state *l, uint8_t *live,
+          l->affinity[node] &= affinity;
+ 
+          for (unsigned i = 0; i < node_count; ++i) {
++            /* Few nodes of a large shader are live at once */
++            uint64_t next_nodes;
++            if (i % 8 == 0 && node_count - i >= 8) {
++               memcpy(&next_nodes, live + i, 8);
++               if (next_nodes == 0) {
++                  i += 7;
++                  continue;
++               }
++            }
++
+             uint8_t r = live[i];
+ 
+             /* Nodes only interfere if they occupy
+--- a/src/panfrost/compiler/bifrost/bifrost_compile.c
++++ b/src/panfrost/compiler/bifrost/bifrost_compile.c
+@@ -4730,12 +4730,18 @@ find_all_dominated_predecessors(const bi_context *ctx, bi_block *b,
+    /* If the CFG was one long chain, we would require |blocks|-1 iters to
+     * propagate the in_loop info all the way through.
+     */
+-   for (uint32_t iter = 0; iter < ctx->num_blocks - 1; ++iter) {
+-      bi_foreach_block(ctx, block) {
++   bool progress = true;
++   for (uint32_t iter = 0; progress && iter < ctx->num_blocks - 1; ++iter) {
++      progress = false;
++      bi_foreach_block_rev(ctx, block) {
++         if (BITSET_TEST(out, block->index) ||
++             !BITSET_TEST(dominators, block->index))
++            continue;
++
+          bi_foreach_successor(block, succ) {
+-            if ((succ == b || BITSET_TEST(out, succ->index)) &&
+-                BITSET_TEST(dominators, block->index)) {
++            if (succ == b || BITSET_TEST(out, succ->index)) {
+                BITSET_SET(out, block->index);
++               progress = true;
+                break;
+             }
+          }

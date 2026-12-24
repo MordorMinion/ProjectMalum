@@ -1,0 +1,239 @@
+Patch to HakiOS/DarwinTV src/compiler/air/air_metal.c (MIT, commit 14c2b4894156ecd74c9a6cb4854db53e2a293688) for
+build_rwa_software.sh. Apply with `patch -p1` in the Mesa source, after 0004.
+
+Why: lets it draw with Mesa's panfrost. Three things differ from the drivers it knew: UBO 0 is GL's default uniform block,
+so Metal's constant buffers move up by one and the shader's constant tables go there; there is no load_constant; and the
+driver takes from nir_shader_gather_info whether the GPU has to run helper invocations, without which derivatives are wrong
+at the edges of triangles.
+
+--- a/src/compiler/air/air_metal.c
++++ b/src/compiler/air/air_metal.c
+@@ -62,6 +62,10 @@
+ #include "v3d/drm/v3d_drm_public.h"
+ #include <dtvdrm.h>
+ #endif
++#ifdef GALLIUM_PANFROST
++#include "panfrost/drm/panfrost_drm_public.h"
++#include <xf86drm.h>
++#endif
+ #ifdef GALLIUM_FREEDRENO
+ #include "freedreno/drm/freedreno_drm_public.h"
+ #include "ir3/ir3_compiler.h"
+@@ -78,6 +82,12 @@
+ #include "util/u_sampler.h"
+ #include "util/u_debug.h"
+ 
++#ifdef GALLIUM_V3D
++#define RWA_DRM_CLOSE dtvdrm_close
++#else
++#define RWA_DRM_CLOSE close
++#endif
++
+ /* Two seconds, the same wait air_run uses, and for the same reason: a dispatch nobody
+  * waited for is not a result, and on this GPU one timeout wedges the core for the rest
+  * of the boot, so every later dispatch would be vacuous too (docs/air.md section 5).
+@@ -106,7 +116,7 @@
+ struct rwa_device {
+    struct pipe_screen *screen;
+    struct pipe_context *pipe;
+-#ifdef GALLIUM_V3D
++#if defined(GALLIUM_V3D) || defined(GALLIUM_PANFROST)
+    int drm_fd;
+    driOptionCache option_info;
+    driOptionCache option_cache;
+@@ -165,7 +175,8 @@
+     * as load_ubo n, which softpipe and ir3 take from slot n; the v3d compiler takes load_ubo n
+     * from slot n + 1, slot 0 being GL's default uniform block (nir_to_vir.c,
+     * QUNIFORM_UBO_ADDR). Bound at n there, the first draw on the Pi 5 read an empty slot and
+-    * u_upload_alloc mapped a buffer that did not exist (logs/uart_20261208-151354.log). */
++    * u_upload_alloc mapped a buffer that did not exist (logs/uart_20261208-151354.log).
++    * For panfrost finalize_for_gallium moves the loads by one, for the same reason. */
+    unsigned ubo_base;
+ 
+    /* Every buffer that holds an argument-buffer encoding, so that destroying a texture,
+@@ -832,7 +843,7 @@
+  * access becomes an access to word offset/4 of one. The frontend's accesses are 32-bit words
+  * (widen_16bit has run); anything else is left alone, and nir_to_tgsi says so as before.
+  */
+-/* The shader's constant data read as the constant buffer at AIR_CONSTANT_DATA_UBO, for a screen
++/* The shader's constant data read as the constant buffer at `slot`, for a screen
+  * whose shaders cannot load it themselves (softpipe: nir_to_tgsi has no load_constant, "Unknown
+  * intrinsic" and then an assertion); bind_stage binds the data there. */
+ static bool
+@@ -840,10 +851,11 @@
+ {
+    if (intr->intrinsic != nir_intrinsic_load_constant)
+       return false;
++   const unsigned *slot = data;
+    b->cursor = nir_before_instr(&intr->instr);
+    nir_def *off = nir_iadd_imm(b, intr->src[0].ssa, nir_intrinsic_base(intr));
+    nir_def *v = nir_load_ubo(b, intr->def.num_components, intr->def.bit_size,
+-                             nir_imm_int(b, AIR_CONSTANT_DATA_UBO), off,
++                             nir_imm_int(b, *slot), off,
+                              .align_mul = nir_intrinsic_align_mul(intr),
+                              .align_offset = nir_intrinsic_align_offset(intr),
+                              .range_base = 0, .range = ~0u);
+@@ -852,13 +864,13 @@
+ }
+ 
+ static bool
+-constant_data_to_ubo(nir_shader *nir)
++constant_data_to_ubo(nir_shader *nir, unsigned slot)
+ {
+    if (!nir->constant_data_size)
+       return false;
+    bool progress = nir_shader_intrinsics_pass(nir, constant_data_to_ubo_instr,
+-                                              nir_metadata_control_flow, NULL);
+-   nir->info.num_ubos = MAX2(nir->info.num_ubos, AIR_CONSTANT_DATA_UBO + 1);
++                                              nir_metadata_control_flow, &slot);
++   nir->info.num_ubos = MAX2(nir->info.num_ubos, slot + 1);
+    return progress;
+ }
+ 
+@@ -1212,6 +1224,12 @@
+    }
+ }
+ 
++static bool
++is_panfrost(struct pipe_screen *screen)
++{
++   return strstr(screen->get_name(screen), "(Panfrost)") != NULL;
++}
++
+ static void
+ finalize_for_gallium(nir_shader *nir, struct pipe_screen *screen)
+ {
+@@ -1233,7 +1251,7 @@
+        * drew Stripe Yellow's ground and the one that drew its stripes over black */
+       if (nir->info.stage == MESA_SHADER_COMPUTE)
+          sw_samplerless_units(nir);
+-      NIR_PASS(_, nir, constant_data_to_ubo);
++      NIR_PASS(_, nir, constant_data_to_ubo, AIR_CONSTANT_DATA_UBO);
+       NIR_PASS(_, nir, nir_lower_mem_access_bit_sizes,
+                &(nir_lower_mem_access_bit_sizes_options){
+                   .callback = sw_mem_access_size_align, .modes = nir_var_mem_ssbo,
+@@ -1275,6 +1293,12 @@
+       NIR_PASS(_, nir, widen_16bit);
+       NIR_PASS(_, nir, nir_shader_alu_pass, lp_split_ffma, nir_metadata_control_flow, NULL);
+       NIR_PASS(_, nir, nir_opt_dce);
++   } else if (is_panfrost(screen)) {
++      /* UBO 0 is GL's default uniform block: panfrost copies it from a user buffer and draws with no
++       * constant buffers at all when slot 0 holds a real one (panfrost_emit_const_buf) */
++      NIR_PASS(_, nir, nir_lower_uniforms_to_ubo, true, false);
++      nir->info.first_ubo_is_default_ubo = true;
++      NIR_PASS(_, nir, constant_data_to_ubo, 0); /* it has no load_constant */
+    }
+    /* A fragment shader's [[position]]: the frontend hands it over as a system-value
+     * variable, because that is the one form both of the drivers behind this library can
+@@ -1365,6 +1389,10 @@
+       }
+       screen->finalize_nir(screen, nir, true);
+    }
++   /* panfrost takes from the info, among others, whether the GPU has to run helper invocations: without them
++    * the derivatives at the edges of a triangle are wrong */
++   if (is_panfrost(screen))
++      nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
+ }
+ 
+ /* -- function constants: rwa_constants_register ------------------------------------------- */
+@@ -1629,7 +1657,7 @@
+       say(why, why_size, "out of memory making a device");
+       return NULL;
+    }
+-#ifdef GALLIUM_V3D
++#if defined(GALLIUM_V3D) || defined(GALLIUM_PANFROST)
+    device->drm_fd = -1;
+ #endif
+ 
+@@ -1678,6 +1706,32 @@
+          goto fail;
+       }
+    }
++#elif defined(GALLIUM_PANFROST)
++   if (!software) {
++      device->drm_fd = malum_drm_open();
++      if (device->drm_fd < 0) {
++         say(why, why_size, "there is no GPU here: malum_drm_open failed (%s)", strerror(errno));
++         goto fail;
++      }
++      static const driOptionDescription panfrost_driconf[] = {
++#include "panfrost/driinfo_panfrost.h"
++      };
++      /* The MalumMali driver does not grow a tiler heap, so begin with a large one: 64 MiB. An option's
++       * environment variable is its default for this process. */
++      setenv("pan_csf_initial_chunks", "32", 0);
++      driParseOptionInfo(&device->option_info, panfrost_driconf, ARRAY_SIZE(panfrost_driconf));
++      device->options_initialized = true;
++      struct pipe_screen_config config = {
++         .driver_name_is_inferred = false,
++         .options = &device->option_cache,
++         .options_info = &device->option_info,
++      };
++      device->screen = panfrost_drm_screen_create(device->drm_fd, &config);
++      if (!device->screen) {
++         say(why, why_size, "the GPU opened but Mesa's panfrost driver made no screen for it");
++         goto fail;
++      }
++   }
+ #else
+    if (!software) {
+       say(why, why_size, "this build of the library has no GPU driver in it, only "
+@@ -1742,7 +1796,8 @@
+     */
+    device->ubo_offset_align = MAX2(device->screen->caps.constant_buffer_offset_alignment, 1);
+    device->ssbo_offset_align = MAX2(device->screen->caps.shader_buffer_offset_alignment, 1);
+-   device->ubo_base = !strncmp(device->screen->get_name(device->screen), "V3D", 3) ? 1 : 0;
++   device->ubo_base = !strncmp(device->screen->get_name(device->screen), "V3D", 3) ||
++                      is_panfrost(device->screen);
+ 
+    return device;
+ 
+@@ -1751,13 +1806,13 @@
+       device->pipe->destroy(device->pipe);
+    if (device->screen)
+       device->screen->destroy(device->screen);
+-#ifdef GALLIUM_V3D
++#if defined(GALLIUM_V3D) || defined(GALLIUM_PANFROST)
+    if (device->options_initialized) {
+       driDestroyOptionCache(&device->option_cache);
+       driDestroyOptionInfo(&device->option_info);
+    }
+    if (device->drm_fd >= 0)
+-      (void)dtvdrm_close(device->drm_fd);
++      (void)RWA_DRM_CLOSE(device->drm_fd);
+ #endif
+    free(device);
+    glsl_type_singleton_decref();
+@@ -1778,13 +1833,13 @@
+    pipe_resource_reference(&device->null_res, NULL);
+    device->pipe->destroy(device->pipe);
+    device->screen->destroy(device->screen);
+-#ifdef GALLIUM_V3D
++#if defined(GALLIUM_V3D) || defined(GALLIUM_PANFROST)
+    if (device->options_initialized) {
+       driDestroyOptionCache(&device->option_cache);
+       driDestroyOptionInfo(&device->option_info);
+    }
+    if (device->drm_fd >= 0)
+-      (void)dtvdrm_close(device->drm_fd);
++      (void)RWA_DRM_CLOSE(device->drm_fd);
+ #endif
+    free(device);
+    glsl_type_singleton_decref();
+@@ -5064,13 +5119,13 @@
+    void *samplers[RWA_MAX_TEXTURES + 8] = { 0 };
+    unsigned num_views = 0, num_images = 0, num_samplers = 0;
+ 
+-   /* the module's constant tables, where softpipe reads them (constant_data_to_ubo); ir3 takes
++   /* the module's constant tables, where softpipe and panfrost read them (constant_data_to_ubo); ir3 takes
+     * load_constant itself and uploads them with the shader */
+-   if (device->software && info->constant_data_size) {
++   if ((device->software || is_panfrost(device->screen)) && info->constant_data_size) {
+       struct pipe_constant_buffer cdata = {
+          .user_buffer = info->constant_data, .buffer_size = info->constant_data_size,
+       };
+-      pipe->set_constant_buffer(pipe, stage, AIR_CONSTANT_DATA_UBO + device->ubo_base, &cdata);
++      pipe->set_constant_buffer(pipe, stage, device->software ? AIR_CONSTANT_DATA_UBO : 0, &cdata);
+    }
+ 
+    for (unsigned i = 0; i < info->num_resources; i++) {

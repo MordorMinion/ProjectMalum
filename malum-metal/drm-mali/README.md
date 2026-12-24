@@ -1,0 +1,31 @@
+# Mesa's panfrost on the RK3588's Mali-G610
+
+`malum_gpud` can draw with Mesa's Gallium driver `panfrost` instead of a CPU rasterizer. panfrost expects Linux' Panthor
+driver behind libdrm; here `malum_drm_mali.c` answers the calls it makes and passes them to the service `MalumMali`
+(`malum-kext/mali_rk3588.cpp`, interface in `malum-kext/mali_uapi.h`).
+
+| File | Role |
+| --- | --- |
+| `malum_drm_mali.c`, `include/xf86drm.h` | The part of libdrm that panfrost uses: Panthor's ioctls, buffer mapping, sync objects |
+| `iokit_min.h`, `libIOKit.tbd` | IOKit declarations for the Zig toolchain, which has none |
+| `mali_selftest.c` | Checks the service without Mesa; `fault` as argument adds a page fault |
+| `mesa-patches/` | Changes to Mesa: build on macOS, a page fault with unbound textures, compile time |
+
+Build: `../rwa/build_rwa_software.sh` with `MALI_TOOLS`; it says what it needs. The result runs as root.
+
+Start: boot with `malum_mali_mem=` (see `malum-kext/README.md`) and an image packed with
+`pack_rk3588.py --gpu-memory 0x70000000`. The programs are not signed, so macOS runs them only if they were given to
+`pack_rk3588.py` with `--trust-tool`. Then:
+
+```bash
+./mali_selftest fault        # last line: 0 failed
+./mali_tri /tmp/tri.ppm      # last line: PASS: Mesa gallium panfrost triangle
+```
+
+For the desktop, install `malum_gpud` as `/usr/local/malum/malum_gpud.mali` and `../rwa/desktop/gpud-mali.plist` beside
+`gpud.plist`: `start-desktop.sh` uses them when the service is there, and the CPU daemon otherwise. Make
+`/usr/local/malum/cache-mali` first, owned by root.
+
+Limits: 8 command queue groups and 7 address spaces at a time for all programs together; a tiler heap that does not grow
+(64 MiB from the start; a frame with more geometry fails); no buffers shared between processes, so finished frames are
+copied by the CPU; no compute through `malum_gpud`.
