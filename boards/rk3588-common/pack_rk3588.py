@@ -157,6 +157,8 @@ def build_el2_stub(target: Target, out_dir: Path, ramlog: bool = False, wdt_dead
         # With the RAM log the kernel is patched with el1_fatal_report (main).
         defines += [f"-DMALUM_RAMLOG_PA={RAMLOG_TEXT_PA + pa_shift:#x}ULL",
                     f"-DMALUM_EL1_FATAL_HVC_IMM={el1_fatal_report.FATAL_HVC_IMM:#x}u"]
+    if target.name == RK3588.name:
+        defines.append("-DMALUM_RK806=1")  # both boards have this power chip, on the same pins
     if wdt_deadline_s:
         if target.name != RK3588.name:
             raise PackError("the watchdog keep-alive is for the RK3588 board only")

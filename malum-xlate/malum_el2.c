@@ -15,6 +15,9 @@
  */
 #include <stdint.h>
 
+#ifdef MALUM_RK806
+#include "rk806_off.h"
+#endif
 #include "spi_relay.h"
 #include "tlb_pages.h"
 
@@ -1193,6 +1196,17 @@ void el2_handle_sync(TrapFrame *tf) {
              * must actually reach firmware. On success neither call returns. */
             uart_puts(fid == 0x84000008ULL ? "[EL2] PSCI SYSTEM_OFF\n" : "[EL2] PSCI SYSTEM_RESET\n");
             uart_flush();
+#ifdef MALUM_RK806
+            if (fid == 0x84000008ULL) {
+                const unsigned chip = rk806_power_off();
+                for (volatile unsigned i = 0; i < 20000000u; ++i) /* the supplies go down within this */
+                    ;
+                uart_puts("[EL2] still on; RK806 id ");
+                uart_hex(chip);
+                uart_puts("\n");
+                uart_flush();
+            }
+#endif
             uint64_t rc = psci_smc4(fid, 0ULL, 0ULL, 0ULL);
             uart_puts("[EL2] PSCI rc=");
             uart_hex(rc);
