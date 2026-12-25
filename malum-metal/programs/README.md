@@ -66,6 +66,8 @@ saying so, and a first version of both passed because both sides used the same o
 
 - `-commit` waits for the GPU when the command buffer draws into an IOSurface that is not a drawable's: whoever looks at
   the surface does not ask the command buffer. Scheduled handlers run when the GPU is done, because presenting is one.
+- A queue has three command buffers on their way at most; the next `-commit` waits for the first of them. The GPU does all
+  of a program's work in one order, so more of them would hold up the program's other queues.
 - `-encodeWaitForEvent:` does nothing: the GPU runs command buffers in the order of their commits.
 - No ASTC with HDR values, no PVRTC, no sparse textures, no ray tracing, no tile shaders, no indirect command buffers.
 - Resources of a heap have memory of their own, also where a program lets them overlap.
