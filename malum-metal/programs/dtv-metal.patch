@@ -3054,8 +3054,10 @@ other program of macOS 27 on a Mali. Changed:
 +	pthread_mutex_unlock(&rw_state_lock);
 +	[self recordWork:wait];
 +	[wait release];
-+}
-+
+ }
+ 
+-/* waiting is ordering, and a single in-order ring is ordered already */
+-- (void)encodeWaitForEvent:(id)event value:(uint64_t)value { (void)event; (void)value; }
 +/* The GPU runs all work of a program in the order of the commits. So nobody has to wait for a value that a command buffer
 + * before this one will set, and the highest of those is kept with the event. */
 +static char rw_promised_key;
@@ -3065,10 +3067,8 @@ other program of macOS 27 on a Mali. Changed:
 +{
 +	return [objc_getAssociatedObject(event, &rw_promised_key) unsignedLongLongValue] >= value ||
 +	    ([event respondsToSelector:@selector(signaledValue)] && [(id<MTLSharedEvent>)event signaledValue] >= value);
- }
- 
--/* waiting is ordering, and a single in-order ring is ordered already */
--- (void)encodeWaitForEvent:(id)event value:(uint64_t)value { (void)event; (void)value; }
++}
++
 +static void
 +rw_signal_event(id event, uint64_t value)
 +{
@@ -3230,8 +3230,8 @@ other program of macOS 27 on a Mali. Changed:
 +		const uint8_t *bytes = [work->regionBuffer contents];
 +
 +		if (bytes == NULL || ![work->regionBuffer finishWrites] || work->regionOffset + 24 > [work->regionBuffer length]) {
-+			snprintf(why, size, "the region of a dispatch is not in its buffer");
-+			return NO;
++			[self failWith:"the region of a dispatch is not in its buffer"];
++			return;
 +		}
 +		memcpy(work->region, bytes + work->regionOffset, 24);
 +	}
@@ -3711,12 +3711,12 @@ other program of macOS 27 on a Mali. Changed:
 +		if (work->render != nil) {
 +			if (rw_trace()) {
 +				rw_trace_draw(work);
-+			}
+ 			}
 +			(void)[self runDraw:work why:why size:sizeof(why)];   /* (a draw that fails is said and skipped) */
 +			if (rw_trace() && getenv("MALUM_METAL_TARGETS") != NULL && mesa.finish != NULL &&
 +			    MESA(finish, [[_queue device] mesaDevice], why, sizeof(why)) == 0) {
 +				rw_trace_targets(work);
- 			}
++			}
 +			continue;
  		}
 +		[self runDispatch:work why:why size:sizeof(why)];
@@ -3751,17 +3751,17 @@ other program of macOS 27 on a Mali. Changed:
 -				[(DtvMetalTexture *)work->color[i] writeBackToSurface];
 -			}
 +			rw_note_written(_written, work->color[i], false);
- 		}
++		}
 +		for (unsigned i = 0; i < RW_MAX_BUFFERS; i++) {
 +			rw_note_written(_written, work->textures[i], true);
 +			rw_note_written(_written, work->vertexTextures[i], true);
-+		}
-+	}
-+	for (id resource in _declared) {
-+		rw_note_written(_written, resource, false);
+ 		}
  	}
 -	_status = RW_CB_SCHEDULED;   /* submitted; the fence below is what makes it completed */
 -done:
++	for (id resource in _declared) {
++		rw_note_written(_written, resource, false);
++	}
 +	BOOL seen = NO;
 +	CFSetApplyFunction(_written, rw_will_be_written, &seen);
 +	_shared = [rw_shared_in_use copy];
