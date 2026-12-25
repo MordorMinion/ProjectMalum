@@ -8,14 +8,14 @@ Pictures per second, 25 December 2026, the same 16 GB board with a heatsink and 
 
 | Game | Window | Linux | macOS | macOS / Linux |
 |---|---|---|---|---|
-| OpenArena, recorded match, OpenGL 1 renderer | 1280x720 | 173.0 | 61.6 | 36 % |
-| OpenArena, recorded match, OpenGL 2 renderer | 1280x720 | 60.2 | 32.4 | 54 % |
-| SuperTuxKart 1.5, its benchmark, Vulkan | 1280x720 | 87.9 | 57.9 | 66 % |
-| SuperTuxKart 1.5, its benchmark, OpenGL | 1280x720 | 78.5 | 23.4 | 30 % |
-| Luanti, standing at the start of one world, view range 200 | 1024x600 | 205 | 49 to 54 | 25 % |
+| OpenArena, recorded match, OpenGL 1 renderer | 1280x720 | 173.0 | 67.2 | 39 % |
+| OpenArena, recorded match, OpenGL 2 renderer | 1280x720 | 60.2 | 34.8 | 58 % |
+| SuperTuxKart 1.5, its benchmark, Vulkan | 1280x720 | 87.9 | 62.1 | 71 % |
+| SuperTuxKart 1.5, its benchmark, OpenGL | 1280x720 | 78.5 | 24.1 | 31 % |
+| Luanti, standing at the start of one world, view range 200 | 1024x600 | 205 | 53 to 54 | 26 % |
 
-macOS shows a window at most 60 times a second, and a program that draws more often waits. So 60 is the most there can be in
-that column, and the first row says nothing about how fast the driver is.
+The display shows 60 pictures a second. That is no limit for a program with vsync off, as the first row says; Linux drew the
+faster ones without showing each.
 
 What was the same: the size of the window, the settings files (compared after the runs: no difference in the 379 variables of
 OpenArena and the 47 video settings of SuperTuxKart), vsync off, no sound in OpenArena. The big cores run at 2.15 to 2.18 GHz on
@@ -28,13 +28,14 @@ What was not:
   with this port's driver on Mesa dba445e, and has its whole desktop beside the game.
 - Luanti is 5.18.1 in macOS and 5.15.2 in Debian. OpenArena's engine is ioquake3 2d3151f, compiled on the board, and Debian's
   snapshot of 19 July 2026.
-- One run for each number, but for SuperTuxKart with Vulkan in macOS (2207 and 2209 pictures in 38.1 s).
+- One run for each number, but for SuperTuxKart with Vulkan in macOS (before the last change: 2207 and 2209 pictures in 38.1 s).
 
 ## Where the time goes in macOS
 
-- **OpenGL 2 renderer of OpenArena, Luanti**: one core is busy with the game, Apple's OpenGL and this port's Metal driver, the
-  GPU waits. Apple's OpenGL makes about 1200 command buffers of one picture of OpenArena (`malum-metal/programs/README.md`).
+- **OpenGL 2 renderer of OpenArena**: one core is busy with the game, Apple's OpenGL and this port's Metal driver, the GPU waits. Apple's OpenGL makes about 1200 command buffers of one picture of OpenArena (`malum-metal/programs/README.md`).
 - **SuperTuxKart with OpenGL**: more than half of the time of its main thread is `dynamic_cast`, with which the game looks at each
   object of the track for each picture: about 25 ms of it. In Linux a whole picture takes 13, so GCC's C++ library must be much
   quicker at that than Apple's. The driver is idle nine tenths of the time. The game's Vulkan renderer does not do that.
-- **SuperTuxKart with Vulkan** is close to the 60 of the display on average, with moments below 30.
+- **SuperTuxKart with Vulkan** draws as fast as the display on average, with moments of about 33.
+- **Luanti** waits half of the time for its picture: AppKit hands the surface of an OpenGL window to the window server at once, so
+  `-commit` returns only when the GPU is done with it. Without that the window server would have to wait for the GPU instead.

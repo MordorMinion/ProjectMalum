@@ -73,6 +73,7 @@ They run on the board, after the driver was installed or with `MALUM_PROGRAM_DRI
 | `glsame`, `glold` | OpenGL 4.1 and 2.1 in 27 scenes against Apple's software renderer, in the session of the logged in user |
 | `memory` | 40,000 small buffers, each with its own bytes, and what stays allocated in a program that keeps its finished encoders |
 | `rewrite` | A buffer that gets new bytes between two draws, by a blit, a kernel or both, in Metal's memory and the program's own |
+| `surfaces` | The texture of an IOSurface made again and again, with views, and that its memory is given back |
 | `between` | Buffers that a copy or a kernel changes between two draws into the same picture |
 | `series` | Dispatches that read what the one before has written, any number of threads in a group, and what 2000 small ones cost |
 | `fault` | What comes after a fault of the GPU, also when there is no memory just then: with `MALUM_GPU_LIMIT=67108864` |
@@ -106,7 +107,10 @@ Apple's OpenGL draws with Metal (AppleMetalOpenGLRenderer), and here it does so 
 - `-commit` returns before Mesa has the work: a thread of its own hands it over (`rw_commit_thread()`), and what comes while the
   GPU is busy goes to it together (`-dtvStaysOpen`). `MALUM_METAL_SYNC=1` in the environment does it in `-commit`.
 - The GPU does all of a program's work in one order, so a queue that is far ahead would hold up the others. `-commit` waits when
-  there is too much of it (`-dtvWeight`), not for a number of command buffers: OpenGL has a thousand small ones for a picture.
+  there is too much of its own queue's (`-dtvEnter:`), not for a number of command buffers: OpenGL has a thousand small ones for
+  a picture.
+- The memory of an IOSurface stays with the GPU for a second after its last texture is gone, for the next one: AppKit makes the
+  texture of an OpenGL window anew for each picture (`rw_spare_keep()`).
 - A command buffer that waits for an event nobody sets ends with an error after ten seconds.
 - An argument buffer can hold addresses and resource numbers, but a shader cannot follow a pointer out of memory any further.
 - No ASTC with HDR values, no PVRTC, no sparse textures, no counter samples.
