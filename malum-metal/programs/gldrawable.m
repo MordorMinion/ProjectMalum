@@ -38,6 +38,7 @@ enum { CLIENT_SURFACE = 0x20, SET_ID_MODE = 7, GET_SHAPE = 100, PUT_PICTURE = 10
     for (uint64_t i = 0; i < PICTURES; i++) {
         if (!_pictures[i]) continue;
         IOConnectCallScalarMethod(_connect, PUT_PICTURE, (uint64_t[]){i, 0}, 2, NULL, NULL);
+        malum_gl_picture_gone(_pictures[i]);
         CFRelease(_pictures[i]);
         _pictures[i] = NULL;
     }

@@ -235,6 +235,7 @@ struct syncobj {
 };
 static struct syncobj *g_syncobjs; /* handle - 1 */
 static unsigned g_syncobj_count;
+static unsigned g_syncobj_free; /* all before this one are used */
 
 static struct syncobj *syncobj_get(uint32_t handle) {
     return handle && handle <= g_syncobj_count && g_syncobjs[handle - 1].used ? &g_syncobjs[handle - 1]
@@ -298,7 +299,7 @@ int drmSyncobjCreate(int fd, uint32_t flags, uint32_t *handle) {
     (void)fd;
     int ret = 0;
     pthread_mutex_lock(&g_lock);
-    unsigned i = 0;
+    unsigned i = g_syncobj_free;
     while (i < g_syncobj_count && g_syncobjs[i].used)
         ++i;
     if (i == g_syncobj_count) {
@@ -314,6 +315,7 @@ int drmSyncobjCreate(int fd, uint32_t flags, uint32_t *handle) {
     }
     if (!ret) {
         g_syncobjs[i].used = 1;
+        g_syncobj_free = i + 1;
         g_syncobjs[i].has_binary = (flags & DRM_SYNCOBJ_CREATE_SIGNALED) != 0;
         *handle = i + 1;
     }
@@ -328,6 +330,7 @@ int drmSyncobjDestroy(int fd, uint32_t handle) {
     if (so) {
         free(so->points);
         memset(so, 0, sizeof *so);
+        if (handle - 1 < g_syncobj_free) g_syncobj_free = handle - 1;
     }
     pthread_mutex_unlock(&g_lock);
     return result(so ? 0 : -EINVAL);
@@ -360,6 +363,14 @@ int drmSyncobjTimelineSignal(int fd, const uint32_t *handles, uint64_t *points, 
     pthread_mutex_unlock(&g_lock);
     return result(ret);
 }
+int malum_drm_syncobj_copy(int fd, uint32_t from, uint32_t *copy) {
+    const int ret = drmSyncobjCreate(fd, 0, copy);
+    if (ret) return ret;
+    if (!drmSyncobjTransfer(fd, *copy, 0, from, 0, 0)) return 0;
+    (void)drmSyncobjDestroy(fd, *copy);
+    return -1;
+}
+
 int malum_drm_syncobj_lost(uint32_t handle) {
     pthread_mutex_lock(&g_lock);
     struct syncobj *so = syncobj_get(handle);
@@ -864,6 +875,12 @@ static int group_destroy(uint32_t id) {
     return call_handle(MALI_GROUP_DESTROY, id);
 }
 
+static _Atomic(void (*)(void)) before_submit;
+
+void malum_drm_before_submit(void (*call)(void)) {
+    atomic_store(&before_submit, call);
+}
+
 static int group_submit(struct drm_panthor_group_submit *gs) {
     for (uint32_t i = 0; i < gs->queue_submits.count; ++i) {
         struct drm_panthor_queue_submit qs;
@@ -880,6 +897,8 @@ static int group_submit(struct drm_panthor_group_submit *gs) {
                                                  qs.stream_size, qs.latest_flush};
             struct mali_group_job out = {0};
             unsigned spins = 0;
+            void (*const before)(void) = atomic_load(&before_submit);
+            if (before) before();
             __asm__ volatile("dsb sy" ::: "memory"); /* what the CPU wrote for this job */
             while ((ret = call(MALI_GROUP_SUBMIT, &in, sizeof in, &out, sizeof out)) == -EBUSY) {
                 nap(&spins); /* the ring is full */

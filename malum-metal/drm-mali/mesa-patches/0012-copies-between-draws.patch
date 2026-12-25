@@ -1,0 +1,694 @@
+Patch to Mesa dba445e0f6bb2e3c8b271dbe20f0bb782d1b920c (MIT) for ../../rwa/build_rwa_software.sh with MALI_TOOLS. Apply with
+`patch -p1` in the Mesa source, after 0011.
+
+Why: Apple's OpenGL ends the work of a context before nearly every glBufferSubData(). A picture of OpenArena's OpenGL 2 renderer
+is 1200 command buffers, most of them one copy of some hundred bytes, and was 88 passes that load and store all of the picture
+and 130 jobs beside them. It is about 16 and 10 now.
+
+- A copy or a grid between two draws goes into their batch (panfrost_render_batch_for()). Vertices and indices are fetched in the
+  order of the commands, so what those read may change in between; what the fragments use may not, and that is kept for each
+  buffer (PAN_BO_ACCESS_FRAGMENTS).
+- There are barriers only where one is needed: copies to different places have none between them (panfrost_csf_batch::since).
+- Storage buffers that a shader only reads are no longer written to in the eyes of the driver.
+- Grids and draws that use memory by its address (ray tracing) stay apart from all others, since nobody knows what they touch
+  (panfrost_untracked()).
+- Batches without work are not submitted, the cache of free memory has a list for each kind of memory, and a fence is a copy of
+  the state of a queue instead of a trip through a file.
+
+../../programs/tests: between.m, series.m, rays.m.
+
+--- a/src/gallium/drivers/panfrost/pan_bo.c
++++ b/src/gallium/drivers/panfrost/pan_bo.c
+@@ -178,9 +178,10 @@
+ }
+ 
+ static struct list_head *
+-pan_bucket(struct panfrost_device *dev, unsigned size)
++pan_bucket(struct panfrost_device *dev, unsigned size, uint32_t flags)
+ {
+-   return &dev->bo_cache.buckets[pan_bucket_index(size)];
++   return &dev->bo_cache.buckets[pan_bucket_index(size) * NR_BO_CACHE_KINDS +
++                                 flags % NR_BO_CACHE_KINDS];
+ }
+ 
+ /* Tries to fetch a BO of sufficient size with the appropriate flags from the
+@@ -193,7 +194,7 @@
+                         uint32_t flags, const char *label, bool dontwait)
+ {
+    pthread_mutex_lock(&dev->bo_cache.lock);
+-   struct list_head *bucket = pan_bucket(dev, size);
++   struct list_head *bucket = pan_bucket(dev, size, flags);
+    struct panfrost_bo *bo = NULL;
+ 
+    /* Iterate the bucket looking for something suitable */
+@@ -262,7 +263,8 @@
+    /* Must be first */
+    pthread_mutex_lock(&dev->bo_cache.lock);
+ 
+-   struct list_head *bucket = pan_bucket(dev, MAX2(panfrost_bo_size(bo), 4096));
++   struct list_head *bucket = pan_bucket(dev, MAX2(panfrost_bo_size(bo), 4096),
++                                         bo->flags);
+    struct timespec time;
+ 
+    pan_kmod_bo_make_evictable(bo->kmod_bo);
+--- a/src/gallium/drivers/panfrost/pan_cmdstream.c
++++ b/src/gallium/drivers/panfrost/pan_cmdstream.c
+@@ -1484,10 +1484,14 @@
+       struct panfrost_resource *rsrc = pan_resource(sb.buffer);
+       struct panfrost_bo *bo = rsrc->bo;
+ 
+-      panfrost_batch_write_rsrc(batch, rsrc);
+-
+-      util_range_add(&rsrc->base, &rsrc->valid_buffer_range, sb.buffer_offset,
+-                     sb.buffer_size);
++      /* (what is only read keeps no batch from going on, Project Malum) */
++      if (ctx->ssbo_writable[st] & BITFIELD_BIT(ssbo_id)) {
++         panfrost_batch_write_rsrc(batch, rsrc);
++         util_range_add(&rsrc->base, &rsrc->valid_buffer_range,
++                        sb.buffer_offset, sb.buffer_size);
++      } else {
++         panfrost_batch_read_rsrc(batch, rsrc);
++      }
+       pan_pack(&bufs[ssbo_id], BUFFER, cfg) {
+          cfg.size = sb.buffer_size;
+          cfg.address = bo->ptr.gpu + sb.buffer_offset;
+@@ -3287,10 +3291,12 @@
+       batch->blend = panfrost_emit_blend_valhall(batch);
+ 
+    if (dirty & PAN_DIRTY_VERTEX) {
++      batch->in_order = true;
+       batch->attribs[MESA_SHADER_VERTEX] = panfrost_emit_vertex_data(batch);
+ 
+       batch->attrib_bufs[MESA_SHADER_VERTEX] =
+          panfrost_emit_vertex_buffers(batch);
++      batch->in_order = false;
+    }
+ #else
+    /* Always re-emit vertex attributes, in midgard and bifrost they depend on
+@@ -3409,7 +3415,9 @@
+ 
+    batch->indices = 0;
+    if (info->index_size && PAN_ARCH >= 9) {
++      batch->in_order = true;
+       batch->indices = panfrost_get_index_buffer(batch, info, draw);
++      batch->in_order = false;
+ 
+       /* Use index count to estimate vertex count */
+       panfrost_increase_vertex_count(batch, draw->count);
+@@ -3475,7 +3483,9 @@
+    panfrost_statistics_record(ctx, info, draw);
+ 
+    panfrost_update_state_3d(batch);
++   batch->in_order = true;
+    panfrost_update_shader_state(batch, MESA_SHADER_VERTEX);
++   batch->in_order = false;
+    panfrost_update_shader_state(batch, MESA_SHADER_FRAGMENT);
+    panfrost_clean_state_3d(ctx);
+ 
+@@ -3628,7 +3638,9 @@
+    }
+ 
+    panfrost_update_state_3d(batch);
++   batch->in_order = true;
+    panfrost_update_shader_state(batch, MESA_SHADER_VERTEX);
++   batch->in_order = false;
+    panfrost_update_shader_state(batch, MESA_SHADER_FRAGMENT);
+    panfrost_clean_state_3d(ctx);
+ 
+@@ -3888,6 +3900,53 @@
+ }
+ #endif
+ 
++#if PAN_ARCH >= 10
++/* See panfrost_render_batch_for(). */
++static struct panfrost_batch *
++panfrost_render_batch_for_grid(struct panfrost_context *ctx,
++                               const struct pipe_grid_info *info)
++{
++   const mesa_shader_stage st = MESA_SHADER_COMPUTE;
++   struct panfrost_compiled_shader *ss = ctx->prog[st];
++   struct panfrost_resource *rsrcs[32];
++   uint32_t written = 0;
++   unsigned count = 0;
++
++   /* Buffers only: a texture has more parts than the one resource. The stack
++    * and the shared memory are the batch's. */
++   if (!ss || info->indirect || ss->info.tls_size || ss->info.wls_size ||
++       info->variable_shared_mem || ctx->image_mask[st] ||
++       ctx->sampler_view_count[st])
++      return NULL;
++   util_dynarray_foreach(&ctx->global_buffers, struct pipe_resource *, res) {
++      if (*res)
++         return NULL;
++   }
++
++   u_foreach_bit(i, ctx->ssbo_mask[st]) {
++      if (count == ARRAY_SIZE(rsrcs))
++         return NULL;
++      if (ctx->ssbo_writable[st] & BITFIELD_BIT(i))
++         written |= BITFIELD_BIT(count);
++      rsrcs[count++] = pan_resource(ctx->ssbo[st][i].buffer);
++   }
++   u_foreach_bit(i, ctx->constant_buffer[st].enabled_mask) {
++      struct pipe_resource *buffer = ctx->constant_buffer[st].cb[i].buffer;
++
++      if (count == ARRAY_SIZE(rsrcs))
++         return NULL;
++      if (buffer)
++         rsrcs[count++] = pan_resource(buffer);
++   }
++
++   const uint64_t threads = (uint64_t)info->grid[0] * info->grid[1] *
++                            info->grid[2] * info->block[0] * info->block[1] *
++                            info->block[2];
++   return panfrost_render_batch_for(ctx, rsrcs, count, written,
++                                    threads <= 65536);
++}
++#endif
++
+ static void
+ panfrost_launch_grid(struct pipe_context *pipe,
+                      const struct pipe_grid_info *info)
+@@ -3895,12 +3954,37 @@
+    struct panfrost_context *ctx = pan_context(pipe);
+ 
+ #if PAN_ARCH >= 10
+-   if (ctx->compute_series && panfrost_can_join(ctx, info)) {
+-      struct panfrost_batch *batch = ctx->batch[PANFROST_BATCH_COMPUTE];
++   if (ctx->compute_series) {
++      panfrost_end_untracked(ctx);
+ 
+-      GENX(csf_compute_barrier)(batch);
+-      panfrost_launch_grid_on_batch(pipe, batch, info);
+-      return;
++      struct panfrost_batch *render = panfrost_render_batch_for_grid(ctx, info);
++      if (render) {
++         /* The descriptors that were made are those of another batch */
++         ctx->dirty_shader[MESA_SHADER_COMPUTE] = ~0;
++         render->in_order = true;
++         GENX(csf_before_grid)(render);
++         panfrost_launch_grid_on_batch(pipe, render, info);
++         render->in_order = false;
++         ctx->dirty_shader[MESA_SHADER_COMPUTE] = ~0;
++         return;
++      }
++      if (panfrost_can_join(ctx, info)) {
++         struct panfrost_batch *batch = ctx->batch[PANFROST_BATCH_COMPUTE];
++
++         GENX(csf_before_grid)(batch);
++         panfrost_launch_grid_on_batch(pipe, batch, info);
++         return;
++      }
++      /* Draws that were recorded before go on being recorded, if they have
++       * nothing to do with this: what it reads and writes says so. */
++      if (ctx->batch[PANFROST_BATCH_COMPUTE])
++         panfrost_flush_batch(ctx->batch[PANFROST_BATCH_COMPUTE], "Full series of grids");
++
++      struct panfrost_batch *batch = panfrost_get_compute_batch(ctx);
++      if (batch) {
++         panfrost_launch_grid_on_batch(pipe, batch, info);
++         return;
++      }
+    }
+ #endif
+ 
+@@ -4053,10 +4137,41 @@
+    uint32_t wgs = DIV_ROUND_UP(chunks, PANLIB_COPY_MEM_WG_SIZE);
+ 
+    /* Mirror panfrost_launch_grid's barrier semantics: flush pending work
+-    * before and after so the copy is ordered against other batches. */
+-   panfrost_flush_all_batches(ctx, "Compute buffer copy pre-barrier");
+-
+-   struct panfrost_batch *batch = panfrost_get_compute_batch(ctx);
++    * before and after so the copy is ordered against other batches. In a series
++    * (Project Malum) it goes after the grids before it, as a grid does. */
++   if (ctx->compute_series)
++      panfrost_end_untracked(ctx);
++#if PAN_ARCH >= 10
++   struct panfrost_resource *both[] = {dst, src};
++   struct panfrost_batch *render =
++      ctx->compute_series ? panfrost_render_batch_for(ctx, both, 2, 1, size <= 65536) : NULL;
++   if (render) {
++      render->in_order = true;
++      panfrost_batch_read_rsrc(render, src);
++      panfrost_batch_write_rsrc(render, dst);
++      GENX(csf_before_copy)(render, dst_addr, src_addr, size);
++      panlib_copy_mem(render, panlib_1d(wgs), PANLIB_BARRIER_JM_BARRIER,
++                      dst_addr, src_addr, size);
++      GENX(csf_after_copy)(render, dst_addr, src_addr, size);
++      render->compute_count++;
++      render->in_order = false;
++      return;
++   }
++#endif
++   struct panfrost_batch *batch = ctx->batch[PANFROST_BATCH_COMPUTE];
++   const bool join = PAN_ARCH >= 10 && ctx->compute_series && batch &&
++                     batch->compute_count && batch->compute_count < 64;
++#if PAN_ARCH >= 10
++   if (join)
++      GENX(csf_before_copy)(batch, dst_addr, src_addr, size);
++#endif
++   if (!join) {
++      if (!ctx->compute_series)
++         panfrost_flush_all_batches(ctx, "Compute buffer copy pre-barrier");
++      else if (batch)
++         panfrost_flush_batch(batch, "Full series of grids");
++      batch = panfrost_get_compute_batch(ctx);
++   }
+    if (!batch) {
+       mesa_loge("panfrost_compute_copy_buffer failed");
+       ctx->dropped_work++;
+@@ -4073,6 +4188,10 @@
+     * the copy is correct regardless of whether the flag is honored. */
+    panlib_copy_mem(batch, panlib_1d(wgs), PANLIB_BARRIER_JM_BARRIER, dst_addr,
+                    src_addr, size);
++#if PAN_ARCH >= 10
++   if (ctx->compute_series)
++      GENX(csf_after_copy)(batch, dst_addr, src_addr, size);
++#endif
+ 
+    /* panfrost_launch_precomp only queues the job into the batch's job chain;
+     * the caller must account for the compute work so panfrost_batch_submit
+@@ -4080,7 +4199,8 @@
+     * panfrost_launch_grid_on_batch does). */
+    batch->compute_count++;
+ 
+-   panfrost_flush_all_batches(ctx, "Compute buffer copy post-barrier");
++   if (!ctx->compute_series)
++      panfrost_flush_all_batches(ctx, "Compute buffer copy post-barrier");
+ }
+ #endif
+ 
+--- a/src/gallium/drivers/panfrost/pan_context.c
++++ b/src/gallium/drivers/panfrost/pan_context.c
+@@ -411,6 +411,8 @@
+ 
+    util_set_shader_buffers_mask(ctx->ssbo[shader], &ctx->ssbo_mask[shader],
+                                 buffers, start, count);
++   ctx->ssbo_writable[shader] &= ~u_bit_consecutive(start, count);
++   ctx->ssbo_writable[shader] |= writable_bitmask << start;
+ 
+    ctx->dirty_shader[shader] |= PAN_DIRTY_STAGE_SSBO;
+ }
+--- a/src/gallium/drivers/panfrost/pan_context.h
++++ b/src/gallium/drivers/panfrost/pan_context.h
+@@ -195,6 +195,7 @@
+ 
+    struct pipe_shader_buffer ssbo[MESA_SHADER_STAGES][PIPE_MAX_SHADER_BUFFERS];
+    uint32_t ssbo_mask[MESA_SHADER_STAGES];
++   uint32_t ssbo_writable[MESA_SHADER_STAGES]; /* Project Malum */
+ 
+    struct pipe_image_view images[MESA_SHADER_STAGES][PIPE_MAX_SHADER_IMAGES];
+    uint32_t image_mask[MESA_SHADER_STAGES];
+@@ -273,6 +274,7 @@
+    /* Project Malum: more compute work follows, see
+     * panfrost_compute_series() */
+    bool compute_series;
++   bool untracked; /* see panfrost_untracked() */
+    unsigned dropped_work; /* see panfrost_dropped_work() */
+ };
+ 
+--- a/src/gallium/drivers/panfrost/pan_csf.c
++++ b/src/gallium/drivers/panfrost/pan_csf.c
+@@ -454,6 +454,16 @@
+  * FIXME: Note that this would stop to work on v11+ if at some point panfrost
+  * starts to use cs_next_sb_entry as panvk does.
+  */
++/* Project Malum: a barrier costs more than a small copy, and OpenGL programs
++ * have a few of those before each draw. So they are where one is needed. */
++static void
++csf_before_draw(struct panfrost_batch *batch)
++{
++   if (batch->csf.since.count || batch->csf.since.unknown)
++      GENX(csf_compute_barrier)(batch);
++   batch->csf.since.draws = true;
++}
++
+ static void
+ csf_select_endpoint_sb(struct panfrost_batch *batch, unsigned slot)
+ {
+@@ -1174,6 +1184,7 @@
+ {
+    PAN_TRACE_FUNC(PAN_TRACE_GL_CSF);
+ 
++   csf_before_draw(batch);
+    csf_select_endpoint_sb(batch, PANFROST_SB_RENDER);
+    struct cs_builder *b = batch->csf.cs.builder;
+    struct pan_csf_tiler_oom_ctx *oom_ctx = batch->csf.tiler_oom_ctx.cpu;
+@@ -1382,6 +1393,7 @@
+       cs_run_compute(b, task_increment, task_axis,
+                      cs_shader_res_sel(0, 0, 0, 0));
+    }
++   batch->csf.since.unknown = true;
+ }
+ 
+ /* Project Malum: what comes next in this batch sees what the grids before it
+@@ -1400,6 +1412,53 @@
+                    MALI_CS_OTHER_FLUSH_MODE_INVALIDATE, flush_id,
+                    cs_defer(0, 0));
+    cs_wait_slot(b, PANFROST_SB_LS);
++   memset(&batch->csf.since, 0, sizeof(batch->csf.since));
++}
++
++void
++GENX(csf_before_grid)(struct panfrost_batch *batch)
++{
++   if (batch->csf.since.count || batch->csf.since.unknown ||
++       batch->csf.since.draws)
++      GENX(csf_compute_barrier)(batch);
++}
++
++void
++GENX(csf_before_copy)(struct panfrost_batch *batch, uint64_t dst, uint64_t src,
++                      unsigned size)
++{
++   bool needed = batch->csf.since.draws || batch->csf.since.unknown ||
++                 batch->csf.since.count + 2 >
++                    ARRAY_SIZE(batch->csf.since.copies);
++
++   for (unsigned i = 0; i < batch->csf.since.count && !needed; i++) {
++      const uint64_t start = batch->csf.since.copies[i].start;
++      const uint64_t end = batch->csf.since.copies[i].end;
++
++      needed = (dst < end && start < dst + size) ||
++               (batch->csf.since.copies[i].written && src < end &&
++                start < src + size);
++   }
++   if (needed)
++      GENX(csf_compute_barrier)(batch);
++}
++
++/* panfrost_launch_precomp() does not know what it is for. */
++void
++GENX(csf_after_copy)(struct panfrost_batch *batch, uint64_t dst, uint64_t src,
++                     unsigned size)
++{
++   const unsigned i = batch->csf.since.count;
++
++   assert(i + 2 <= ARRAY_SIZE(batch->csf.since.copies));
++   batch->csf.since.copies[i].start = dst;
++   batch->csf.since.copies[i].end = dst + size;
++   batch->csf.since.copies[i].written = true;
++   batch->csf.since.copies[i + 1].start = src;
++   batch->csf.since.copies[i + 1].end = src + size;
++   batch->csf.since.copies[i + 1].written = false;
++   batch->csf.since.count += 2;
++   batch->csf.since.unknown = false;
+ }
+ 
+ void
+@@ -1408,6 +1467,7 @@
+ {
+    PAN_TRACE_FUNC(PAN_TRACE_GL_CSF);
+ 
++   csf_before_draw(batch);
+    csf_select_endpoint_sb(batch, PANFROST_SB_RENDER);
+    struct cs_builder *b = batch->csf.cs.builder;
+ 
+@@ -1767,6 +1827,7 @@
+ {
+    PAN_TRACE_FUNC(PAN_TRACE_GL_CSF);
+ 
++   csf_before_draw(batch);
+    csf_select_endpoint_sb(batch, PANFROST_SB_RENDER);
+    struct cs_builder *b = batch->csf.cs.builder;
+ 
+@@ -1807,6 +1868,7 @@
+ {
+    PAN_TRACE_FUNC(PAN_TRACE_GL_CSF);
+ 
++   csf_before_draw(batch);
+    csf_select_endpoint_sb(batch, PANFROST_SB_RENDER);
+    struct cs_builder *b = batch->csf.cs.builder;
+ 
+@@ -1907,6 +1969,7 @@
+ {
+    PAN_TRACE_FUNC(PAN_TRACE_GL_CSF);
+ 
++   csf_before_draw(batch);
+    struct cs_builder *b = batch->csf.cs.builder;
+    struct MALI_DCD_FLAGS_0 dcd_flags0_unpacked = { 0, };
+    struct MALI_DCD_FLAGS_1 dcd_flags1_unpacked = { 0, };
+--- a/src/gallium/drivers/panfrost/pan_csf.h
++++ b/src/gallium/drivers/panfrost/pan_csf.h
+@@ -66,6 +66,18 @@
+ };
+ 
+ struct panfrost_csf_batch {
++   /* Project Malum: what the commands since the last csf_compute_barrier() do
++    * with memory. */
++   struct {
++      bool draws;    /* there are some: they may read anything */
++      bool unknown;  /* there are grids: they may write anything too */
++      unsigned count;
++      struct {
++         uint64_t start, end;
++         bool written;
++      } copies[32];
++   } since;
++
+    /* CS related fields. */
+    struct {
+       /* CS builder. */
+@@ -145,6 +157,11 @@
+ void GENX(csf_launch_grid)(struct panfrost_batch *batch,
+                            const struct pipe_grid_info *info);
+ void GENX(csf_compute_barrier)(struct panfrost_batch *batch);
++void GENX(csf_before_grid)(struct panfrost_batch *batch);
++void GENX(csf_before_copy)(struct panfrost_batch *batch, uint64_t dst,
++                           uint64_t src, unsigned size);
++void GENX(csf_after_copy)(struct panfrost_batch *batch, uint64_t dst,
++                          uint64_t src, unsigned size);
+ int GENX(csf_ensure_context)(struct panfrost_context *ctx);
+ void GENX(csf_launch_draw)(struct panfrost_batch *batch,
+                            const struct pipe_draw_info *info,
+--- a/src/gallium/drivers/panfrost/pan_device.h
++++ b/src/gallium/drivers/panfrost/pan_device.h
+@@ -58,6 +58,10 @@
+ /* Fencepost problem, hence the off-by-one */
+ #define NR_BO_CACHE_BUCKETS (MAX_BO_CACHE_BUCKET - MIN_BO_CACHE_BUCKET + 1)
+ 
++/* Project Malum: each size has buckets by the flags of the BOs. Only one with
++ * the same flags will do, and there can be hundreds of the others before it. */
++#define NR_BO_CACHE_KINDS 128
++
+ struct panfrost_precomp_cache;
+ 
+ struct panfrost_device {
+@@ -130,7 +134,7 @@
+        * 2^(12 + MAX_BO_CACHE_BUCKETS).
+        * Each bucket is a linked list of free panfrost_bo objects. */
+ 
+-      struct list_head buckets[NR_BO_CACHE_BUCKETS];
++      struct list_head buckets[NR_BO_CACHE_BUCKETS * NR_BO_CACHE_KINDS];
+    } bo_cache;
+ 
+    struct pan_fb_preload_cache fb_preload_cache;
+--- a/src/gallium/drivers/panfrost/pan_fence.c
++++ b/src/gallium/drivers/panfrost/pan_fence.c
+@@ -113,6 +113,18 @@
+    struct panfrost_device *dev = pan_device(ctx->base.screen);
+    int fd = -1, ret;
+ 
++#ifdef __APPLE__ /* Project Malum */
++   struct pipe_fence_handle *copy = calloc(1, sizeof(*copy));
++   if (!copy || malum_drm_syncobj_copy(panfrost_device_fd(dev), ctx->syncobj,
++                                       &copy->syncobj)) {
++      mesa_loge("no copy of the fence");
++      free(copy);
++      return NULL;
++   }
++   pipe_reference_init(&copy->reference, 1);
++   return copy;
++#endif
++
+    /* Snapshot the last rendering out fence. We'd rather have another
+     * syncobj instead of a sync file, but this is all we get.
+     * (HandleToFD/FDToHandle just gives you another syncobj ID for the
+--- a/src/gallium/drivers/panfrost/pan_job.c
++++ b/src/gallium/drivers/panfrost/pan_job.c
+@@ -393,6 +393,8 @@
+       panfrost_batch_read_rsrc(batch, rsrc->shadow_image);
+ 
+    uint32_t access = PAN_BO_ACCESS_READ | PAN_BO_ACCESS_PER_CTX_TRACKING;
++   if (!batch->in_order)
++      access |= PAN_BO_ACCESS_FRAGMENTS;
+ 
+    pan_resource_update_access(batch->ctx, rsrc, false);
+    panfrost_batch_add_bo_old(batch, rsrc->bo, access);
+@@ -416,6 +418,8 @@
+       panfrost_batch_write_rsrc(batch, rsrc->shadow_image);
+ 
+    uint32_t access = PAN_BO_ACCESS_WRITE | PAN_BO_ACCESS_PER_CTX_TRACKING;
++   if (!batch->in_order)
++      access |= PAN_BO_ACCESS_FRAGMENTS | PAN_BO_ACCESS_FRAGMENTS_WRITE;
+ 
+    pan_resource_update_access(batch->ctx, rsrc, true);
+    panfrost_batch_add_bo_old(batch, rsrc->bo, access);
+@@ -805,15 +809,12 @@
+    PAN_TRACE_SCOPE(PAN_TRACE_GL_JOB, "%s reason=\"%s\"", __func__, reason);
+    perf_debug(ctx, "Flushing everything due to: %s", reason);
+ 
+-   struct panfrost_batch *batch = panfrost_get_compute_batch(ctx);
+-   if (batch)
+-      panfrost_batch_submit(ctx, batch);
+-
+-   batch = panfrost_get_render_batch(ctx);
+-   if (!batch)
+-      return;
+-
+-   panfrost_batch_submit(ctx, batch);
++   /* Project Malum: only those that there are. Making an empty one of each to
++    * submit it took a tenth of the time when a program flushes often. */
++   if (ctx->batch[PANFROST_BATCH_COMPUTE])
++      panfrost_batch_submit(ctx, ctx->batch[PANFROST_BATCH_COMPUTE]);
++   if (ctx->batch[PANFROST_BATCH_RENDER])
++      panfrost_batch_submit(ctx, ctx->batch[PANFROST_BATCH_RENDER]);
+ 
+    for (unsigned i = 0; i < PAN_MAX_RENDER_BATCHES; i++) {
+       if (ctx->batches.slots[i].seqnum)
+@@ -831,17 +832,80 @@
+    return pan_context(pipe)->dropped_work;
+ }
+ 
++/* Project Malum: the batch of draws that a grid or copy which uses these
++ * resources (and writes those in the mask) can go into, between two draws.
++ * Without that the batch would have to be submitted if it writes one of them or
++ * uses one that is written, and be started again with all its tiles loaded. If
++ * none does, a `small` one goes with the latest draws: it is likely for the
++ * next one, and less work than a submission of its own. It cannot be if that is
++ * about the batch's fragments: they are drawn after the last command. */
++struct panfrost_batch *
++panfrost_render_batch_for(struct panfrost_context *ctx,
++                          struct panfrost_resource **rsrcs, unsigned count,
++                          uint32_t written, bool small)
++{
++   struct panfrost_batch *found = NULL, *latest = NULL;
++   unsigned i;
++
++   foreach_batch(ctx, i) {
++      struct panfrost_batch *batch = &ctx->batches.slots[i];
++
++      if (batch->type != PANFROST_BATCH_RENDER)
++         continue;
++      if (!latest || batch->seqnum > latest->seqnum)
++         latest = batch;
++      for (unsigned j = 0; j < count; j++) {
++         const pan_bo_access access = *panfrost_batch_get_bo_access(
++            batch, panfrost_bo_handle(rsrcs[j]->bo));
++         const bool writes = written & BITFIELD_BIT(j);
++
++         if (!(access & (writes ? PAN_BO_ACCESS_RW : PAN_BO_ACCESS_WRITE)))
++            continue;
++         if ((found && found != batch) ||
++             (access & (writes ? PAN_BO_ACCESS_FRAGMENTS
++                               : PAN_BO_ACCESS_FRAGMENTS_WRITE)))
++            return NULL;
++         found = batch;
++      }
++   }
++   if (!found && small)
++      found = latest;
++   return found && found->draw_count ? found : NULL;
++}
++
++/* Project Malum: the next draw reads or writes memory that it has only the
++ * address of, so nobody knows whether it depends on the batches there are. The
++ * same goes for what comes after it. */
++void
++panfrost_untracked(struct pipe_context *pipe)
++{
++   struct panfrost_context *ctx = pan_context(pipe);
++
++   if (ctx->batch[PANFROST_BATCH_COMPUTE])
++      panfrost_flush_all_batches(ctx, "Untracked draw");
++   ctx->untracked = true;
++}
++
++void
++panfrost_end_untracked(struct panfrost_context *ctx)
++{
++   if (ctx->untracked)
++      panfrost_flush_all_batches(ctx, "After an untracked draw");
++   ctx->untracked = false;
++}
++
+ /* Project Malum: from now on (`more`) grids that follow each other go into one
+  * batch, with barriers between them, until this is called again without it.
+  * The caller does not draw in between. */
+-void
++bool
+ panfrost_compute_series(struct pipe_context *pipe, bool more)
+ {
+    struct panfrost_context *ctx = pan_context(pipe);
++   const bool before = ctx->compute_series;
+ 
+-   if (ctx->compute_series && !more)
+-      panfrost_flush_all_batches(ctx, "End of a series of grids");
++   /* Draws after it submit the batch themselves if they read what it writes. */
+    ctx->compute_series = more;
++   return before;
+ }
+ 
+ void
+--- a/src/gallium/drivers/panfrost/pan_job.h
++++ b/src/gallium/drivers/panfrost/pan_job.h
+@@ -27,6 +27,10 @@
+  */
+ #define PAN_BO_ACCESS_PER_CTX_TRACKING BITFIELD_BIT(2)
+ 
++/* Project Malum: see panfrost_batch::in_order */
++#define PAN_BO_ACCESS_FRAGMENTS       BITFIELD_BIT(3)
++#define PAN_BO_ACCESS_FRAGMENTS_WRITE BITFIELD_BIT(4)
++
+ typedef uint8_t pan_bo_access;
+ 
+ /* Type of batches. */
+@@ -46,6 +50,11 @@
+ struct panfrost_batch {
+    enum panfrost_batch_type type;
+ 
++   /* Project Malum: what is recorded now runs in the order of the commands:
++    * fetching indices and vertices, vertex shaders, grids. All else runs with
++    * the fragments, after them all (PAN_BO_ACCESS_FRAGMENTS). */
++   bool in_order;
++
+    struct panfrost_context *ctx;
+    struct pipe_framebuffer_state key;
+ 
+@@ -232,6 +241,13 @@
+ bool panfrost_any_batch_reads_rsrc(struct panfrost_context *ctx,
+                                    struct panfrost_resource *rsrc);
+ 
++void panfrost_end_untracked(struct panfrost_context *ctx);
++
++struct panfrost_batch *
++panfrost_render_batch_for(struct panfrost_context *ctx,
++                          struct panfrost_resource **rsrcs, unsigned count,
++                          uint32_t written, bool small);
++
+ bool panfrost_any_batch_writes_rsrc(struct panfrost_context *ctx,
+                                     struct panfrost_resource *rsrc);
+ 
+--- a/src/gallium/drivers/panfrost/pan_precomp.c
++++ b/src/gallium/drivers/panfrost/pan_precomp.c
+@@ -388,5 +388,6 @@
+    assert(task_axis <= MALI_TASK_AXIS_Z);
+    assert(task_increment > 0);
+    cs_run_compute(b, task_increment, task_axis, cs_shader_res_sel(0, 0, 0, 0));
++   batch->csf.since.unknown = true;
+ #endif
+ }
+--- a/src/gallium/drivers/panfrost/pan_public.h
++++ b/src/gallium/drivers/panfrost/pan_public.h
+@@ -21,7 +21,9 @@
+ panfrost_create_screen(int fd, const struct pipe_screen_config *config,
+                        struct renderonly *ro);
+ 
+-void panfrost_compute_series(struct pipe_context *pipe, bool more);
++/* Returns what it was before */
++bool panfrost_compute_series(struct pipe_context *pipe, bool more);
++void panfrost_untracked(struct pipe_context *pipe);
+ 
+ struct pipe_fence_handle;
+ bool panfrost_fence_lost(struct pipe_fence_handle *fence);

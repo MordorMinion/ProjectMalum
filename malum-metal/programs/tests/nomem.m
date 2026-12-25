@@ -108,7 +108,7 @@ static int use(uint32_t k) {
 }
 /* A picture that needs more memory of the driver's own: samples, depth, 16-bit colors and many triangles; then a copy of it
  * by the GPU. 0: all is right */
-static int heavy(id<MTLRenderPipelineState> many, id<MTLDepthStencilState> depth) {
+static int heavy_in_pool(id<MTLRenderPipelineState> many, id<MTLDepthStencilState> depth) {
     enum { WIDE = 480, HIGH = 270 };
     MTLTextureDescriptor *td =
         [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
@@ -160,6 +160,12 @@ static int heavy(id<MTLRenderPipelineState> many, id<MTLDepthStencilState> depth
             c[0] != 0x3800 || c[1] != 0x4000 || c[3] != 0x3c00; /* .5, 2, any, 1: the nearest instance's */
     }
     return (int)wrong;
+}
+/* (-contents leaves the buffer in the pool, 1 MiB each time) */
+static int heavy(id<MTLRenderPipelineState> many, id<MTLDepthStencilState> depth) {
+    @autoreleasepool {
+        return heavy_in_pool(many, depth);
+    }
 }
 int main(void) {
     @autoreleasepool {

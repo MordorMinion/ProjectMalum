@@ -20,8 +20,13 @@ void malum_drm_surface_owner(uint32_t pid);
 uint64_t malum_drm_surface_size(uint32_t handle);
 /* The bytes of all buffers this process has now, without imported ones */
 uint64_t malum_drm_allocated(void);
+
+/* `call` is called before each piece of work goes to the GPU, on the thread that submits it. */
+void malum_drm_before_submit(void (*call)(void));
 /* Was the work that this sync object (not a timeline) waited for lost, and not finished? */
 int malum_drm_syncobj_lost(uint32_t handle);
+/* A new sync object that waits for what `from` waits for now: a sync file, without three system calls for its descriptor */
+int malum_drm_syncobj_copy(int fd, uint32_t from, uint32_t *copy);
 /* Memory of this process for drmPrimeFDToHandle(): a number to use once in place of a dmabuf's descriptor, or -1 and errno.
  * malum_drm_memory_handle: the handle that it stands for */
 int malum_drm_import_memory(void *memory, size_t size, int read_only);

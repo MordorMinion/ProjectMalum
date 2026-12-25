@@ -9,7 +9,7 @@ driver behind libdrm; here `malum_drm_mali.c` answers the calls it makes and pas
 | `malum_drm_mali.c`, `include/xf86drm.h` | The part of libdrm that panfrost uses: Panthor's ioctls, buffer mapping, sync objects |
 | `iokit_min.h`, `libIOKit.tbd` | IOKit declarations for the Zig toolchain, which has none |
 | `mali_selftest.c` | Checks the service without Mesa; `fault` as argument adds a page fault |
-| `mesa-patches/` | Changes to Mesa: build on macOS, a page fault with unbound textures, compile time, drawing into IOSurfaces, fewer calls of IOKit, a sampler of its own for texel fetches, checksums of tiles that a shader has changed, many small jobs in one, work that is lost |
+| `mesa-patches/` | Changes to Mesa: build on macOS, a page fault with unbound textures, compile time, drawing into IOSurfaces, fewer calls of IOKit, a sampler of its own for texel fetches, checksums of tiles that a shader has changed, many small jobs in one, work that is lost, copies between two draws of a pass |
 
 Build: `../rwa/build_rwa_software.sh` with `MALI_TOOLS`; it says what it needs. The result runs as root.
 
