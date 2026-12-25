@@ -163,6 +163,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_IOEthernetInterface_ctor", "__ZN19IOEthernetInterfaceC2EPK11OSMetaClass"),
     # IOSurface
     ("kpi_IOSurfaceRoot_lookupSurface", "__ZN13IOSurfaceRoot13lookupSurfaceEjP4task"),
+    ("kpi_IOSurfaceRoot_copyPortNameForSurfaceInTask", "__ZN13IOSurfaceRoot28copyPortNameForSurfaceInTaskEP4taskP9IOSurfacePj"),
     ("kpi_IOSurface_getMemoryDescriptor", "__ZNK9IOSurface19getMemoryDescriptorEv"),
     ("kpi_IOSurface_getWidth", "__ZNK9IOSurface8getWidthEv"),
     ("kpi_IOSurface_getHeight", "__ZNK9IOSurface9getHeightEv"),

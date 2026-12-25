@@ -44,6 +44,9 @@ IOReturn new_client5(void *self, task_t task, void *security_id, uint32_t type, 
                      IOUserClient **handler) noexcept {
     if (type == MALI_CLIENT_TYPE)
         return mali::open_client(self, task, security_id, type, properties, handler);
+    if (type == kSurfaceClientType)
+        return open_surface_client(static_cast<IOService *>(self), task, security_id, type, properties,
+                                   handler);
     return g_client.open(static_cast<IOService *>(self), handler, [&](IOService *client) {
         return kpi_IOUserClient_initWithTask4(client, task, security_id, type, properties);
     });
@@ -73,7 +76,7 @@ IOService *publish(bool gpu) noexcept {
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
     const bool ok =
         g_client.type.init("MalumAcceleratorClient", &kpi_gMetaClass_IOUserClient, kClientSize, no_alloc) &&
-        g_service.type.init("MalumAccelerator", base.meta, kServiceSize, no_alloc);
+        surface_client_ready() && g_service.type.init("MalumAccelerator", base.meta, kServiceSize, no_alloc);
     if (mod) kpi_OSMetaClass_postModLoad(mod);
     if (!ok) return nullptr;
 
@@ -101,10 +104,10 @@ IOService *publish(bool gpu) noexcept {
     kpi_IORegistryEntry_setPropStr(service, "IOUserClientClass", "MalumAcceleratorClient");
     kpi_IORegistryEntry_setPropStr(service, "MetalPluginName", "MalumGpudMetal");
     kpi_IORegistryEntry_setPropStr(service, "MetalPluginClassName", "MalumV3DMTLDevice");
-    /* No IOGLBundleName, so OpenGL uses its software renderer. With AppleMetalOpenGLRenderer, which wants
-     * the name of a GPU maker that it knows in the device's -vendorName, contexts of OpenGL 4.1 come up on
-     * the Mali, but its functions reach Metal in an encoding of its own instead of LLVM bitcode, and
-     * nothing here reads that: every draw is refused. */
+    /* Apple's OpenGL on top of Metal. It ends the program on a GPU of a maker it doesn't know; the
+     * Metal driver's -vendorName tells it which one to treat this GPU as. The CPU renderer has no
+     * such driver, and OpenGL then uses its own software renderer. */
+    if (gpu) kpi_IORegistryEntry_setPropStr(service, "IOGLBundleName", "AppleMetalOpenGLRenderer");
     kpi_IORegistryEntry_setPropStr(service, "model",
                                    gpu ? "Arm Mali-G610 (RK3588)" : "Malum CPU renderer (no GPU)");
     kpi_IORegistryEntry_setPropU64(service, "IOAccelRevision", 2ULL, 32u);

@@ -15,6 +15,8 @@ kernel lets each program open the GPU through the accelerator's service, which m
 | `indirect.m`, `indirect.h` | Indirect command buffers: the commands as words in a buffer that the processor or a shader writes |
 | `mesh.m`, `mesh.h` | The buffer between object function, mesh function and draw |
 | `accel.m`, `accel_tree.c` | Acceleration structures: what the descriptors say, and the tree of boxes over it. The shaders' side is `air_ray.c` in [0010](../rwa/patches/0010-programs.patch). |
+| `reflection.m` | What Metal tells a program about a pipeline's arguments |
+| `opengl.m`, `gldrawable.m` | OpenGL's functions and windows, see below |
 | `tests/` | Programs that check drawing on the board, see below |
 
 ## Install
@@ -65,7 +67,9 @@ They run on the board, after the driver was installed or with `MALUM_PROGRAM_DRI
 | `tiles` | Tile functions between the draws of a pass, and a picture that is drawn again after a kernel has changed it |
 | `views` | Textures that show some levels or slices of another one, as another type, in another format, with other channels |
 | `names` | Argument buffers that the program or a kernel fills with addresses and resource numbers, without an encoder |
-| `vertices` | Vertex buffers whose stride comes with the draw, for vertices and instances; packed attributes |
+| `vertices` | Vertex buffers whose stride comes with the draw, for vertices and instances; packed attributes, whole numbers as floats, flat ones |
+| `kernels` | Threads that do not fill their threadgroups at barriers, texture buffers, the reflection of pipelines |
+| `glsame`, `glold` | OpenGL 4.1 and 2.1 in 27 scenes against Apple's software renderer, in the session of the logged in user |
 | `locks` | A program that holds locks on Metal's objects while another thread works with them |
 | `events` | Command buffers that wait for the processor and for each other, and an event that never comes; their times |
 | `regid` | Metal finds the device by its registry ID |
@@ -75,6 +79,17 @@ They run on the board, after the driver was installed or with `MALUM_PROGRAM_DRI
 
 `cifilters` and `cgasync` refuse to compare the CPU with itself: Core Image and CoreAnimation choose the renderer without
 saying so, and a first version of both passed because both sides used the same one.
+
+## OpenGL
+
+Apple's OpenGL draws with Metal (AppleMetalOpenGLRenderer), and here it does so on the Mali:
+
+- The accelerator service names that renderer (`IOGLBundleName`), and `-vendorName` of the device tells it how to treat the GPU.
+- Its functions are not LLVM bitcode. The library that Metal's compiler service has for them translates them in the program
+  itself (`opengl.m`).
+- It learns from a pipeline's reflection where to bind what (`reflection.m`).
+- A window's pictures are IOSurfaces that the driver makes (`gldrawable.m`) and the kernel hands on to SkyLight, which copies
+  them into a `CAMetalLayer` of the window (`malum-kext/accel_surface.cpp`).
 
 ## Limits
 
@@ -96,8 +111,10 @@ saying so, and a first version of both passed because both sides used the same o
   reflection. Indirect command buffers hold no mesh draws and no patches.
 - The processor sees the memory of a buffer without its cache. Reading much of it takes long: `rays` took 23 s on it and takes 3 s
   on a copy.
-- OpenGL draws with Apple's software renderer (malum-kext/accel_rk3588.cpp says why), Vulkan through MoltenVK on the GPU. Games
-  that have both, such as SuperTuxKart, should be set to Vulkan.
+- OpenGL: tessellation runs with one level for every patch, and only the first viewport is used.
+- The reflection of a pipeline has no members of structs, and argument buffers have no names in it.
+- A kernel with a barrier in a loop or a branch is refused when its threads do not fill their threadgroups: this GPU would wait
+  for the missing ones.
 - No vertex attributes in RGB9E5: this GPU reads them wrongly.
 - Resources of a heap have memory of their own, also where a program lets them overlap.
 - An IOSurface whose rows are not a multiple of 64 bytes is copied for the GPU and back.

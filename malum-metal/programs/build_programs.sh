@@ -31,7 +31,7 @@ done
 patch -s -d "$SRC" -p1 < "$HERE/dtv-metal.patch"
 # the library's own header, not the older copy beside the driver
 cp "$MESA_SRC/src/compiler/air/air_metal.h" "$SRC/air_metal.h"
-cp "$HERE"/{heap,indirect,mesh,accel}.[mh] "$HERE"/accel_tree.[ch] "$SRC/"
+cp "$HERE"/{heap,indirect,mesh,accel,opengl,reflection,gldrawable}.[mh] "$HERE"/accel_tree.[ch] "$SRC/"
 "$LLVM_AS" "$HERE/rw_null.ll" -o "$SRC/rw_null.air"
 {
     echo 'static const unsigned char rw_null_air[] = {'
@@ -42,11 +42,11 @@ cp "$HERE"/{heap,indirect,mesh,accel}.[mh] "$HERE"/accel_tree.[ch] "$SRC/"
 
 T=(--target=arm64-apple-macos15.0 -isysroot "$MACOS_SDK" -fobjc-runtime=macosx-15.0 -fblocks)
 L=(-arch arm64 -platform_version macos 15.0 15.0 -syslibroot "$MACOS_SDK" -fixup_chains -adhoc_codesign)
-for f in DtvMetalDevice.m drawable.m heap.m indirect.m mesh.m accel.m accel_tree.c; do
+for f in DtvMetalDevice.m drawable.m heap.m indirect.m mesh.m accel.m opengl.m reflection.m gldrawable.m accel_tree.c; do
     "$CLANG" "${T[@]}" -O2 -mcpu=cortex-a76 -w -c "$SRC/$f" -o "$OUT/obj/${f%.*}.o"
 done
 # -undefined: classes of Metal that the SDK does not list
-"$LD64" "${L[@]}" -bundle -undefined dynamic_lookup "$OUT/obj/"{DtvMetalDevice,drawable,heap,indirect,mesh,accel,accel_tree}.o -lSystem -lobjc \
+"$LD64" "${L[@]}" -bundle -undefined dynamic_lookup "$OUT/obj/"{DtvMetalDevice,drawable,heap,indirect,mesh,accel,opengl,reflection,gldrawable,accel_tree}.o -lSystem -lobjc \
     -framework Foundation -framework CoreFoundation -framework IOKit -framework IOSurface -framework Metal \
     -o "$OUT/MalumMaliMetal"
 
@@ -73,7 +73,7 @@ if [ -n "${TESTS:-}" ]; then
         n=$(basename "$f" .m)
         "$CLANG" "${T[@]}" -fobjc-arc -O1 -Wall -Wno-deprecated-declarations -c "$f" -o "$OUT/obj/$n.o"
         "$LD64" "${L[@]}" "$OUT/obj/$n.o" -lSystem -lobjc -framework Foundation -framework CoreFoundation -framework Metal \
-            -framework IOSurface -framework CoreImage -framework CoreGraphics -framework CoreText -framework QuartzCore \
+            -framework IOSurface -framework CoreImage -framework CoreGraphics -framework CoreText -framework QuartzCore -framework OpenGL \
             -framework AppKit -framework IOKit -o "$OUT/tests/$n"
     done
 fi

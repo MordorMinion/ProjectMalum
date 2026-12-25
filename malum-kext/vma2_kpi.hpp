@@ -449,6 +449,8 @@ void kpi_bzero(void *dst, size_t len);
 /* IOSurface */
 malum::IOSurface *kpi_IOSurfaceRoot_lookupSurface(malum::IOSurfaceRoot *root, uint32_t surfaceID,
                                                   malum::task_t task);
+malum::IOReturn kpi_IOSurfaceRoot_copyPortNameForSurfaceInTask(malum::IOSurfaceRoot *root, malum::task_t task,
+                                                               malum::IOSurface *surface, uint32_t *name);
 malum::IOMemoryDescriptor *kpi_IOSurface_getMemoryDescriptor(const malum::IOSurface *surf);
 uint32_t kpi_IOSurface_getWidth(const malum::IOSurface *surf);
 uint32_t kpi_IOSurface_getHeight(const malum::IOSurface *surf);

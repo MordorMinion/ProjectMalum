@@ -13,16 +13,19 @@ static NSString *const src =
      "struct Word{ float4 v[[attribute(0)]]; }; struct Same{ float4 at[[position]]; float4 v[[flat]]; };\n"
      "vertex Same w(Word i[[stage_in]],uint n[[vertex_id]]){ return {float4(n==1?3:-1,n==2?3:-1,0,1),i.v}; "
      "}\n"
-     "fragment float4 g(Same i[[stage_in]]){ return i.v; }";
+     "fragment float4 g(Same i[[stage_in]]){ return i.v; }\n"
+     "vertex Same n(uint n[[vertex_id]]){ return {float4(n==1?3:-1,n==2?3:-1,0,1),float4(n+1)}; }";
 enum { SIZE = 32, WAYS = 12 };
 /* One draw with the same word at each vertex; what it was read as comes back in a float target. */
 static int word(id<MTLDevice> d, id<MTLCommandQueue> q, id<MTLLibrary> lib, MTLVertexFormat format,
                 uint32_t bits, const float want[4]) {
     MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
-    pd.vertexDescriptor = [MTLVertexDescriptor new];
-    pd.vertexDescriptor.attributes[0].format = format;
-    pd.vertexDescriptor.layouts[0].stride = 4;
-    pd.vertexFunction = [lib newFunctionWithName:@"w"];
+    if (format) {
+        pd.vertexDescriptor = [MTLVertexDescriptor new];
+        pd.vertexDescriptor.attributes[0].format = format;
+        pd.vertexDescriptor.layouts[0].stride = 4;
+    }
+    pd.vertexFunction = [lib newFunctionWithName:format ? @"w" : @"n"];
     pd.fragmentFunction = [lib newFunctionWithName:@"g"];
     pd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA32Float;
     NSError *e = nil;
@@ -152,6 +155,12 @@ int main(void) {
                     511u | (-511 & 1023u) << 10 | 73u << 20 | 3u << 30, (float[]){1, -1, 73 / 511.0f, -1});
         bad += word(d, q, lib, MTLVertexFormatFloatRG11B10,
                     15u << 6 | (16u << 6 | 32u) << 11 | (14u << 5 | 8u) << 22, (float[]){1, 3, 0.625f, 1});
+        /* whole numbers for a function that wants floats */
+        bad += word(d, q, lib, MTLVertexFormatUChar4, 7u | 200u << 8 | 0u << 16 | 255u << 24,
+                    (float[]){7, 200, 0, 255});
+        bad += word(d, q, lib, MTLVertexFormatShort2, 0xfffbu | 1234u << 16, (float[]){-5, 1234, 0, 1});
+        /* no format: each vertex has its number plus one, and flat is the first one's */
+        bad += word(d, q, lib, MTLVertexFormatInvalid, 0, (float[]){1, 1, 1, 1});
         puts(bad ? "BAD" : "all good");
         return bad != 0;
     }

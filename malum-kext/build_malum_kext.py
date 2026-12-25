@@ -89,6 +89,7 @@ SOURCES = [
     "display_rk3588.cpp",
     "iomfb_rk3588.cpp",
     "accel_rk3588.cpp",
+    "accel_surface.cpp",
     "mali_pool.cpp",
     "mali_surface.cpp",
     "mali_memory.cpp",
