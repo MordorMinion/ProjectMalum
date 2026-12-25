@@ -31,7 +31,7 @@ done
 patch -s -d "$SRC" -p1 < "$HERE/dtv-metal.patch"
 # the library's own header, not the older copy beside the driver
 cp "$MESA_SRC/src/compiler/air/air_metal.h" "$SRC/air_metal.h"
-cp "$HERE/heap.m" "$HERE/heap.h" "$SRC/"
+cp "$HERE"/{heap,indirect,mesh}.[mh] "$SRC/"
 "$LLVM_AS" "$HERE/rw_null.ll" -o "$SRC/rw_null.air"
 {
     echo 'static const unsigned char rw_null_air[] = {'
@@ -42,11 +42,11 @@ cp "$HERE/heap.m" "$HERE/heap.h" "$SRC/"
 
 T=(--target=arm64-apple-macos15.0 -isysroot "$MACOS_SDK" -fobjc-runtime=macosx-15.0 -fblocks)
 L=(-arch arm64 -platform_version macos 15.0 15.0 -syslibroot "$MACOS_SDK" -fixup_chains -adhoc_codesign)
-for f in DtvMetalDevice drawable heap; do
+for f in DtvMetalDevice drawable heap indirect mesh; do
     "$CLANG" "${T[@]}" -O2 -mcpu=cortex-a76 -w -c "$SRC/$f.m" -o "$OUT/obj/$f.o"
 done
 # -undefined: classes of Metal that the SDK does not list
-"$LD64" "${L[@]}" -bundle -undefined dynamic_lookup "$OUT/obj/"{DtvMetalDevice,drawable,heap}.o -lSystem -lobjc \
+"$LD64" "${L[@]}" -bundle -undefined dynamic_lookup "$OUT/obj/"{DtvMetalDevice,drawable,heap,indirect,mesh}.o -lSystem -lobjc \
     -framework Foundation -framework CoreFoundation -framework IOKit -framework IOSurface -framework Metal \
     -o "$OUT/MalumMaliMetal"
 

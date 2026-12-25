@@ -13,7 +13,698 @@ Why: programs other than WindowServer draw with this library too (../../programs
   called; the pointer was lost before.
 - Buffers over the program's own memory (rwa_buffer_from_memory, rwa_buffer_sync), an empty buffer or texture for what an
   argument buffer leaves unset, stencil textures on panfrost.
+- Commands that a kernel encodes into an indirect command buffer (air_commands.c), as words that the program's driver reads
+  (../../programs/indirect.h). Pipelines and depth states in argument buffers are numbers the driver gives out.
+- Object and mesh functions as compute shaders, and the vertex shader that draws what they made (air_mesh.c; the buffer between
+  them is described there).
+- Any slice, face or plane is a render target, for depth too. A pass into several slices is drawn once for each of them, since
+  panfrost draws into one at a time (air_layers.c).
+- Clip distances of an ordinary draw. Only a draw with a raster state of its own (culling, depth bias) was clipped by them.
+- [[threads_per_threadgroup]] and [[dispatch_threads_per_threadgroup]] were each other's: the former is the number of threads in
+  this threadgroup, fewer at the edge of a dispatch of threads.
 
+--- /dev/null
++++ b/src/compiler/air/air_commands.c
+@@ -0,0 +1,201 @@
++/*
++ * Indirect command buffers a kernel encodes (Metal's render_command and compute_command).
++ *
++ * SPDX-License-Identifier: MIT
++ *
++ * The command buffer is a member of an argument buffer and becomes a device buffer like any other. What a shader writes into
++ * it are the words described in malum-metal/programs/indirect.h of Project Malum, which the Metal driver reads when it
++ * executes the commands: a head, then for each command what it is, its pipeline's number, and for each buffer the binding
++ * the shader has it at and the offset in it. The number in the head says which bindings are meant: it is another one for
++ * each dispatch.
++ */
++#include "air_private.h"
++
++enum { HEAD_EPOCH, HEAD_STRIDE, HEAD_FRAGMENT, HEAD_COUNT, HEAD_WORDS = 16 };
++enum { WORD_KIND, WORD_PIPELINE, WORD_TABLE, WORD_BARRIER, WORD_ARGS, WORD_BUFFERS = 24 };
++enum { KIND_NOTHING, KIND_DRAW, KIND_DRAW_INDEXED, KIND_GROUPS, KIND_THREADS };
++enum { WORD_STATE = 12 }; /* which of the states a command can set it has set */
++
++struct command {
++   struct air_ctx *c;
++   struct air_ptr buffer;
++   nir_def *at; /* bytes: where the command begins */
++};
++
++static nir_def *
++head(struct command *m, unsigned word)
++{
++   return nir_load_ssbo(&m->c->b, 1, 32, nir_imm_int(&m->c->b, m->buffer.binding), nir_imm_int(&m->c->b, word * 4),
++                        .align_mul = 4, .access = word == HEAD_EPOCH ? 0 : ACCESS_CAN_REORDER);
++}
++
++/* `value` into word `word` of the command, or as many words from there on as it has components */
++static void
++put(struct command *m, nir_def *word, nir_def *value)
++{
++   nir_builder *b = &m->c->b;
++
++   nir_store_ssbo(b, nir_u2u32(b, value), nir_imm_int(b, m->buffer.binding),
++                  nir_iadd(b, m->at, nir_ishl_imm(b, word, 2)), .align_mul = 4,
++                  .write_mask = BITFIELD_MASK(value->num_components));
++}
++static void
++put_at(struct command *m, unsigned word, nir_def *value)
++{
++   put(m, nir_imm_int(&m->c->b, word), value);
++}
++
++/* The operands every function of a command begins with: the command buffer and the command's number in it */
++static bool
++command_of(struct air_ctx *c, const struct air_inst *in, const char *name, struct command *m)
++{
++   struct air_val *buffer = in->num_operands > 2 ? air_get(c, in->operands[1]) : NULL;
++   nir_def *index = buffer ? air_get_ssa(c, in->operands[2]) : NULL;
++
++   if (!index)
++      return c->error[0] ? false : air_error(c, "intrinsic: air.%s without a command", name);
++   if (buffer->kind != AIR_VAL_PTR || buffer->ptr.class != AIR_PTR_SSBO)
++      return air_error(c, "intrinsic: air.%s of a command buffer that is not one of an argument buffer", name);
++   *m = (struct command){ .c = c, .buffer = buffer->ptr };
++   nir_builder *b = &c->b;
++   m->at = nir_iadd_imm(b, nir_ishl_imm(b, nir_imul(b, nir_u2u32(b, index), head(m, HEAD_STRIDE)), 2), HEAD_WORDS * 4);
++   return true;
++}
++
++/* A buffer as two words: the binding plus one, and the offset in bytes */
++static bool
++buffer_words(struct command *m, const struct air_value *v, const char *name, nir_def **words)
++{
++   struct air_ctx *c = m->c;
++   struct air_val *p = air_get(c, v);
++
++   if (!p)
++      return false;
++   if (p->kind == AIR_VAL_PTR && p->ptr.class == AIR_PTR_NONE) {
++      *words = nir_imm_ivec2(&c->b, 0, 0);
++      return true;
++   }
++   if (p->kind != AIR_VAL_PTR || (p->ptr.class != AIR_PTR_SSBO && p->ptr.class != AIR_PTR_UBO))
++      return air_error(c, "intrinsic: air.%s of a pointer that is not into one bound buffer", name);
++   nir_def *offset = p->ptr.offset ? nir_u2u32(&c->b, p->ptr.offset) : nir_imm_int(&c->b, 0);
++   *words = nir_vec2(&c->b, nir_imm_int(&c->b, (int)p->ptr.binding + 1), offset);
++   return true;
++}
++
++/* The number of a pipeline or a depth state, out of the argument buffer (argbuf_load) */
++static nir_def *
++state_number(struct command *m, const struct air_value *v, const char *name)
++{
++   struct air_val *p = air_get(m->c, v);
++
++   if (p && p->kind == AIR_VAL_PTR && p->ptr.class == AIR_PTR_HANDLE)
++      return p->ptr.offset;
++   if (p)
++      air_error(m->c, "intrinsic: air.%s of a state that is not one of an argument buffer", name);
++   return NULL;
++}
++
++/* Operands `first` and on as words from `word` on; vectors one component after the other */
++static bool
++put_operands(struct command *m, const struct air_inst *in, unsigned first, unsigned count, unsigned word)
++{
++   for (unsigned i = 0; i < count; i++) {
++      nir_def *v = first + i < in->num_operands ? air_get_ssa(m->c, in->operands[first + i]) : NULL;
++      if (!v)
++         return m->c->error[0] ? false : air_error(m->c, "intrinsic: a command with too few arguments");
++      put_at(m, word, v);
++      word += v->num_components;
++   }
++   return true;
++}
++
++/* air.<what>_render_command and air.<what>_compute_command. `handled`: it was one. */
++bool
++air_command_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n, bool *handled)
++{
++   const char *name = n->part[0];
++   const size_t length = strlen(name);
++   const char *const ends[] = { "_render_command", "_compute_command" };
++   char what[64];
++   struct command m;
++
++   *handled = false;
++   if (!strcmp(name, "get_size_command_buffer")) {
++      struct air_val *buffer = in->num_operands > 1 ? air_get(c, in->operands[1]) : NULL;
++      if (!buffer || buffer->kind != AIR_VAL_PTR || buffer->ptr.class != AIR_PTR_SSBO)
++         return false;
++      m = (struct command){ .c = c, .buffer = buffer->ptr };
++      air_set(c, &in->base, air_val_ssa(c, head(&m, HEAD_COUNT)));
++      return *handled = true;
++   }
++   unsigned e = 0;
++   for (; e < ARRAY_SIZE(ends); e++)
++      if (length > strlen(ends[e]) && !strcmp(name + length - strlen(ends[e]), ends[e]))
++         break;
++   if (e == ARRAY_SIZE(ends) || length - strlen(ends[e]) >= sizeof(what))
++      return true;
++   *handled = true;
++   memcpy(what, name, length - strlen(ends[e]));
++   what[length - strlen(ends[e])] = 0;
++   if (!command_of(c, in, name, &m))
++      return false;
++
++   nir_builder *b = &c->b;
++   if (!strcmp(what, "reset")) {
++      put_at(&m, WORD_KIND, nir_imm_int(b, KIND_NOTHING));
++      put_at(&m, WORD_PIPELINE, nir_imm_int(b, 0));
++      put_at(&m, WORD_STATE, nir_imm_int(b, 0));
++      return true;
++   }
++   /* the commands are executed one after the other */
++   if (!strcmp(what, "set_barrier") || !strcmp(what, "clear_barrier"))
++      return true;
++   if (!strcmp(what, "set_pipeline_state")) {
++      nir_def *number = state_number(&m, in->operands[3], name);
++      if (!number)
++         return false;
++      put_at(&m, WORD_PIPELINE, number);
++      return true;
++   }
++
++   const bool fragment = !strcmp(what, "set_fragment_buffer");
++   if (fragment || !strcmp(what, "set_vertex_buffer") || !strcmp(what, "set_kernel_buffer")) {
++      /* (command, pointer, [stride,] place): the last operand is the place in every form */
++      nir_def *words, *place = air_get_ssa(c, in->operands[in->num_operands - 1]);
++      if (!place || !buffer_words(&m, in->operands[3], name, &words))
++         return false;
++      nir_def *first = fragment ? head(&m, HEAD_FRAGMENT) : nir_imm_int(b, WORD_BUFFERS);
++      put(&m, nir_iadd(b, first, nir_ishl_imm(b, nir_u2u32(b, place), 1)), words);
++      put_at(&m, WORD_TABLE, head(&m, HEAD_EPOCH));
++      return true;
++   }
++   if (!strcmp(what, "draw_primitives")) {
++      if (!put_operands(&m, in, 3, 5, WORD_ARGS))
++         return false;
++      put_at(&m, WORD_KIND, nir_imm_int(b, KIND_DRAW));
++      return true;
++   }
++   if (!strcmp(what, "draw_indexed_primitives")) {
++      /* (command, primitive, count, indices, instances, first vertex, first instance); the pointer's type is in the name */
++      const bool words32 = n->num > 1 && !strcmp(n->part[1], "p1i32");
++      nir_def *words;
++      if (in->num_operands < 9 || (!words32 && (n->num < 2 || strcmp(n->part[1], "p1i16"))))
++         return air_error(c, "intrinsic: air.%s with indices of an unknown type", name);
++      if (!put_operands(&m, in, 3, 2, WORD_ARGS) || !buffer_words(&m, in->operands[5], name, &words) ||
++          !put_operands(&m, in, 6, 3, WORD_ARGS + 3))
++         return false;
++      put_at(&m, WORD_ARGS + 2, nir_imm_int(b, words32 ? 1 : 0));
++      put_at(&m, WORD_ARGS + 6, words);
++      put_at(&m, WORD_TABLE, head(&m, HEAD_EPOCH));
++      put_at(&m, WORD_KIND, nir_imm_int(b, KIND_DRAW_INDEXED));
++      return true;
++   }
++   const bool groups = !strcmp(what, "concurrent_dispatch_threadgroups");
++   if (groups || !strcmp(what, "concurrent_dispatch_threads")) {
++      if (!put_operands(&m, in, 3, 2, WORD_ARGS))
++         return false;
++      put_at(&m, WORD_KIND, nir_imm_int(b, groups ? KIND_GROUPS : KIND_THREADS));
++      return true;
++   }
++   return air_error(c, "intrinsic: air.%s", name);
++}
+--- a/src/compiler/air/air_intrinsics.c
++++ b/src/compiler/air/air_intrinsics.c
+@@ -28,7 +28,6 @@
+ #include "util/u_math.h"
+ 
+ /* the dot-separated parts of an air.* name, after "air." */
+-#define AIR_MAX_PARTS 8
+ /* 48 and not 32: air.normalize_function_constant_predicate's first part is 37
+  * characters, and at 32 split_name refused the whole name rather than the
+  * operation -- "a name this cannot take apart", which reads like a malformed
+@@ -36,10 +35,6 @@
+  * list (section 3.2); the longest multi-part name there,
+  * air.next_intersection_query.instancing.triangle_data, has no part over 14.
+  */
+-struct air_name {
+-   unsigned num;
+-   char part[AIR_MAX_PARTS][48];
+-};
+ 
+ /* A multiply-add as the driver has one. The Adreno's ir3 has only the unfused fmad
+  * (float_mul_add32 says so); handed an ffma it lowers it to a multiply and an add and fuses
+@@ -3494,6 +3489,14 @@
+       return imageblock_slice_write(c, in, &n);
+ 
+    bool handled = false;
++   if (!air_command_op(c, in, &n, &handled))
++      return false;
++   if (handled)
++      return true;
++   if (!air_mesh_op(c, in, &n, &handled))
++      return false;
++   if (handled)
++      return true;
+    /* before math_op, which resolves every argument as a number: these take a
+     * lane number or nothing at all, and air.simd_sum falls through to it
+     */
+--- /dev/null
++++ b/src/compiler/air/air_layers.c
+@@ -0,0 +1,55 @@
++/*
++ * [[render_target_array_index]] on a GPU driver that draws into one layer at a time.
++ *
++ * SPDX-License-Identifier: MIT
++ *
++ * The runtime makes the draw once for each layer of the pass (rwa_render_draw) and says which one it is in a constant buffer
++ * of its own. The vertex stage puts the primitives of the other layers outside of the picture.
++ */
++#include "nir_air.h"
++#include "compiler/nir/nir_builder.h"
++
++static nir_def *
++current_layer(nir_builder *b, unsigned ubo)
++{
++   b->shader->info.num_ubos = MAX2(b->shader->info.num_ubos, ubo + 1);
++   return nir_load_ubo(b, 1, 32, nir_imm_int(b, ubo), nir_imm_int(b, 0), .align_mul = 16, .range = 4);
++}
++
++static bool
++lower_layer_id(nir_builder *b, nir_intrinsic_instr *intr, void *ubo)
++{
++   if (intr->intrinsic != nir_intrinsic_load_layer_id)
++      return false;
++   b->cursor = nir_before_instr(&intr->instr);
++   nir_def_replace(&intr->def, current_layer(b, *(const unsigned *)ubo));
++   return true;
++}
++
++bool
++air_lower_layer(nir_shader *nir, unsigned ubo)
++{
++   if (nir->info.stage == MESA_SHADER_FRAGMENT)
++      return nir_shader_intrinsics_pass(nir, lower_layer_id, nir_metadata_control_flow, &ubo);
++
++   nir_variable *layer = nir_find_variable_with_location(nir, nir_var_shader_out, VARYING_SLOT_LAYER);
++   nir_variable *position = nir_find_variable_with_location(nir, nir_var_shader_out, VARYING_SLOT_POS);
++   if (!layer || !position)
++      return false;
++
++   /* the function's own go into variables, and at its end the position goes out */
++   nir_variable *out = nir_variable_clone(position, nir);
++   nir_shader_add_variable(nir, out);
++   layer->data.mode = position->data.mode = nir_var_shader_temp;
++   nir_fixup_deref_modes(nir);
++   nir_builder b = nir_builder_at(nir_after_impl(nir_shader_get_entrypoint(nir)));
++   nir_def *here = nir_ieq(&b, nir_load_var(&b, layer), current_layer(&b, ubo));
++   nir_store_var(&b, out, nir_bcsel(&b, here, nir_load_var(&b, position), nir_imm_vec4(&b, 2, 2, 2, 1)), 0xf);
++   nir_progress(true, b.impl, nir_metadata_none);
++
++   NIR_PASS(_, nir, nir_lower_global_vars_to_local);
++   NIR_PASS(_, nir, nir_lower_vars_to_ssa);
++   NIR_PASS(_, nir, nir_opt_dce);
++   NIR_PASS(_, nir, nir_remove_dead_variables, nir_var_function_temp | nir_var_shader_temp, NULL);
++   return true;
++}
+--- /dev/null
++++ b/src/compiler/air/air_mesh.c
+@@ -0,0 +1,381 @@
++/*
++ * Object and mesh functions, on a GPU that has no stages for them.
++ *
++ * SPDX-License-Identifier: MIT
++ *
++ * Both become compute shaders, and what they hand on goes through one buffer that the runtime binds at AIR_GEOMETRY_BUFFER,
++ * a number past those a program can use. A vertex shader made here (air_mesh_vertex_shader) then draws `count` primitives
++ * for each threadgroup of the mesh function, those the threadgroup did not make outside of the picture.
++ *
++ * The buffer, all in 32-bit words; the head says where the rest is, in words from the head on:
++ *
++ *   head    GEO_GRID: threadgroups of the first of the two functions, in x, y and z; the other GEO_ words
++ *   grids   for each threadgroup of the object function: the threadgroups it wants of the mesh function
++ *   payload for each threadgroup of the object function
++ *   table   for each threadgroup of the mesh function: the object threadgroup it belongs to, its place in that one's grid, and
++ *           the size of that grid. Such threadgroups are dispatched in one row, all grids after one another.
++ *   out     for each threadgroup of the mesh function, struct air_mesh_layout
++ */
++#include "air_private.h"
++#include "compiler/nir/nir_builder.h"
++
++#include <ctype.h>
++
++static nir_def *
++load_words(nir_builder *b, unsigned comps, nir_def *word, bool constant)
++{
++   return nir_load_ssbo(b, comps, 32, nir_imm_int(b, AIR_GEOMETRY_BUFFER), nir_ishl_imm(b, word, 2), .align_mul = 4,
++                        .access = constant ? ACCESS_CAN_REORDER : 0);
++}
++static nir_def *
++head(nir_builder *b, unsigned word)
++{
++   return load_words(b, 1, nir_imm_int(b, word), true);
++}
++static void
++store_words(nir_builder *b, nir_def *word, nir_def *value)
++{
++   nir_store_ssbo(b, value, nir_imm_int(b, AIR_GEOMETRY_BUFFER), nir_ishl_imm(b, word, 2), .align_mul = 4,
++                  .write_mask = BITFIELD_MASK(value->num_components));
++}
++
++/* A value as 32-bit words, as a varying of its type travels (make_io_var) */
++static nir_def *
++as_words(nir_builder *b, nir_def *v, bool is_float)
++{
++   if (v->bit_size == 32)
++      return v;
++   if (v->bit_size == 1)
++      return nir_b2i32(b, v);
++   return is_float ? nir_f2f32(b, v) : nir_i2i32(b, v);
++}
++
++/* "half3" and its like: components, and whether they are floating point */
++static bool
++type_named(const char *name, unsigned *comps, bool *is_float)
++{
++   size_t n = name ? strlen(name) : 0;
++
++   if (!n)
++      return false;
++   *comps = 1;
++   if (isdigit((unsigned char)name[n - 1])) {
++      *comps = name[n - 1] - '0';
++      n--;
++   }
++   *is_float = (n == 5 && !strncmp(name, "float", 5)) || (n == 4 && !strncmp(name, "half", 4));
++   return *comps >= 1 && *comps <= 4;
++}
++
++/* !{!"air.mesh_type_info", !vertex, !primitive, i32 vertices, i32 primitives, !"air.triangle"} */
++static bool
++read_layout(struct air_ctx *c, const struct air_md *info)
++{
++   struct air_mesh_layout *l = &c->info->mesh;
++   uint64_t vertices = 0, primitives = 0;
++   const char *topology = md_str(info, 5);
++
++   if (info->num_ops < 6 || !md_int(info, 3, &vertices) || !md_int(info, 4, &primitives) || !topology ||
++       vertices == 0 || vertices > 256 || primitives == 0 || primitives > 512)
++      return air_error(c, "interface: a mesh this translator cannot read the type of");
++   l->max_vertices = (unsigned)vertices;
++   l->max_primitives = (unsigned)primitives;
++   l->corners = !strcmp(topology, "air.point") ? 1 : !strcmp(topology, "air.line") ? 2 : 3;
++   l->point_size = l->clip = l->layer = l->viewport = l->culled = ~0u;
++   l->vertex_words = 4; /* the position */
++   l->primitive_words = 0;
++   for (unsigned per_primitive = 0; per_primitive < 2; per_primitive++) {
++      const struct air_md *list = info->ops[1 + per_primitive];
++      unsigned *words = per_primitive ? &l->primitive_words : &l->vertex_words;
++
++      for (unsigned i = 0; list && i < list->num_ops; i++) {
++         const struct air_md *node = list->ops[i];
++         if (!node || node->kind != AIR_MD_NODE)
++            continue;
++         const char *kind = md_str(node, 0);
++         const int data = MAX2(md_key(node, "air.mesh_vertex_data"), md_key(node, "air.mesh_primitive_data"));
++
++         if (md_key(node, "air.position") >= 0)
++            continue;
++         if (md_key(node, "air.point_size") >= 0) {
++            l->point_size = (*words)++;
++         } else if (md_key(node, "air.render_target_array_index") >= 0) {
++            l->layer = (*words)++;
++         } else if (md_key(node, "air.viewport_array_index") >= 0) {
++            l->viewport = (*words)++;
++         } else if (md_key(node, "air.primitive_culled") >= 0) {
++            l->culled = (*words)++;
++         } else if (md_key(node, "air.clip_distance") >= 0) {
++            uint64_t n = 1;
++            md_key_int(node, "air.clip_distance_array_size", &n);
++            if (n < 1 || n > 8)
++               return air_error(c, "interface: a mesh with %u clip distances", (unsigned)n);
++            l->clip = *words;
++            l->clips = (unsigned)n;
++            *words += (unsigned)n;
++         } else if (data >= 0 && l->num_data < ARRAY_SIZE(l->data)) {
++            struct air_mesh_data *d = &l->data[l->num_data];
++            uint64_t index = 0;
++            unsigned comps;
++            bool is_float;
++            if (!md_int(node, data + 1, &index) || !type_named(md_key_str(node, "air.arg_type_name"), &comps, &is_float))
++               return air_error(c, "interface: the value %u of a mesh, of type %s", i,
++                                md_key_str(node, "air.arg_type_name") ? md_key_str(node, "air.arg_type_name") : "unknown");
++            *d = (struct air_mesh_data){ .name = md_str(node, data + 2), .index = (unsigned)index, .words = *words,
++                                         .components = comps, .is_float = is_float, .per_primitive = per_primitive };
++            *words += comps;
++            l->num_data++;
++         } else {
++            return air_error(c, "interface: a mesh with %s", kind ? kind : "a value of an unknown kind");
++         }
++      }
++   }
++   l->first_primitive = 4 + l->max_vertices * l->vertex_words;
++   l->first_index = l->first_primitive + l->max_primitives * l->primitive_words;
++   l->words = ALIGN_POT(l->first_index + l->max_primitives * l->corners, 4);
++   return true;
++}
++
++/* The numbers a threadgroup needs, at the beginning of the function */
++void
++air_mesh_begin(struct air_ctx *c, enum air_geometry_stage stage)
++{
++   nir_builder *b = &c->b;
++   nir_def *id = nir_load_workgroup_id(b);
++
++   c->info->geometry = stage;
++   if (stage == AIR_GEOMETRY_OBJECT) {
++      nir_def *grid = load_words(b, 3, nir_imm_int(b, GEO_GRID), true);
++      nir_def *row = nir_iadd(b, nir_channel(b, id, 1), nir_imul(b, nir_channel(b, id, 2), nir_channel(b, grid, 1)));
++
++      c->mesh.object = nir_iadd(b, nir_channel(b, id, 0), nir_imul(b, row, nir_channel(b, grid, 0)));
++      return;
++   }
++   nir_def *entry = nir_iadd(b, head(b, GEO_TABLE), nir_imul_imm(b, nir_channel(b, id, 0), GEO_TABLE_WORDS));
++   nir_def *first = load_words(b, 4, entry, true);
++
++   c->mesh.object = nir_channel(b, first, 0);
++   c->mesh.position = nir_channels(b, first, 0xe);
++   c->mesh.grid = load_words(b, 3, nir_iadd_imm(b, entry, 4), true);
++}
++
++/* The parameters only these functions have. `handled`: it was one. */
++bool
++air_mesh_input(struct air_ctx *c, const struct air_md *node, unsigned param, bool *handled)
++{
++   nir_builder *b = &c->b;
++   const struct air_type *t = c->fn->args[param].type;
++
++   *handled = true;
++   if (md_key(node, "air.payload") >= 0) {
++      uint64_t size = 0;
++      md_key_int(node, "air.arg_type_size", &size);
++      c->info->payload_words = ALIGN_POT((unsigned)size, 16) / 4;
++      nir_def *at = nir_iadd(b, head(b, GEO_PAYLOAD), nir_imul(b, c->mesh.object, head(b, GEO_PAYLOAD_WORDS)));
++      c->params[param] = air_val_ptr(c, (struct air_ptr){ .class = AIR_PTR_SSBO, .binding = AIR_GEOMETRY_BUFFER,
++                                                          .offset = nir_ishl_imm(b, at, 2), .pointee = t->elem });
++      return true;
++   }
++   if (md_key(node, "air.mesh_grid_properties") >= 0) {
++      c->params[param] = air_val_ptr(c, (struct air_ptr){ .class = AIR_PTR_MESH });
++      return true;
++   }
++   if (md_key(node, "air.mesh") >= 0) {
++      const struct air_md *info = NULL;
++      for (unsigned i = 0; i < node->num_ops && !info; i++)
++         if (node->ops[i] && node->ops[i]->kind == AIR_MD_NODE && md_key(node->ops[i], "air.mesh_type_info") >= 0)
++            info = node->ops[i];
++      if (!info)
++         return air_error(c, "interface: a mesh without air.mesh_type_info");
++      if (!read_layout(c, info))
++         return false;
++      c->mesh.out = nir_iadd(b, head(b, GEO_OUT),
++                             nir_imul_imm(b, nir_channel(b, nir_load_workgroup_id(b), 0), c->info->mesh.words));
++      /* a function that says no count has made nothing (all threads say so, which takes no branch) */
++      store_words(b, c->mesh.out, nir_imm_int(b, 0));
++      nir_barrier(b, SCOPE_WORKGROUP, SCOPE_WORKGROUP, NIR_MEMORY_ACQ_REL, nir_var_mem_ssbo);
++      c->params[param] = air_val_ptr(c, (struct air_ptr){ .class = AIR_PTR_MESH });
++      return true;
++   }
++   *handled = false;
++   return true;
++}
++
++/* What a mesh function's threads are told of their place: the dispatch is one row of all grids. NULL: not one of these. */
++nir_def *
++air_mesh_position(struct air_ctx *c, enum air_mesh_place place)
++{
++   nir_builder *b = &c->b;
++
++   if (c->info->geometry != AIR_GEOMETRY_MESH)
++      return NULL;
++   nir_def *size = nir_load_workgroup_size(b);
++   switch (place) {
++   case AIR_MESH_GROUP: return c->mesh.position;
++   case AIR_MESH_GROUPS: return c->mesh.grid;
++   case AIR_MESH_THREAD: return nir_iadd(b, nir_imul(b, c->mesh.position, size), nir_load_local_invocation_id(b));
++   case AIR_MESH_THREADS: return nir_imul(b, c->mesh.grid, size);
++   }
++   return NULL;
++}
++
++/* air.set_<what>_mesh and air.set_threadgroups_per_grid_mesh_properties. `handled`: it was one. */
++bool
++air_mesh_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n, bool *handled)
++{
++   const char *name = n->part[0];
++   const size_t length = strlen(name);
++   nir_builder *b = &c->b;
++
++   *handled = false;
++   if (c->info->geometry == AIR_GEOMETRY_NONE || strncmp(name, "set_", 4))
++      return true;
++   if (!strcmp(name, "set_threadgroups_per_grid_mesh_properties")) {
++      nir_def *grid = in->num_operands > 2 ? air_get_ssa(c, in->operands[2]) : NULL;
++      if (!grid)
++         return false;
++      store_words(b, nir_iadd(b, head(b, GEO_GRIDS), nir_imul_imm(b, c->mesh.object, 3)), nir_u2u32(b, grid));
++      return *handled = true;
++   }
++   if (length < 10 || strcmp(name + length - 5, "_mesh") || c->info->geometry != AIR_GEOMETRY_MESH)
++      return true;
++   *handled = true;
++
++   const struct air_mesh_layout *l = &c->info->mesh;
++   nir_def *v[4] = { NULL };
++   const unsigned count = in->num_operands - 2; /* the function and the mesh are the first two */
++   if (count < 1 || count > ARRAY_SIZE(v))
++      return air_error(c, "intrinsic: air.%s with %u operands", name, count);
++   for (unsigned i = 0; i < count; i++)
++      if (!(v[i] = air_get_ssa(c, in->operands[2 + i])))
++         return false;
++   nir_def *first_primitive = nir_iadd_imm(b, c->mesh.out, l->first_primitive);
++   nir_def *first_index = nir_iadd_imm(b, c->mesh.out, l->first_index);
++#define VERTEX(n) nir_iadd(b, nir_iadd_imm(b, c->mesh.out, 4), nir_imul_imm(b, nir_u2u32(b, n), l->vertex_words))
++#define PRIMITIVE(n) nir_iadd(b, first_primitive, nir_imul_imm(b, nir_u2u32(b, n), l->primitive_words))
++
++   if (!strcmp(name, "set_primitive_count_mesh")) {
++      store_words(b, c->mesh.out, nir_umin(b, nir_u2u32(b, v[0]), nir_imm_int(b, l->max_primitives)));
++      return true;
++   }
++   if (!strcmp(name, "set_position_mesh") && count == 2) {
++      store_words(b, VERTEX(v[0]), as_words(b, v[1], true));
++      return true;
++   }
++   if ((!strcmp(name, "set_index_mesh") || !strcmp(name, "set_indices_mesh")) && count == 2) {
++      store_words(b, nir_iadd(b, first_index, nir_u2u32(b, v[0])), nir_u2u32(b, v[1]));
++      return true;
++   }
++   if (!strcmp(name, "set_point_size_mesh") && count == 2 && l->point_size != ~0u) {
++      store_words(b, nir_iadd_imm(b, VERTEX(v[0]), l->point_size), as_words(b, v[1], true));
++      return true;
++   }
++   if (!strcmp(name, "set_clip_distance_mesh") && count == 3 && l->clip != ~0u) {
++      /* (which of the distances, vertex, value) */
++      store_words(b, nir_iadd(b, nir_iadd_imm(b, VERTEX(v[1]), l->clip), nir_u2u32(b, v[0])), as_words(b, v[2], true));
++      return true;
++   }
++   const struct { const char *name; unsigned word; } single[] = {
++      { "set_render_target_array_index_mesh", l->layer },
++      { "set_viewport_array_index_mesh", l->viewport },
++      { "set_primitive_culled_mesh", l->culled },
++   };
++   for (unsigned i = 0; i < ARRAY_SIZE(single); i++)
++      if (!strcmp(name, single[i].name) && count == 2 && single[i].word != ~0u) {
++         store_words(b, nir_iadd_imm(b, PRIMITIVE(v[0]), single[i].word), as_words(b, v[1], false));
++         return true;
++      }
++   const bool primitive = !strcmp(name, "set_primitive_data_mesh");
++   if ((primitive || !strcmp(name, "set_vertex_data_mesh")) && count == 3 && nir_def_is_const(v[0])) {
++      const unsigned index = (unsigned)nir_src_as_uint(nir_src_for_ssa(v[0]));
++      for (unsigned i = 0; i < l->num_data; i++) {
++         const struct air_mesh_data *d = &l->data[i];
++         if (d->index != index || d->per_primitive != primitive)
++            continue;
++         store_words(b, nir_iadd_imm(b, primitive ? PRIMITIVE(v[1]) : VERTEX(v[1]), d->words), as_words(b, v[2], d->is_float));
++         return true;
++      }
++   }
++#undef VERTEX
++#undef PRIMITIVE
++   return air_error(c, "intrinsic: air.%s", name);
++}
++
++/* The vertex shader that draws what a mesh function has made, with the interface of one that Metal compiled: `info` */
++nir_shader *
++air_mesh_vertex_shader(void *mem, const struct air_mesh_layout *l, const nir_shader_compiler_options *options,
++                       struct air_shader_info *info)
++{
++   nir_builder builder = nir_builder_init_simple_shader(MESA_SHADER_VERTEX, options, "mesh"), *b = &builder;
++   nir_shader *nir = b->shader;
++
++   memset(info, 0, sizeof(*info));
++   info->stage = MESA_SHADER_VERTEX;
++   info->entry_point = "the vertices of a mesh";
++   info->resources = rzalloc(mem, struct air_resource);
++   info->num_resources = 1;
++   info->resources[0] = (struct air_resource){ .kind = AIR_RESOURCE_DEVICE_BUFFER, .index = AIR_GEOMETRY_BUFFER,
++                                               .read = true, .param = ~0u, .name = "geometry", .raster_order_group = -1,
++                                               .argbuf_set = ~0u, .argbuf_id = ~0u };
++   info->varyings = rzalloc_array(mem, struct air_varying, MAX2(l->num_data, 1));
++
++   nir_def *id = nir_load_vertex_id(b);
++   nir_def *primitive = nir_udiv_imm(b, id, l->corners), *corner = nir_umod_imm(b, id, l->corners);
++   nir_def *group = nir_udiv_imm(b, primitive, l->max_primitives), *nth = nir_umod_imm(b, primitive, l->max_primitives);
++   nir_def *out = nir_iadd(b, head(b, GEO_OUT), nir_imul_imm(b, group, l->words));
++   nir_def *there = nir_ult(b, nth, load_words(b, 1, out, true));
++   nir_def *at = nir_iadd(b, nir_iadd_imm(b, out, l->first_index), nir_iadd(b, nir_imul_imm(b, nth, l->corners), corner));
++   nir_def *index = nir_umin(b, load_words(b, 1, at, true), nir_imm_int(b, l->max_vertices - 1));
++   nir_def *vertex = nir_iadd(b, nir_iadd_imm(b, out, 4), nir_imul_imm(b, index, l->vertex_words));
++   nir_def *of_primitive = nir_iadd(b, nir_iadd_imm(b, out, l->first_primitive), nir_imul_imm(b, nth, l->primitive_words));
++
++   if (l->culled != ~0u)
++      there = nir_iand(b, there, nir_ieq_imm(b, load_words(b, 1, nir_iadd_imm(b, of_primitive, l->culled), true), 0));
++   nir_variable *position = nir_variable_create(nir, nir_var_shader_out, glsl_vec4_type(), "position");
++   position->data.location = VARYING_SLOT_POS;
++   position->data.driver_location = nir->num_outputs++;
++   /* a primitive with all corners at one place outside of the picture is not drawn */
++   nir_store_var(b, position, nir_bcsel(b, there, load_words(b, 4, vertex, true), nir_imm_vec4(b, 2, 2, 2, 1)), 0xf);
++
++   const struct { unsigned word, slot; bool of_primitive, is_float; } single[] = {
++      { l->point_size, VARYING_SLOT_PSIZ, false, true },
++      { l->layer, VARYING_SLOT_LAYER, true, false },
++      { l->viewport, VARYING_SLOT_VIEWPORT, true, false },
++   };
++   for (unsigned i = 0; i < ARRAY_SIZE(single); i++) {
++      if (single[i].word == ~0u)
++         continue;
++      nir_variable *v = nir_variable_create(nir, nir_var_shader_out,
++                                            single[i].is_float ? glsl_float_type() : glsl_int_type(), "single");
++      v->data.location = single[i].slot;
++      v->data.driver_location = nir->num_outputs++;
++      nir_store_var(b, v, load_words(b, 1, nir_iadd_imm(b, single[i].of_primitive ? of_primitive : vertex, single[i].word),
++                                     true), 1);
++   }
++   if (l->clip != ~0u) {
++      nir_variable *v = nir_variable_create(nir, nir_var_shader_out, glsl_array_type(glsl_float_type(), l->clips, 0), "clip");
++      v->data.location = VARYING_SLOT_CLIP_DIST0;
++      v->data.compact = true;
++      v->data.driver_location = nir->num_outputs;
++      nir->num_outputs += DIV_ROUND_UP(l->clips, 4);
++      nir->info.clip_distance_array_size = l->clips;
++      info->clip_distances = l->clips;
++      for (unsigned i = 0; i < l->clips; i++)
++         nir_store_deref(b, nir_build_deref_array_imm(b, nir_build_deref_var(b, v), i),
++                         load_words(b, 1, nir_iadd_imm(b, vertex, l->clip + i), true), 1);
++   }
++   for (unsigned i = 0; i < l->num_data; i++) {
++      const struct air_mesh_data *d = &l->data[i];
++      nir_variable *v = nir_variable_create(nir, nir_var_shader_out,
++                                            d->is_float ? glsl_vec_type(d->components)
++                                                        : glsl_vector_type(GLSL_TYPE_INT, d->components), "data");
++      v->data.location = VARYING_SLOT_VAR0 + i;
++      v->data.driver_location = nir->num_outputs++;
++      nir_store_var(b, v, load_words(b, d->components, nir_iadd_imm(b, d->per_primitive ? of_primitive : vertex, d->words),
++                                     true), BITFIELD_MASK(d->components));
++      info->varyings[info->num_varyings++] = (struct air_varying){
++         .name = d->name ? ralloc_strdup(mem, d->name) : NULL, .slot = v->data.location, .components = d->components, .flat = d->per_primitive };
++   }
++   nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
++   return nir;
++}
 --- a/src/compiler/air/air_metal.c
 +++ b/src/compiler/air/air_metal.c
 @@ -88,11 +88,9 @@
@@ -41,15 +732,16 @@ Why: programs other than WindowServer draw with this library too (../../programs
  #if defined(GALLIUM_V3D) || defined(GALLIUM_PANFROST)
     int drm_fd;
     driOptionCache option_info;
-@@ -232,6 +233,7 @@
+@@ -232,6 +233,8 @@
  
  struct rwa_buffer {
     struct rwa_device *device;
++   void *user;       /* rwa_buffer_set_user() */
 +   uint64_t written; /* the piece of work that last wrote to it on the GPU (rwa_device.serial) */
     struct pipe_resource *res;
     struct pipe_transfer *xfer;
     void *map;
-@@ -244,6 +246,9 @@
+@@ -244,6 +247,9 @@
     struct rwa_argbuf_encoding *encodings;
     struct rwa_buffer *next_encoded;
     bool listed;
@@ -59,7 +751,28 @@ Why: programs other than WindowServer draw with this library too (../../programs
  };
  
  /* A texture, with the shape Metal asked for kept as it was given rather than as it was
-@@ -1657,6 +1662,7 @@
+@@ -1006,13 +1012,18 @@
+ {
+    const int *slot = data;
+    if (intr->intrinsic != nir_intrinsic_load_kernel_input ||
+-       nir_intrinsic_base(intr) != AIR_GRID_THREADS_INPUT)
++       (nir_intrinsic_base(intr) != AIR_GRID_THREADS_INPUT &&
++        nir_intrinsic_base(intr) != AIR_GROUP_THREADS_INPUT))
+       return false;
+    b->cursor = nir_before_instr(&intr->instr);
++   nir_def *size = nir_load_workgroup_size(b);
+    nir_def *v = *slot < 0
+-      ? nir_imul(b, nir_load_num_workgroups(b), nir_load_workgroup_size(b))
++      ? nir_imul(b, nir_load_num_workgroups(b), size)
+       : nir_load_ubo(b, 3, 32, nir_imm_int(b, *slot), nir_imm_int(b, 0),
+                      .align_mul = 16, .align_offset = 0, .range_base = 0, .range = 12);
++   if (nir_intrinsic_base(intr) == AIR_GROUP_THREADS_INPUT)
++      v = *slot < 0 ? size
++                    : nir_umin(b, size, nir_isub(b, v, nir_imul(b, nir_load_workgroup_id(b), size)));
+    nir_def_replace(&intr->def, v);
+    return true;
+ }
+@@ -1657,6 +1668,7 @@
        say(why, why_size, "out of memory making a device");
        return NULL;
     }
@@ -67,7 +780,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  #if defined(GALLIUM_V3D) || defined(GALLIUM_PANFROST)
     device->drm_fd = -1;
  #endif
-@@ -1716,9 +1722,9 @@
+@@ -1716,9 +1728,9 @@
        static const driOptionDescription panfrost_driconf[] = {
  #include "panfrost/driinfo_panfrost.h"
        };
@@ -80,7 +793,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        driParseOptionInfo(&device->option_info, panfrost_driconf, ARRAY_SIZE(panfrost_driconf));
        device->options_initialized = true;
        struct pipe_screen_config config = {
-@@ -1822,6 +1828,10 @@
+@@ -1822,6 +1834,10 @@
  void
  rwa_device_close(struct rwa_device *device)
  {
@@ -91,7 +804,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     if (!device)
        return;
     if (device->default_sampler)
-@@ -1889,10 +1899,13 @@
+@@ -1889,10 +1905,13 @@
      * GPU does, which is what a Metal buffer is, and it is what air_run asks for the
      * buffers it fills and reads back.
      */
@@ -109,7 +822,25 @@ Why: programs other than WindowServer draw with this library too (../../programs
     if (!buffer->res) {
        say(why, why_size, "the GPU driver would not allocate %zu bytes. After a few dozen "
                           "allocations in one boot this driver starts refusing outright "
-@@ -1929,6 +1942,81 @@
+@@ -1923,12 +1942,99 @@
+    return buffer;
+ }
+ 
++void
++rwa_buffer_set_user(struct rwa_buffer *buffer, void *user)
++{
++   buffer->user = user;
++}
++
++void *
++rwa_buffer_user(const struct rwa_buffer *buffer)
++{
++   return buffer->user;
++}
++
+ void *
+ rwa_buffer_map(struct rwa_buffer *buffer)
+ {
     return buffer->map;
  }
  
@@ -191,7 +922,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  size_t
  rwa_buffer_size(struct rwa_buffer *buffer)
  {
-@@ -1947,7 +2035,8 @@
+@@ -1947,7 +2053,8 @@
      */
     argbuf_scrub(buffer->device, buffer, NULL, NULL);
     argbuf_forget_all(buffer);
@@ -201,7 +932,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     pipe_resource_reference(&buffer->res, NULL);
     free(buffer);
  }
-@@ -2137,8 +2226,66 @@
+@@ -2137,8 +2244,66 @@
      */
     { 250, "MTLPixelFormatDepth16Unorm",    PIPE_FORMAT_Z16_UNORM },
     { 252, "MTLPixelFormatDepth32Float",    PIPE_FORMAT_Z32_FLOAT },
@@ -268,7 +999,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  };
  
  /* Whether a format carries each aspect, asked of Mesa's own description rather than of
-@@ -2272,18 +2419,11 @@
+@@ -2272,18 +2437,11 @@
        return "one of Metal's formats packed into a 32-bit word (RGB10A2, RG11B10, RGB9E5, "
               "BGR10A2), which this library serves by default and RWA_PACKED32=0 has taken "
               "out of the picture";
@@ -289,7 +1020,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     if (f == 240 || f == 241)
        return "one of Metal's packed 4:2:2 video formats (GBGR422, BGRG422), where one block "
               "holds two texels and a region in texels is not a region in bytes";
-@@ -2389,6 +2529,11 @@
+@@ -2389,6 +2547,11 @@
                              "one plane of one image", layers, depth);
           return NULL;
        }
@@ -301,7 +1032,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        if (import->row_bytes == 0) {
           say(why, why_size, "an IOSurface with no bytes a row: the import takes the pitch "
                              "from the caller and cannot guess it");
-@@ -2819,6 +2964,34 @@
+@@ -2819,6 +2982,34 @@
     return texture_of_shape(device, shape, &import, why, why_size);
  }
  
@@ -336,7 +1067,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  /* A second texture over the first one's memory, read and drawn in another format of
   * the same size a texel (MTLTexture's -newTextureViewWithPixelFormat:): the window
   * server reads its BGRA8 layers through _sRGB views, and every one of them was nil. */
-@@ -2832,7 +3005,9 @@
+@@ -2832,7 +3023,9 @@
            mtl_format);
        return NULL;
     }
@@ -347,7 +1078,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        say(why, why_size, "a view in %s of a texture whose texels are another size", fmt->name);
        return NULL;
     }
-@@ -2870,6 +3045,20 @@
+@@ -2870,6 +3063,20 @@
     free(texture);
  }
  
@@ -368,7 +1099,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  /*
   * A region of a texture, as Gallium wants it, and everything that will not fit in one
   * refused.
-@@ -2904,6 +3093,15 @@
+@@ -2904,6 +3111,15 @@
     unsigned d = volume ? u_minify(res->depth0, level) : 1;
     unsigned s[3] = { size ? size[0] : w, size ? size[1] : h, size ? size[2] : d };
  
@@ -384,7 +1115,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     if (layer >= texture->layers) {
        say(why, why_size, "slice %u of a texture with %u", layer, texture->layers);
        return false;
-@@ -2942,8 +3140,7 @@
+@@ -2942,8 +3158,7 @@
  caller_stride(const struct rwa_texture *texture, const struct pipe_box *box, size_t stride,
                size_t *out, char *why, size_t why_size)
  {
@@ -394,7 +1125,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     if (stride == 0) {
        *out = least;
        return true;
-@@ -3024,7 +3221,7 @@
+@@ -3024,7 +3239,7 @@
      */
     texture->device->pipe->texture_subdata(texture->device->pipe, texture->res, level,
                                            PIPE_MAP_WRITE, &box, bytes, row,
@@ -403,7 +1134,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     return 0;
  }
  
-@@ -3088,11 +3285,12 @@
+@@ -3088,11 +3303,12 @@
      * that a single memcpy would pass every test here and then tear on the phone, where
      * freedreno's pitch is aligned and softpipe's is not.
      */
@@ -419,7 +1150,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
                  map + (size_t)z * xfer->layer_stride + (size_t)y * xfer->stride, texel_row);
  
     pipe->texture_unmap(pipe, xfer);
-@@ -3952,6 +4150,19 @@
+@@ -3952,6 +4168,19 @@
     /* Encoded, but not this member: Metal would have written a handle of zero there and
      * the GPU would read descriptor zero of the device, which is some other resource.
      */
@@ -439,7 +1170,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     if (!sl || !sl->set) {
        say(why, why_size, "%s reads %s `%s` at id %u of the argument buffer at Metal "
                           "buffer index %u, and that id was never set on the encoder "
-@@ -4478,7 +4689,7 @@
+@@ -4478,7 +4707,7 @@
   * nothing outstanding at all, and then no fence means there was nothing to wait for.
   */
  /*
@@ -448,7 +1179,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
   * for all the draws of a command buffer (rwa_finish) turns it off: waited for one by one, the window server's
   * hundreds of draws a frame were as many submissions, each a millisecond of the processor waiting for the GPU and of
   * the GPU waiting for the processor (27 October: 650 submissions a second, the GPU busy a third of the time).
-@@ -4517,6 +4728,8 @@
+@@ -4517,6 +4746,8 @@
     bool done = device->screen->fence_finish(device->screen, NULL, fence,
                                              device->software ? RWA_SOFTWARE_FENCE_TIMEOUT_NS : RWA_FENCE_TIMEOUT_NS);
     device->screen->fence_reference(device->screen, &fence, NULL);
@@ -457,7 +1188,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     if (!done) {
        say(why, why_size, "the GPU did not finish the %s in time. Anything in "
                           "the buffers is what was put there, not what the shader "
-@@ -4532,6 +4745,109 @@
+@@ -4532,6 +4763,109 @@
     return 0;
  }
  
@@ -567,7 +1298,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  /* What the shader calls a texture slot, in the words a Metal programmer wrote it in,
   * so that a refusal about a mismatch names both sides in one vocabulary.
   */
-@@ -4890,12 +5206,9 @@
+@@ -4890,12 +5224,9 @@
           struct rwa_buffer *b = mbuffer;
  
           if (!member) {
@@ -583,7 +1314,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
              b = bindings->buffers[r->index];
              /* METAL'S OWN `offset:` on a buffer argument, which this contract used to
               * have nowhere to put: an application that packs several uniform blocks
-@@ -4937,8 +5250,8 @@
+@@ -4937,8 +5268,8 @@
           }
           /* (another level of an image is the texture bound at that image's slot) */
           unsigned src = r->alias ? r->alias_of : r->index;
@@ -594,7 +1325,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
              break;      /* sampled from a slot left empty: null_view stands in (bind_stage) */
           if (!member && (src >= bindings->texture_count || !bindings->textures[src])) {
              say(why, why_size, "%s %s texture %u and %u texture%s bound", name,
-@@ -5056,6 +5369,8 @@
+@@ -5056,6 +5387,8 @@
           return -1;
        }
        uint32_t v = 0;
@@ -603,7 +1334,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        memcpy(&v, (const uint8_t *)b->map + at, r->level_bytes);
        if (r->level_float) {
           float f;
-@@ -5153,7 +5468,13 @@
+@@ -5153,7 +5486,13 @@
           switch (r->kind) {
           case AIR_RESOURCE_DEVICE_BUFFER:
           case AIR_RESOURCE_CONSTANT_BUFFER:
@@ -618,7 +1349,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
              /* and Metal's own offset on it, which check_bindings has already judged */
              if (direct_buffer_offset(r, bindings, table, table_count, name, &boffset, why,
                                       why_size) != 0)
-@@ -5239,6 +5560,10 @@
+@@ -5239,6 +5578,10 @@
                     name, r->index, boffset);
                 return -1;
              }
@@ -629,7 +1360,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
              if (left)
                 pipe->buffer_subdata(pipe, copy, PIPE_MAP_WRITE, 0, (unsigned)left,
                                      (const char *)b->map + boffset);
-@@ -5251,8 +5576,10 @@
+@@ -5251,8 +5594,10 @@
                 pipe_resource_reference(&copy, NULL);   /* (cannot happen: one per slot) */
           }
           num_ssbo = MAX2(num_ssbo, r->index + 1);
@@ -641,7 +1372,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
           break;
  
        case AIR_RESOURCE_CONSTANT_BUFFER: {
-@@ -5291,6 +5618,8 @@
+@@ -5291,6 +5636,8 @@
               * megabyte of uniforms, uploaded for every draw, was 60% of its processor time on Adreno 830) */
              size_t want = r->size && r->size <= left ? r->size : MIN2(left, RWA_UNSIZED_UPLOAD);
  
@@ -650,7 +1381,131 @@ Why: programs other than WindowServer draw with this library too (../../programs
              cb.user_buffer = (const char *)b->map + boffset;
              cb.buffer_offset = 0;
              cb.buffer_size = (unsigned)want;
-@@ -5608,8 +5937,19 @@
+@@ -5519,58 +5866,76 @@
+                       const float *clear_depth, const unsigned *clear_stencil,
+                       char *why, size_t why_size)
+ {
+-   struct rwa_texture *any = color_count ? color[0] : depth;
++   return rwa_clear_draw(&(struct rwa_draw){
++      .color = color, .color_count = color_count, .color_level = color_level, .color_layer = color_layer,
++      .clear_mask = clear_mask, .clear_colors = clear_colors, .depth = depth, .clear_depth = clear_depth,
++      .clear_stencil = clear_stencil }, why, why_size);
++}
++
++/* The attachments of a pass as Gallium has them, layer `layer` of those the pass draws into. Attachments of different sizes
++ * are a pass over the smallest (rwa_render_draw says why). */
++static struct pipe_framebuffer_state
++pass_framebuffer(const struct rwa_draw *draw, unsigned layer, unsigned samples)
++{
++   struct pipe_framebuffer_state fb = { .width = 0xffff, .height = 0xffff,
++                                        .nr_cbufs = MIN2(draw->color_count, 8u), .samples = samples };
++   for (unsigned i = 0; i < fb.nr_cbufs; i++) {
++      const struct rwa_texture *t = draw->color[i];
++      if (!t)
++         continue;
++      struct pipe_surface *surface = &fb.cbufs[i];
++      surface->texture = t->res;
++      surface->format = TEXFMT(t);
++      surface->level = draw->color_level ? draw->color_level[i] : 0;
++      surface->first_layer = surface->last_layer = (draw->color_layer ? draw->color_layer[i] : 0) + layer;
++      fb.width = MIN2(fb.width, u_minify(t->shape.width, surface->level));
++      fb.height = MIN2(fb.height, u_minify(MAX2(t->shape.height, 1), surface->level));
++   }
++   if (draw->depth) {
++      const struct rwa_texture *t = draw->depth;
++      fb.zsbuf.texture = t->res;
++      fb.zsbuf.format = t->res->format;
++      fb.zsbuf.level = draw->depth_level;
++      fb.zsbuf.first_layer = fb.zsbuf.last_layer = draw->depth_layer + layer;
++      fb.width = MIN2(fb.width, u_minify(t->shape.width, draw->depth_level));
++      fb.height = MIN2(fb.height, u_minify(MAX2(t->shape.height, 1), draw->depth_level));
++   }
++   return fb;
++}
++
++int
++rwa_clear_draw(const struct rwa_draw *draw, char *why, size_t why_size)
++{
++   struct rwa_texture *any = draw->depth;
++   for (unsigned i = 0; i < draw->color_count && !any; i++)
++      any = draw->color[i];
+    if (!any) {
+       say(why, why_size, "a pass with nothing to clear");
+       return -1;
+    }
+    struct pipe_context *pipe = any->device->pipe;
+-   /* the smallest attachment's size, as rwa_render_draw's pass is */
+-   unsigned w = ~0u, h = ~0u;
+-   for (unsigned i = 0; i < color_count; i++) {
+-      if (!color[i])
+-         continue;
+-      unsigned level = color_level ? color_level[i] : 0;
+-      w = MIN2(w, u_minify(color[i]->shape.width, level));
+-      h = MIN2(h, u_minify(color[i]->shape.height ? color[i]->shape.height : 1, level));
+-   }
+-   if (depth) {
+-      w = MIN2(w, depth->shape.width);
+-      h = MIN2(h, depth->shape.height ? depth->shape.height : 1);
+-   }
+-   struct pipe_framebuffer_state fb = { .width = w, .height = h,
+-                                        .nr_cbufs = MIN2(color_count, 8u), .samples = 1 };
+-   for (unsigned i = 0; i < fb.nr_cbufs; i++) {
+-      if (!color[i])
+-         continue;
+-      fb.cbufs[i].texture = color[i]->res;
+-      fb.cbufs[i].format = TEXFMT(color[i]);
+-      fb.cbufs[i].level = color_level ? color_level[i] : 0;
+-      fb.cbufs[i].first_layer = fb.cbufs[i].last_layer = color_layer ? color_layer[i] : 0;
+-   }
+-   if (depth) {
+-      fb.zsbuf.texture = depth->res;
+-      fb.zsbuf.format = depth->res->format;
+-   }
+-   pipe->set_framebuffer_state(pipe, &fb);
+-   for (unsigned i = 0; i < fb.nr_cbufs; i++) {
+-      if (!color[i] || !(clear_mask & (1u << i)))
+-         continue;
+-      union pipe_color_union one;
+-      for (unsigned c = 0; c < 4; c++)
+-         one.f[c] = clear_colors[i][c];
+-      pipe->clear(pipe, PIPE_CLEAR_COLOR0 << i, 0xffffffff, 0xff, NULL, &one, 0.0, 0);
+-   }
+-   unsigned zmask = 0;
+-   if (clear_depth && depth && format_has_depth(depth->res->format))
+-      zmask |= PIPE_CLEAR_DEPTH;
+-   if (clear_stencil && depth && format_has_stencil(depth->res->format))
+-      zmask |= PIPE_CLEAR_STENCIL;
+-   if (zmask) {
+-      union pipe_color_union none = { 0 };
+-      pipe->clear(pipe, zmask, 0xffffffff, 0xff, NULL, &none,
+-                  clear_depth ? (double)*clear_depth : 0.0,
+-                  clear_stencil ? *clear_stencil & 0xff : 0);
++   for (unsigned layer = 0; layer < MAX2(draw->layers, 1); layer++) {
++      const struct pipe_framebuffer_state fb = pass_framebuffer(draw, layer, 1);
++      pipe->set_framebuffer_state(pipe, &fb);
++      for (unsigned i = 0; i < fb.nr_cbufs; i++) {
++         if (!draw->color[i] || !(draw->clear_mask & (1u << i)))
++            continue;
++         union pipe_color_union one;
++         for (unsigned c = 0; c < 4; c++)
++            one.f[c] = draw->clear_colors[i][c];
++         pipe->clear(pipe, PIPE_CLEAR_COLOR0 << i, 0xffffffff, 0xff, NULL, &one, 0.0, 0);
++      }
++      unsigned zmask = 0;
++      if (draw->clear_depth && draw->depth && format_has_depth(draw->depth->res->format))
++         zmask |= PIPE_CLEAR_DEPTH;
++      if (draw->clear_stencil && draw->depth && format_has_stencil(draw->depth->res->format))
++         zmask |= PIPE_CLEAR_STENCIL;
++      if (zmask) {
++         union pipe_color_union none = { 0 };
++         pipe->clear(pipe, zmask, 0xffffffff, 0xff, NULL, &none,
++                     draw->clear_depth ? (double)*draw->clear_depth : 0.0,
++                     draw->clear_stencil ? *draw->clear_stencil & 0xff : 0);
++      }
+    }
+    pipe->set_framebuffer_state(pipe, &(struct pipe_framebuffer_state){ 0 });
+    return 0;
+@@ -5608,8 +5973,19 @@
            src->res->last_level + 1, dst_level, dst->res->last_level + 1);
        return -1;
     }
@@ -671,7 +1526,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     /* a multisample source into a one-sample destination is a resolve, which only a blit does */
     if (util_format_get_blocksize(sf) == util_format_get_blocksize(df) &&
         MAX2(src->res->nr_samples, 1) == MAX2(dst->res->nr_samples, 1)) {
-@@ -5647,6 +5987,7 @@
+@@ -5647,6 +6023,7 @@
     u_box_1d((int)src_offset, (int)size, &box);
     src->device->pipe->resource_copy_region(src->device->pipe, dst->res, 0, (unsigned)dst_offset,
                                             0, 0, src->res, 0, &box);
@@ -679,7 +1534,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     return 0;
  }
  
-@@ -5661,6 +6002,7 @@
+@@ -5661,6 +6038,7 @@
     uint32_t word = value * 0x01010101u;
     dst->device->pipe->clear_buffer(dst->device->pipe, dst->res, (unsigned)offset,
                                     (unsigned)size, &word, 1);
@@ -687,7 +1542,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     return 0;
  }
  
-@@ -5675,14 +6017,23 @@
+@@ -5675,14 +6053,23 @@
     struct pipe_context *pipe = buffer->device->pipe;
     struct pipe_box box;
     unsigned depth = MAX2(size[2], 1u);
@@ -712,7 +1567,82 @@ Why: programs other than WindowServer draw with this library too (../../programs
     if (to_texture) {
        pipe->texture_subdata(pipe, texture->res, level, PIPE_MAP_WRITE, &box,
                              (const char *)buffer->map + offset, (unsigned)bytes_per_row,
-@@ -5922,7 +6273,7 @@
+@@ -5742,6 +6129,74 @@
+       compute->threadgroup_len[index] = bytes;
+ }
+ 
++/* Project Malum: see air_metal.h */
++void
++rwa_compute_geometry(const struct rwa_compute *compute, struct rwa_geometry *geometry)
++{
++   const struct air_shader_info *info = &compute->info;
++
++   *geometry = (struct rwa_geometry){
++      .stage = info->geometry, .payload_words = info->payload_words, .words = info->mesh.words,
++      .max_primitives = info->mesh.max_primitives, .corners = info->mesh.corners };
++}
++
++/* Project Malum: what a kernel has bound, by the numbers its commands name buffers with (air_commands.c) */
++static struct rwa_buffer *
++bound_buffer(const struct rwa_compute *compute, const struct air_resource *r, const struct rwa_buffer_bind *table,
++             unsigned table_count, size_t *offset)
++{
++   struct rwa_buffer *buffer = NULL;
++   char why[256];
++
++   *offset = 0;
++   if (r->kind != AIR_RESOURCE_CONSTANT_BUFFER && r->kind != AIR_RESOURCE_DEVICE_BUFFER)
++      return NULL;
++   if (r->argbuf_set != ~0u)
++      return argbuf_member(r, table, table_count, "a kernel", &buffer, offset, NULL, NULL, why, sizeof(why)) == 0
++                ? buffer : NULL;
++   if (r->index >= table_count)
++      return NULL;
++   *offset = table[r->index].offset;
++   return table[r->index].buffer;
++}
++
++unsigned
++rwa_compute_buffers(struct rwa_compute *compute, const struct rwa_buffer_bind *table, unsigned table_count,
++                    struct rwa_buffer **buffers, size_t *offsets, unsigned max)
++{
++   unsigned count = 0;
++
++   for (unsigned i = 0; i < max; i++) {
++      buffers[i] = NULL;
++      offsets[i] = 0;
++   }
++   for (unsigned i = 0; i < compute->info.num_resources; i++) {
++      const struct air_resource *r = &compute->info.resources[i];
++      size_t offset;
++      struct rwa_buffer *buffer = r->index < max ? bound_buffer(compute, r, table, table_count, &offset) : NULL;
++
++      if (buffer) {
++         buffers[r->index] = buffer;
++         offsets[r->index] = offset;
++         count = MAX2(count, r->index + 1);
++      }
++   }
++   return count;
++}
++
++struct rwa_buffer *
++rwa_compute_commands(struct rwa_compute *compute, const struct rwa_buffer_bind *table, unsigned table_count, unsigned n)
++{
++   for (unsigned i = 0; i < compute->info.num_resources; i++) {
++      const struct air_resource *r = &compute->info.resources[i];
++      size_t offset;
++
++      if (r->commands && n-- == 0)
++         return bound_buffer(compute, r, table, table_count, &offset);
++   }
++   return NULL;
++}
++
+ int
+ rwa_dispatch(struct rwa_compute *compute, const struct rwa_bindings *bindings,
+              const unsigned groups[3], const unsigned group_size[3],
+@@ -5922,7 +6377,7 @@
      * and call it a result. rwa_finish is for a caller that wants to wait again, or to
      * wait for work dispatched through another pipeline of the same device.
      */
@@ -721,7 +1651,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     unbind_stage(device, MESA_SHADER_COMPUTE, &bound);
     return rc;
  }
-@@ -6076,8 +6427,8 @@
+@@ -6076,8 +6531,8 @@
   * larger of the two by far.
   */
  static void
@@ -732,7 +1662,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  {
     unsigned min = UINT32_MAX, max = 0;
     for (unsigned i = 0; i < count; i++) {
-@@ -6091,12 +6442,14 @@
+@@ -6091,12 +6546,14 @@
           memcpy(&u, indices + (size_t)i * 4, sizeof(u));
           v = u;
        }
@@ -748,7 +1678,185 @@ Why: programs other than WindowServer draw with this library too (../../programs
     *max_out = max;
  }
  
-@@ -9415,6 +9768,8 @@
+@@ -7298,6 +7755,8 @@
+       d->vertex_attributes[i].function_constant =
+          info_strdup(mem, s->vertex_attributes[i].function_constant);
+    }
++   for (unsigned i = 0; i < s->mesh.num_data; i++)
++      d->mesh.data[i].name = info_strdup(mem, s->mesh.data[i].name);
+    d->argbuf_sets = s->num_argbuf_sets
+       ? ralloc_memdup(mem, s->argbuf_sets, s->num_argbuf_sets * sizeof(*s->argbuf_sets)) : NULL;
+    d->argbuf_values = s->num_argbuf_values
+@@ -7364,6 +7823,9 @@
+ 
+    struct rwa_render_shape shape;
+ 
++   /* where the vertex and the fragment stage are given the layer a draw is for (air_lower_layer), or -1 */
++   int layer_ubo[2];
++
+    /* the fragment and (real) vertex texture slots and the samplers each stage declares
+     * for itself, kept with the pipeline like rwa_compute's
+     */
+@@ -8024,11 +8486,12 @@
+  * nothing above it moved) and rwa_render_info from 108 to 116 (8 bytes at offset 108).
+  */
+ static_assert(sizeof(struct rwa_color_blend) == 32 &&
+-                 sizeof(struct rwa_render_shape) == 1052 &&
++                 sizeof(struct rwa_render_shape) == 1064 &&
+                  offsetof(struct rwa_render_shape, vertex_attribute) == 48 &&
+                  offsetof(struct rwa_render_shape, vertex_layout) == 420 &&
+                  offsetof(struct rwa_render_shape, color_blend) == 792 &&
+-                 offsetof(struct rwa_render_shape, color_blend_count) == 1048,
++                 offsetof(struct rwa_render_shape, color_blend_count) == 1048 &&
++                 offsetof(struct rwa_render_shape, mesh) == 1056,
+               "struct rwa_render_shape is not the shape metal_driver.m asserts: a field "
+               "was added in the middle, or only one of the two copies was rebuilt");
+ static_assert(sizeof(struct rwa_render_info) == 116 &&
+@@ -8577,7 +9040,6 @@
+       .fill_back = draw->fill_mode == 1 ? PIPE_POLYGON_MODE_LINE : PIPE_POLYGON_MODE_FILL,
+       .depth_clip_near = !draw->depth_clamp, .depth_clip_far = !draw->depth_clamp,
+       .depth_clamp = draw->depth_clamp != 0,
+-      /* Metal clips by every clip distance the vertex shader writes */
+       .clip_plane_enable = BITFIELD_MASK(MIN2(render->vinfo.clip_distances, 8)),
+    };
+    if (draw->depth_bias != 0.0f || draw->depth_slope_scale != 0.0f) {
+@@ -8619,6 +9081,26 @@
+    return air_tess_vertices(render->vinfo.tess_domain, tess_level());
+ }
+ 
++/* air_lower_layer with the first constant buffer that the stage leaves free; *slot is where a draw binds it, -1: no need */
++static bool
++lower_layer(struct rwa_device *device, nir_shader *nir, const struct air_shader_info *info, int *slot,
++            char *why, size_t why_size)
++{
++   unsigned free_ubo = nir->info.num_ubos;
++   for (unsigned i = 0; i < info->num_resources; i++)
++      if (info->resources[i].kind == AIR_RESOURCE_CONSTANT_BUFFER)
++         free_ubo = MAX2(free_ubo, info->resources[i].index + 1);
++   *slot = -1;
++   if (!air_lower_layer(nir, free_ubo))
++      return true;
++   if (free_ubo + device->ubo_base >= 16) {
++      say(why, why_size, "%s uses all constant buffers and the layer it draws into", info->entry_point);
++      return false;
++   }
++   *slot = (int)(free_ubo + device->ubo_base);
++   return true;
++}
++
+ struct rwa_render *
+ rwa_render_create(struct rwa_device *device,
+                   const void *vertex_bitcode, size_t vertex_size,
+@@ -8783,6 +9265,7 @@
+    render->device = device;
+    render->mem_ctx = ralloc_context(NULL);
+    render->shape = *shape;
++   render->shape.mesh = NULL;   /* used while the pipeline is made; it need not live as long */
+ 
+    struct rwa_render_info out = { 0 };
+ 
+@@ -8935,6 +9418,18 @@
+       buffer_reach(vs, render->vertex_reach);
+       render->generated_vertex = false;
+       out.generated_vertex_stage = 0;
++   } else if (shape->mesh) {
++      if (shape->mesh->info.geometry != AIR_GEOMETRY_MESH) {
++         say(why, why_size, "%s is no mesh function", shape->mesh->info.entry_point);
++         goto fail;
++      }
++      vs = air_mesh_vertex_shader(render->mem_ctx, &shape->mesh->info.mesh, device->nir_options, &render->vinfo);
++      slot_shapes(vs, render->vert_slots, render->vert_compare_sampler);
++      unsigned vtex = 0, vsamp = 0;
++      count_resources(&render->vinfo, render->vert_slots, &out.vertex_buffers, &vtex, &vsamp);
++      buffer_reach(vs, render->vertex_reach);
++      render->generated_vertex = false;
++      out.generated_vertex_stage = 0;
+    } else {
+       /* A vertex descriptor with no vertex function is refused rather than ignored. The
+        * generated stage draws this library's own quad out of this library's own buffer
+@@ -8967,6 +9462,10 @@
+       out.generated_vertex_stage = 1;
+    }
+ 
++   if (!lower_layer(device, vs, &render->vinfo, &render->layer_ubo[0], why, why_size) ||
++       !lower_layer(device, fs, &render->finfo, &render->layer_ubo[1], why, why_size))
++      goto fail;
++
+    double t_link = cost_now_ms();
+    if (!render->generated_vertex &&
+        !link_varyings(vs, &render->vinfo, fs, &render->finfo, why, why_size))
+@@ -9073,18 +9572,22 @@
+     */
+    render->rast_halfz = zs_format != 0;
+    render->rast_multisample = samples > 1;
++   /* Metal clips by every clip distance the vertex function writes */
++   const unsigned clips = BITFIELD_MASK(MIN2(render->vinfo.clip_distances, 8));
+    render->rast = device->pipe->create_rasterizer_state(device->pipe,
+       &(struct pipe_rasterizer_state){
+          .cull_face = PIPE_FACE_NONE, .half_pixel_center = 1, .bottom_edge_rule = 1,
+          .line_width = 1.0f, .point_size = 1.0f,
+          .depth_clip_near = 1, .depth_clip_far = 1, .clip_halfz = zs_format != 0,
+-         .multisample = samples > 1 });
++         .multisample = samples > 1,
++         .clip_plane_enable = clips });
+    render->rast_scissor = device->pipe->create_rasterizer_state(device->pipe,
+       &(struct pipe_rasterizer_state){
+          .cull_face = PIPE_FACE_NONE, .half_pixel_center = 1, .bottom_edge_rule = 1,
+          .line_width = 1.0f, .point_size = 1.0f,
+          .depth_clip_near = 1, .depth_clip_far = 1, .clip_halfz = zs_format != 0,
+-         .multisample = samples > 1, .scissor = 1 });
++         .multisample = samples > 1,
++         .clip_plane_enable = clips, .scissor = 1 });
+    if (!render->blend || !render->dsa || !render->rast) {
+       say(why, why_size, "%s would not make the fixed render state", rwa_device_name(device));
+       goto fail;
+@@ -9284,8 +9787,12 @@
+ attachment_shape_fits(const struct rwa_texture *t, unsigned samples, const char *what,
+                       char *why, size_t why_size)
+ {
++   /* Project Malum: one slice, face or plane of any kind of texture is as good as a 2D one */
+    unsigned want_type = samples > 1 ? RWA_TYPE_2D_MULTISAMPLE : RWA_TYPE_2D;
+-   if (t->shape.type != want_type) {
++   const bool layered = samples > 1 ? t->shape.type == RWA_TYPE_2D_MULTISAMPLE_ARRAY
++                                    : t->shape.type == RWA_TYPE_2D_ARRAY || t->shape.type == RWA_TYPE_CUBE ||
++                                      t->shape.type == RWA_TYPE_CUBE_ARRAY || t->shape.type == RWA_TYPE_3D;
++   if (t->shape.type != want_type && !layered) {
+       say(why, why_size, "%s is a %s and a pass of %u sample%s per pixel renders into a %s",
+           what, texture_type_name(t->shape.type), samples, samples == 1 ? "" : "s",
+           texture_type_name(want_type));
+@@ -9301,6 +9808,18 @@
+    return true;
+ }
+ 
++static bool
++attachment_place_fits(const struct rwa_texture *t, unsigned level, unsigned layer, const char *what,
++                      char *why, size_t why_size)
++{
++   unsigned layers = t->res->target == PIPE_TEXTURE_3D ? u_minify(t->res->depth0, level) : t->res->array_size;
++   if (level <= t->res->last_level && layer < layers)
++      return true;
++   say(why, why_size, "%s is level %u slice %u of a texture of %u levels and %u slices", what, level, layer,
++       t->res->last_level + 1, layers);
++   return false;
++}
++
+ /* Probes for a GPU whose draws leave their target as it was (the Pi 5, 2026-12-08: the logo's
+  * quad placed, the pixel under it 00000000). RWA_PROBE, read once: bit 0 counts the samples
+  * each of the first 256 draws passes (rwa_probe_last_samples: none, the draw made no
+@@ -9353,9 +9872,9 @@
+    return probe_white_cso;
+ }
+ 
+-int
+-rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
+-                char *why, size_t why_size)
++/* The draw into the one layer that `draw` names, number `nth` of the pass */
++static int
++draw_layer(struct rwa_render *render, const struct rwa_draw *draw, unsigned nth, char *why, size_t why_size)
+ {
+    struct rwa_device *device = render->device;
+    struct pipe_context *pipe = device->pipe;
+@@ -9415,6 +9934,8 @@
      * the draw at the bottom reads one field and not a flag plus a field.
      */
     unsigned index_size = 0, index_start = 0;
@@ -757,7 +1865,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     unsigned min_index = draw->vertex_start;
     unsigned max_index = draw->vertex_start + draw->vertex_count - 1;
     if (!draw->index_buffer) {
-@@ -9473,7 +9828,7 @@
+@@ -9473,7 +9994,7 @@
        }
        index_start = (unsigned)(draw->index_buffer_offset / index_size);
        index_range((const uint8_t *)rwa_buffer_map(draw->index_buffer) +
@@ -766,7 +1874,69 @@ Why: programs other than WindowServer draw with this library too (../../programs
                    &max_index);
        /* The generated vertex stage's own quad has four corners and this library owns the
         * buffer they are in, so an index past it is not the application's mistake to make
-@@ -9919,9 +10274,10 @@
+@@ -9584,12 +10105,8 @@
+       /* (the level's size: a pass into level n of a pyramid is that level's pixels) */
+       unsigned level = draw->color_level ? draw->color_level[i] : 0;
+       unsigned layer = draw->color_layer ? draw->color_layer[i] : 0;
+-      if (level > t->res->last_level || layer > t->res->array_size - 1u + (t->res->depth0 - 1u)) {
+-         say(why, why_size, "colour attachment %u is level %u slice %u of a texture of %u "
+-                            "levels and %u slices", i, level, layer, t->res->last_level + 1,
+-             t->res->array_size);
++      if (!attachment_place_fits(t, level, layer, what, why, why_size))
+          return -1;
+-      }
+       /* Attachments of different sizes are a pass over the smallest (Metal's render area, and
+        * Gallium's framebuffer as GL's intersection): QuartzCore's variable_blur_downsample_frag
+        * draws level n of the blur pyramid with a full-size second attachment beside it, and
+@@ -9625,8 +10142,10 @@
+                             "could be drawn into", t->format_name);
+          return -1;
+       }
+-      unsigned tw = t->shape.width;
+-      unsigned th = t->shape.height ? t->shape.height : 1;
++      if (!attachment_place_fits(t, draw->depth_level, draw->depth_layer, "the depth attachment", why, why_size))
++         return -1;
++      unsigned tw = u_minify(t->shape.width, draw->depth_level);
++      unsigned th = u_minify(t->shape.height ? t->shape.height : 1, draw->depth_level);
+       /* a depth-only pass is the depth attachment's size; otherwise the smallest, as above */
+       w = draw->color_count == 0 ? tw : MIN2(w, tw);
+       h = draw->color_count == 0 ? th : MIN2(h, th);
+@@ -9657,19 +10176,7 @@
+     * field left at zero that happens to mean "one sample" is a thing to be found out by
+     * the next driver rather than by this comment.
+     */
+-   struct pipe_framebuffer_state fb = { .width = w, .height = h,
+-                                        .nr_cbufs = draw->color_count,
+-                                        .samples = samples };
+-   for (unsigned i = 0; i < draw->color_count; i++) {
+-      fb.cbufs[i].texture = draw->color[i]->res;
+-      fb.cbufs[i].format = TEXFMT(draw->color[i]);
+-      fb.cbufs[i].level = draw->color_level ? draw->color_level[i] : 0;
+-      fb.cbufs[i].first_layer = fb.cbufs[i].last_layer = draw->color_layer ? draw->color_layer[i] : 0;
+-   }
+-   if (draw->depth) {
+-      fb.zsbuf.texture = draw->depth->res;
+-      fb.zsbuf.format = draw->depth->res->format;
+-   }
++   const struct pipe_framebuffer_state fb = pass_framebuffer(draw, 0, samples);
+    pipe->set_framebuffer_state(pipe, &fb);
+ 
+    /* The viewport, and now its z as well. Gallium's window depth is
+@@ -9911,6 +10418,13 @@
+                                  &fetch_boxes[i]);
+    }
+ 
++   const uint32_t layer_words[4] = { nth };
++   for (unsigned i = 0; i < 2; i++)
++      if (render->layer_ubo[i] >= 0)
++         pipe->set_constant_buffer(pipe, i ? MESA_SHADER_FRAGMENT : MESA_SHADER_VERTEX, render->layer_ubo[i],
++                                   &(struct pipe_constant_buffer){ .user_buffer = layer_words,
++                                                                   .buffer_size = sizeof(layer_words) });
++
+    {
+       /*
+        * The one call both forms go through, which is Gallium's shape and not two of
+@@ -9919,9 +10433,10 @@
         * buffer's base), and `index_bias` is the base vertex. Nothing below is
         * conditional except what the index buffer itself provides.
         *
@@ -780,7 +1950,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
         *
         * take_index_buffer_ownership stays off as well: the reference belongs to the
         * caller's rwa_buffer, which outlives this draw and may be drawn with again.
-@@ -9929,6 +10285,8 @@
+@@ -9929,6 +10444,8 @@
        struct pipe_draw_info info = {
           .mode = prim, .index_bounds_valid = true,
           .index_size = (uint16_t)index_size,
@@ -789,6 +1959,47 @@ Why: programs other than WindowServer draw with this library too (../../programs
           .min_index = min_index, .max_index = max_index,
           .instance_count = instances,
           .start_instance = draw->base_instance,
+@@ -9974,6 +10491,10 @@
+          pipe->flush(pipe, NULL, 0);
+    }
+ 
++   for (unsigned i = 0; i < 2; i++)
++      if (render->layer_ubo[i] >= 0)
++         pipe->set_constant_buffer(pipe, i ? MESA_SHADER_FRAGMENT : MESA_SHADER_VERTEX, render->layer_ubo[i], NULL);
++
+    /* Waited for here, on the same grounds as a dispatch: a picture that was never drawn
+     * must not read as a result, and this is the call that can say which draw did not
+     * come back (docs/air.md section 5). A link error between the stages, which ir3 only
+@@ -9996,6 +10517,29 @@
+    return rc;
+ }
+ 
++int
++rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw, char *why, size_t why_size)
++{
++   if (!draw || draw->layers <= 1)
++      return draw_layer(render, draw, 0, why, why_size);
++
++   for (unsigned nth = 0; nth < draw->layers; nth++) {
++      struct rwa_draw one = *draw;
++      unsigned layer[8];
++      for (unsigned i = 0; i < 8; i++)
++         layer[i] = (draw->color_layer && i < draw->color_count ? draw->color_layer[i] : 0) + nth;
++      one.color_layer = layer;
++      one.depth_layer += nth;
++      one.layers = 1;
++      const bool clears = draw->clear_mask || draw->clear_depth || draw->clear_stencil;
++      int rc = nth == 0 || render->layer_ubo[0] >= 0 ? draw_layer(render, &one, nth, why, why_size)
++             : clears ? rwa_clear_draw(&one, why, why_size) : 0;
++      if (rc != 0)
++         return rc;
++   }
++   return 0;
++}
++
+ 
+ /* -- rwa_ir3_cost: the phone's compiler, run here (air_metal.h) ------------------------------ */
+ 
 --- a/src/compiler/air/air_metal.h
 +++ b/src/compiler/air/air_metal.h
 @@ -124,6 +124,15 @@
@@ -820,7 +2031,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  /*
   * The same texture, over memory somebody else allocated: an IOSurface of CoreAnimation's.
   *
-@@ -681,6 +696,25 @@
+@@ -681,6 +696,36 @@
  
  /* Wait for everything dispatched so far, with a real fence. 0, or -1 and a sentence. */
  int rwa_finish(struct rwa_device *device, char *why, size_t why_size);
@@ -841,14 +2052,361 @@ Why: programs other than WindowServer draw with this library too (../../programs
 +struct rwa_query *rwa_query_begin(struct rwa_device *device, int counting);
 +void rwa_query_end(struct rwa_query *query);
 +uint64_t rwa_query_result(struct rwa_query *query);
++/*
++ * For kernels that encode indirect commands: the buffers a dispatch with this table would have, each at the number that the
++ * commands name it with, and the n-th command buffer it writes to, NULL when there are no more. `user` is the caller's own
++ * pointer for a buffer.
++ */
++void rwa_buffer_set_user(struct rwa_buffer *buffer, void *user);
++void *rwa_buffer_user(const struct rwa_buffer *buffer);
++unsigned rwa_compute_buffers(struct rwa_compute *compute, const struct rwa_buffer_bind *table, unsigned table_count,
++                             struct rwa_buffer **buffers, size_t *offsets, unsigned max);
++struct rwa_buffer *rwa_compute_commands(struct rwa_compute *compute, const struct rwa_buffer_bind *table,
++                                        unsigned table_count, unsigned n);
 +/* Waits for the GPU if it may still be writing to the buffer; before the processor reads it. */
 +int rwa_buffer_finish(struct rwa_buffer *buffer, char *why, size_t why_size);
  /* whether rwa_render_draw waits for each draw (default true; a driver that calls rwa_finish once a command buffer sets false) */
  void rwa_draw_wait(int wait);
  /* With RWA_PROBE's bit 0 set: the samples the last of the first 256 draws passed (all ones:
+@@ -963,9 +1008,28 @@
+ 	 */
+ 	struct rwa_color_blend color_blend[8];
+ 	unsigned color_blend_count;
++
++	/* Project Malum: a mesh function in place of a vertex function: the pipeline draws what its dispatches have made. */
++	struct rwa_compute *mesh;
+ };
+ 
+ /*
++ * Project Malum: object and mesh functions are kernels here (air_mesh.c). A mesh draw is made of a dispatch of the object
++ * function, if there is one, one of the mesh function, and an ordinary draw with a pipeline whose shape names the latter. One
++ * buffer goes with all three, at Metal's buffer index RWA_GEOMETRY_BUFFER. The caller fills in its head and table; their words
++ * are in nir_air.h (GEO_), and a word of the head that is a place counts from the head on.
++ */
++#define RWA_GEOMETRY_BUFFER 31
++struct rwa_geometry {
++	unsigned stage;              /* 0: an ordinary kernel, 1: an object function, 2: a mesh function */
++	unsigned payload_words;      /* what each threadgroup of an object function hands on */
++	unsigned words;              /* what each threadgroup of a mesh function writes */
++	unsigned max_primitives;     /* that such a threadgroup makes */
++	unsigned corners;            /* of one: 1 point, 2 lines, 3 triangles */
++};
++void rwa_compute_geometry(const struct rwa_compute *compute, struct rwa_geometry *geometry);
++
++/*
+  * ONE THING ABOUT THE FOUR COUNTS BELOW, now that an argument buffer's members are
+  * bindings of their own: they count the Gallium slots the stage READS, members included,
+  * because that is what they have always meant and what a mismatch would be refused
+@@ -1481,10 +1545,20 @@
+ 	unsigned fill_mode;
+ 	unsigned depth_clamp;
+ 	float depth_bias, depth_slope_scale, depth_bias_clamp;
++
++	/*
++	 * Project Malum: where in its texture the depth/stencil attachment is, and MTLRenderPassDescriptor's
++	 * renderTargetArrayLength (0 and 1: one). With more of them, color_layer and depth_layer are the first of
++	 * `layers` slices each, the pass clears all of them, and [[render_target_array_index]] says which a primitive is
++	 * drawn into, the first one if the vertex stage does not say.
++	 */
++	unsigned depth_level, depth_layer, layers;
+ };
+ 
+ int rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
+ 		    char *why, size_t why_size);
++/* Project Malum: the clears of a pass that draws nothing: the attachments of `draw` and what it says of clearing them */
++int rwa_clear_draw(const struct rwa_draw *draw, char *why, size_t why_size);
+ 
+ /*
+  * What one stage costs the phone's compiler, measured anywhere: the module translated (air_to_nir with the
+--- a/src/compiler/air/air_private.h
++++ b/src/compiler/air/air_private.h
+@@ -38,6 +38,12 @@
+     * why argument buffers need no addresses here.
+     */
+    AIR_PTR_ARGBUF,
++
++   /* Project Malum: a pipeline or depth state out of an argument buffer, which a kernel can only put into a command:
++    * .offset is its number (air_commands.c) */
++   AIR_PTR_HANDLE,
++   /* a mesh function's mesh, an object function's mesh grid: only functions of air_mesh.c take them */
++   AIR_PTR_MESH,
+ };
+ 
+ /* the binding of Darwin 26's null texture (air.get_null_texture_*) and read sampler (air.get_read_sampler) */
+@@ -137,6 +143,7 @@
+     */
+    bool value;
+    uint64_t size;
++   bool handle;            /* a value whose first four bytes are the number of a pipeline or depth state */
+ };
+ 
+ struct air_argbuf {
+@@ -282,6 +289,12 @@
+     * load has chosen among the ones known then starts it once more, with the place known. */
+    struct air_ptr_numeric *num;
+ 
++   /* object and mesh functions (air_mesh.c): the object threadgroup, a mesh threadgroup's place in its grid and that grid's
++    * size, and the first word it writes to */
++   struct {
++      nir_def *object, *position, *grid, *out;
++   } mesh;
++
+    /* what the entry point's parameters are */
+    unsigned num_params;
+    struct air_val **params;
+@@ -317,6 +330,28 @@
+    bool link_init;
+ };
+ 
++#define AIR_MAX_PARTS 8
++/* a function's name taken apart at its dots, "air." left out */
++struct air_name {
++   unsigned num;
++   char part[AIR_MAX_PARTS][96];
++};
++/* Project Malum: functions of indirect commands (air_commands.c). `handled`: it was one; false: it was and failed. */
++bool air_command_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n, bool *handled);
++/* ... and of object and mesh functions (air_mesh.c) */
++enum air_mesh_place { AIR_MESH_GROUP, AIR_MESH_GROUPS, AIR_MESH_THREAD, AIR_MESH_THREADS };
++void air_mesh_begin(struct air_ctx *c, enum air_geometry_stage stage);
++bool air_mesh_input(struct air_ctx *c, const struct air_md *node, unsigned param, bool *handled);
++bool air_mesh_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n, bool *handled);
++nir_def *air_mesh_position(struct air_ctx *c, enum air_mesh_place place);
++
++/* metadata nodes (air_to_nir.c) */
++const char *md_str(const struct air_md *node, unsigned i);
++bool md_int(const struct air_md *node, unsigned i, uint64_t *out);
++int md_key(const struct air_md *node, const char *key);
++bool md_key_int(const struct air_md *node, const char *key, uint64_t *out);
++const char *md_key_str(const struct air_md *node, const char *key);
++
+ bool air_error(struct air_ctx *c, const char *fmt, ...) PRINTFLIKE(2, 3);
+ 
+ /* value bookkeeping */
 --- a/src/compiler/air/air_to_nir.c
 +++ b/src/compiler/air/air_to_nir.c
-@@ -6293,6 +6293,60 @@
+@@ -1154,7 +1154,7 @@
+ 
+ /* -- metadata helpers --------------------------------------------------- */
+ 
+-static const char *
++const char *
+ md_str(const struct air_md *node, unsigned i)
+ {
+    if (!node || i >= node->num_ops || !node->ops[i] || node->ops[i]->kind != AIR_MD_STRING)
+@@ -1162,7 +1162,7 @@
+    return air_md_string(node->ops[i]);
+ }
+ 
+-static bool
++bool
+ md_int(const struct air_md *node, unsigned i, uint64_t *out)
+ {
+    if (!node || i >= node->num_ops || !node->ops[i] || node->ops[i]->kind != AIR_MD_VALUE)
+@@ -1172,7 +1172,7 @@
+ }
+ 
+ /* the index of the operand after the key, or -1 */
+-static int
++int
+ md_key(const struct air_md *node, const char *key)
+ {
+    for (unsigned i = 0; i < (node ? node->num_ops : 0); i++) {
+@@ -1183,7 +1183,7 @@
+    return -1;
+ }
+ 
+-static bool
++bool
+ md_key_int(const struct air_md *node, const char *key, uint64_t *out)
+ {
+    int i = md_key(node, key);
+@@ -1204,7 +1204,7 @@
+    return node->ops[i + 1];
+ }
+ 
+-static const char *
++const char *
+ md_key_str(const struct air_md *node, const char *key)
+ {
+    int i = md_key(node, key);
+@@ -1231,6 +1231,8 @@
+    { MESA_SHADER_VERTEX, "air.vertex" },
+    { MESA_SHADER_FRAGMENT, "air.fragment" },
+    { MESA_SHADER_COMPUTE, "air.kernel" },
++   { MESA_SHADER_COMPUTE, "air.object" },
++   { MESA_SHADER_COMPUTE, "air.mesh" },
+    { MESA_SHADER_NONE, "air.visible" },
+ };
+ 
+@@ -1326,7 +1328,7 @@
+    AIR_SV_THREADS_PER_GRID, AIR_SV_SIMD_LANE, AIR_SV_SIMD_INDEX, AIR_SV_SIMD_WIDTH, AIR_SV_QUAD_LANE, AIR_SV_QUAD_INDEX,
+    AIR_SV_PRIMITIVE_ID,
+    AIR_SV_SIMDS_PER_TG, AIR_SV_QUADS_PER_TG,
+-   AIR_SV_AMPLIFICATION_ID, AIR_SV_AMPLIFICATION_COUNT, AIR_SV_VIEWPORT_INDEX,
++   AIR_SV_AMPLIFICATION_ID, AIR_SV_AMPLIFICATION_COUNT, AIR_SV_VIEWPORT_INDEX, AIR_SV_LAYER,
+    AIR_SV_DISPATCH_THREADS_PER_TG,
+    AIR_SV_PATCH_ID, AIR_SV_POSITION_IN_PATCH,
+ };
+@@ -1361,6 +1363,7 @@
+    { "air.amplification_id", AIR_SV_AMPLIFICATION_ID },
+    { "air.amplification_count", AIR_SV_AMPLIFICATION_COUNT },
+    { "air.viewport_array_index", AIR_SV_VIEWPORT_INDEX },
++   { "air.render_target_array_index", AIR_SV_LAYER },
+ };
+ 
+ static nir_def *
+@@ -1370,6 +1373,13 @@
+                                 .base = AIR_GRID_THREADS_INPUT, .range = 12);
+ }
+ 
++static nir_def *
++group_threads(struct air_ctx *c)
++{
++   return nir_load_kernel_input(&c->b, 3, 32, nir_imm_int(&c->b, 0),
++                                .base = AIR_GROUP_THREADS_INPUT, .range = 12);
++}
++
+ /* [[position_in_patch]] of the vertex this invocation is, on the grid a patch is drawn as.
+  *
+  * A quad: vertex v is corner v % 6 of cell v / 6, the cells row by row, the two triangles of a
+@@ -1422,6 +1432,12 @@
+ static nir_def *
+ load_sysval(struct air_ctx *c, enum air_sysval sv)
+ {
++   nir_def *place = sv == AIR_SV_THREAD_POS_GRID ? air_mesh_position(c, AIR_MESH_THREAD)
++                  : sv == AIR_SV_TG_POS_GRID ? air_mesh_position(c, AIR_MESH_GROUP)
++                  : sv == AIR_SV_TGS_PER_GRID ? air_mesh_position(c, AIR_MESH_GROUPS)
++                  : sv == AIR_SV_THREADS_PER_GRID ? air_mesh_position(c, AIR_MESH_THREADS) : NULL;
++   if (place)
++      return place;
+    switch (sv) {
+    case AIR_SV_VERTEX_ID: return nir_load_vertex_id(&c->b);
+    /* Metal's instance id counts from the base instance, GL's does not */
+@@ -1451,20 +1467,15 @@
+    case AIR_SV_THREAD_POS_GRID: return nir_load_global_invocation_id(&c->b, 32);
+    case AIR_SV_THREAD_POS_TG: return nir_load_local_invocation_id(&c->b);
+    case AIR_SV_TG_POS_GRID: return nir_load_workgroup_id(&c->b);
+-   case AIR_SV_THREADS_PER_TG: return nir_load_workgroup_size(&c->b);
++   /* the threads of THIS threadgroup, which are fewer at the edge of a dispatch of threads: the runtime's to give, too */
++   case AIR_SV_THREADS_PER_TG: return group_threads(c);
+    case AIR_SV_TGS_PER_GRID: return nir_load_num_workgroups(&c->b);
+    case AIR_SV_THREAD_INDEX_TG: return nir_load_local_invocation_index(&c->b);
+    /* what the dispatch asked for, which is not the groups times their size when the last
+     * groups are partial: the runtime's to give (AIR_GRID_THREADS_INPUT) */
+    case AIR_SV_THREADS_PER_GRID:
+       return grid_threads(c);
+-   /* the threads of THIS group, which is smaller than the size at the edge of a dispatch of
+-    * threads: min(size, threads - group * size) */
+-   case AIR_SV_DISPATCH_THREADS_PER_TG: {
+-      nir_def *size = nir_load_workgroup_size(&c->b);
+-      return nir_umin(&c->b, size, nir_isub(&c->b, grid_threads(c),
+-                                            nir_imul(&c->b, nir_load_workgroup_id(&c->b), size)));
+-   }
++   case AIR_SV_DISPATCH_THREADS_PER_TG: return nir_load_workgroup_size(&c->b);
+    case AIR_SV_SIMD_LANE: return nir_load_subgroup_invocation(&c->b);
+    /* a quad is four consecutive lanes of the SIMD group, as quad_shuffle and quad_broadcast take it */
+    case AIR_SV_QUAD_LANE: return nir_iand_imm(&c->b, nir_load_subgroup_invocation(&c->b), 3);
+@@ -1483,7 +1494,7 @@
+    /* the quads of the threadgroup, four threads a quad as AIR_SV_QUAD_INDEX counts them:
+     * the threads rounded up to a whole quad */
+    case AIR_SV_QUADS_PER_TG: {
+-      nir_def *size = nir_load_workgroup_size(&c->b);
++      nir_def *size = group_threads(c);
+       nir_def *threads = nir_imul(&c->b, nir_imul(&c->b, nir_channel(&c->b, size, 0),
+                                                   nir_channel(&c->b, size, 1)),
+                                   nir_channel(&c->b, size, 2));
+@@ -1494,6 +1505,7 @@
+     * through one viewport (metal_driver.m -setViewports:count: takes the first), so both are
+     * 0 -- RealityKit's shaders take them behind constants that turn stereo and layered
+     * rendering on, and read them all the same when those are off. */
++   case AIR_SV_LAYER: return nir_load_layer_id(&c->b);
+    case AIR_SV_AMPLIFICATION_ID:
+    case AIR_SV_VIEWPORT_INDEX:
+       return nir_imm_int(&c->b, 0);
+@@ -2318,7 +2330,28 @@
+       bool is_buffer = md_key(desc, "air.buffer") >= 0;
+       bool is_texture = md_key(desc, "air.texture") >= 0;
+       bool is_sampler = md_key(desc, "air.sampler") >= 0;
+-      if (is_buffer + is_texture + is_sampler != 1) {
++      /* Project Malum: an indirect command buffer is a buffer to write to, and a pipeline a number to write into it */
++      const bool is_commands = md_key(desc, "air.command_buffer") >= 0;
++      const bool is_state = md_key(desc, "air.render_pipeline_state") >= 0 ||
++                            md_key(desc, "air.compute_pipeline_state") >= 0 ||
++                            md_key(desc, "air.depth_stencil_state") >= 0;
++      if (is_state) {
++         uint64_t sid = 0;
++         if (md_key(desc, "air.location_index") < 0 || !md_int(desc, md_key(desc, "air.location_index") + 1, &sid) ||
++             flag > 1 || n >= st->num_members || msize != 8 || air_struct_member_offset(c->m, st, n) != off)
++            return air_error(c, "interface: the state %s of the argument buffer %s", mname,
++                             ab->name ? ab->name : "unnamed");
++         unsigned k = ab->num_members;
++         ab->members = reralloc(c->mem_ctx, ab->members, struct air_argbuf_member, k + 1);
++         ab->members[k] = (struct air_argbuf_member) {
++            .offset = base + off, .metal_id = id_base + (unsigned)sid, .index = ~0u, .value = true, .handle = true,
++            .size = msize, .read = true, .name = mname, .type_name = mtype, .node = desc,
++         };
++         ab->num_members = k + 1;
++         ab->has_values = true;
++         continue;
++      }
++      if (is_buffer + is_texture + is_sampler + is_commands != 1) {
+          const char *what = descriptor_kind_key(desc);
+          return air_error(c, "interface: member %s of the argument buffer %s is %s, and "
+                              "this frontend binds a buffer, a texture or a sampler",
+@@ -2418,7 +2451,10 @@
+                                 "module's struct type", is_sampler ? "sampler" : "texture",
+                              mname, ab->name ? ab->name : "unnamed");
+          addrspace = mt->members[0]->addrspace;
+-         rk = is_sampler ? AIR_RESOURCE_SAMPLER
++         if (is_commands)
++            read = write = true;
++         rk = is_commands ? AIR_RESOURCE_DEVICE_BUFFER
++              : is_sampler ? AIR_RESOURCE_SAMPLER
+                          : write ? AIR_RESOURCE_IMAGE : AIR_RESOURCE_TEXTURE;
+       }
+ 
+@@ -2660,6 +2696,7 @@
+             return;   /* add_resource has said why */
+          r->argbuf_set = ab->metal_index;
+          r->argbuf_id = m->metal_id;
++         r->commands = md_key(m->node, "air.command_buffer") >= 0;
+       }
+    }
+ }
+@@ -2759,6 +2796,16 @@
+                    "declares no member there", (unsigned)off, abname);
+       return NULL;
+    }
++   if (m->handle) {
++      struct air_ptr at = ptr;
++      at.offset = nir_imm_int(&c->b, (int)m->offset);
++      if (!air_argbuf_data_ptr(c, &at))
++         return NULL;
++      nir_def *number = at.class == AIR_PTR_SSBO
++         ? nir_load_ssbo(&c->b, 1, 32, nir_imm_int(&c->b, at.binding), at.offset, .align_mul = 4)
++         : nir_load_ubo(&c->b, 1, 32, nir_imm_int(&c->b, at.binding), at.offset, .align_mul = 4, .range = ~0);
++      return air_val_ptr(c, (struct air_ptr){ .class = AIR_PTR_HANDLE, .offset = number });
++   }
+    if (m->value) {
+       air_error(c, "instruction: a pointer loaded from the value member %s of the argument "
+                    "buffer %s", m->name ? m->name : "unnamed", abname);
+@@ -3536,6 +3583,14 @@
+       return true;
+    }
+ 
++   if (c->info->geometry != AIR_GEOMETRY_NONE) {
++      bool handled;
++      if (!air_mesh_input(c, node, (unsigned)param, &handled))
++         return false;
++      if (handled)
++         return true;
++   }
++
+    /* resources */
+    if (md_key(node, "air.buffer") >= 0) {
+       uint64_t as = 0, index = 0, size = 0;
+@@ -6293,6 +6348,60 @@
  }
  
  static bool
@@ -909,7 +2467,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  air_call_function(struct air_ctx *c, const struct air_inst *in, const struct air_function *f,
                    const char *name)
  {
-@@ -6311,6 +6365,8 @@
+@@ -6311,6 +6420,8 @@
     }
  
     const struct air_type *rt = f->fn_type->elem;   /* FUNCTION: the return type */
@@ -918,3 +2476,108 @@ Why: programs other than WindowServer draw with this library too (../../programs
     bool has_ret = rt && rt->kind != AIR_TYPE_VOID;
     bool ret_struct = has_ret && (rt->kind == AIR_TYPE_STRUCT || ret_array_of_numbers(rt));
  
+@@ -8194,6 +8305,14 @@
+       }
+    }
+ 
++   const enum air_geometry_stage geometry = named_md(c.m, "air.object") ? AIR_GEOMETRY_OBJECT
++                                          : named_md(c.m, "air.mesh") ? AIR_GEOMETRY_MESH : AIR_GEOMETRY_NONE;
++   if (geometry != AIR_GEOMETRY_NONE && !c.error[0]) {
++      static const struct air_md nothing = { .kind = AIR_MD_NODE };
++      if (add_resource(&c, AIR_RESOURCE_DEVICE_BUFFER, AIR_GEOMETRY_BUFFER, 0, true, true, ~0u, &nothing))
++         air_mesh_begin(&c, geometry);
++   }
++
+    /* the inputs */
+    const struct air_md *in_node = (!wrap && entry->num_ops > 2) ? entry->ops[2] : NULL;
+    for (unsigned i = 0; i < (in_node ? in_node->num_ops : 0) && !c.error[0]; i++)
+@@ -8517,6 +8636,8 @@
+          for (unsigned i = 0; i < info->num_notes; i++)
+             info->notes[i] = ralloc_strdup(mem_ctx, info->notes[i]);
+       }
++      for (unsigned i = 0; i < info->mesh.num_data; i++)
++         info->mesh.data[i].name = ralloc_strdup(mem_ctx, info->mesh.data[i].name);
+       info->entry_point = ralloc_strdup(mem_ctx, info->entry_point);
+       air_find_written_buffers(c.nir, info);
+       air_find_unused_resources(c.nir, info);
+--- a/src/compiler/air/nir_air.h
++++ b/src/compiler/air/nir_air.h
+@@ -142,6 +142,8 @@
+     * no total a driver fills -- the application binds alias_of only. */
+    bool alias;
+    unsigned alias_of;
++
++   bool commands;         /* a device buffer that is an indirect command buffer (Project Malum, air_commands.c) */
+ };
+ 
+ /* the type a vertex attribute is read as: its format converts to this */
+@@ -178,6 +180,8 @@
+  * whole groups, or with the count it was given for one that is not (Metal's
+  * -dispatchThreads:threadsPerThreadgroup:, whose last groups are partial). */
+ #define AIR_GRID_THREADS_INPUT 0x7b00
++/* Project Malum: the threads of this threadgroup, a uvec3, fewer at the edge of such a dispatch ([[threads_per_threadgroup]]) */
++#define AIR_GROUP_THREADS_INPUT 0x7b80
+ /* A post-tessellation vertex function's subdivision: the patch is drawn as an N x N grid of
+  * quads (N^2 triangles for a triangle patch), N a kernel input at this .base that a runtime
+  * folds in when it compiles, and [[position_in_patch]] is the grid point the vertex index
+@@ -201,7 +205,34 @@
+    AIR_TESS_QUAD,
+ };
+ 
++/* Project Malum: object and mesh functions as compute shaders (air_mesh.c) */
++enum air_geometry_stage { AIR_GEOMETRY_NONE, AIR_GEOMETRY_OBJECT, AIR_GEOMETRY_MESH };
++/* the buffer between them and the vertex shader that draws, and the words of its head */
++#define AIR_GEOMETRY_BUFFER 31
++enum { GEO_GRID, GEO_GRIDS = 3, GEO_PAYLOAD, GEO_PAYLOAD_WORDS, GEO_TABLE, GEO_OUT, GEO_HEAD_WORDS = 16, GEO_TABLE_WORDS = 8 };
++
++struct air_mesh_data {
++   const char *name;       /* links it to an input of the fragment function */
++   unsigned index;         /* the number the function sets it by */
++   unsigned words;         /* its place among the words of a vertex or a primitive */
++   unsigned components;
++   bool is_float, per_primitive;
++};
++/* What a threadgroup of a mesh function writes: a word with the number of primitives it made, from word 4 on
++ * max_vertices times vertex_words, then max_primitives times primitive_words, then `corners` indices for each primitive.
++ * Of the single values: the word of the vertex (point size, clip distances) or the primitive, ~0u when there is none. */
++struct air_mesh_layout {
++   unsigned max_vertices, max_primitives, corners;
++   unsigned words, vertex_words, primitive_words, first_primitive, first_index;
++   unsigned point_size, clip, clips, layer, viewport, culled;
++   unsigned num_data;
++   struct air_mesh_data data[32];
++};
++
+ struct air_shader_info {
++   enum air_geometry_stage geometry;
++   struct air_mesh_layout mesh;   /* of a mesh function */
++   unsigned payload_words;        /* what an object function hands to its mesh functions */
+    mesa_shader_stage stage;     /* MESA_SHADER_NONE for an air.visible function */
+    const char *entry_point;
+    unsigned num_resources;
+@@ -385,4 +416,12 @@
+ }
+ #endif
+ 
++/* Project Malum: in a vertex stage, [[render_target_array_index]] becomes a comparison with the layer the draw is made for, the
++ * word at the start of constant buffer `ubo`; in a fragment stage, that word takes its place. false: it uses none. */
++bool air_lower_layer(nir_shader *nir, unsigned ubo);
++
++/* Draws what a mesh function with this layout has made; its interface goes into `info`, kept under `mem` */
++nir_shader *air_mesh_vertex_shader(void *mem, const struct air_mesh_layout *layout,
++                                   const nir_shader_compiler_options *options, struct air_shader_info *info);
++
+ #endif /* NIR_AIR_H */
+--- a/src/compiler/air/meson.build
++++ b/src/compiler/air/meson.build
+@@ -8,7 +8,10 @@
+ files_libair = files(
+   'air_bitcode.c',
+   'air_bitcode.h',
++  'air_commands.c',
+   'air_layout.c',
++  'air_mesh.c',
++  'air_layers.c',
+   'air_metallib.c',
+   'air_module.c',
+   'air_module.h',

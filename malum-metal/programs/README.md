@@ -12,6 +12,8 @@ kernel lets each program open the GPU through the accelerator's service, which m
 | `rw_null.ll` | A fragment shader that draws nothing, for the driver |
 | `stitching.c`, `llvm-c/` | What Core Image asks about kernels made of source text: the reader of [malum-air2v3d](../../malum-air2v3d/README.md), on the bitcode reader of the library |
 | `heap.m`, `heap.h` | Heaps, which only keep count, and fences |
+| `indirect.m`, `indirect.h` | Indirect command buffers: the commands as words in a buffer that the processor or a shader writes |
+| `mesh.m`, `mesh.h` | The buffer between object function, mesh function and draw |
 | `tests/` | Programs that check drawing on the board, see below |
 
 ## Install
@@ -54,6 +56,10 @@ They run on the board, after the driver was installed or with `MALUM_PROGRAM_DRI
 | `inflight` | Command buffers that overlap with each other and with the program's own work: order, results, and what they cost |
 | `visible` | Visibility results: samples that pass the depth test, counted for a program |
 | `heaps` | Buffers and textures of a heap, its count, fences |
+| `parallel` | Several encoders of one pass, on several threads; a store action set late |
+| `icb` | Indirect command buffers encoded by the processor and by a kernel: draws, dispatches, ranges, reset, copies |
+| `mesh` | Object and mesh functions: grids, payloads, points, lines, culling, clip distances, slices, a draw in several parts |
+| `slices` | Drawing into slices, cube faces, 3D planes and levels, colour and depth, and into several slices in one pass |
 | `regid` | Metal finds the device by its registry ID |
 | `cifilters` | 24 Core Image filters against the CPU's pictures: `MALUM_APP_METAL=0 cifilters ref FILE`, then `cifilters FILE` |
 | `cikernel` | A Core Image kernel made of source text |
@@ -69,7 +75,9 @@ saying so, and a first version of both passed because both sides used the same o
 - A queue has three command buffers on their way at most; the next `-commit` waits for the first of them. The GPU does all
   of a program's work in one order, so more of them would hold up the program's other queues.
 - `-encodeWaitForEvent:` does nothing: the GPU runs command buffers in the order of their commits.
-- No ASTC with HDR values, no PVRTC, no sparse textures, no ray tracing, no tile or mesh shaders, no indirect
-  command buffers, no parallel render encoders, no counter samples.
+- No ASTC with HDR values, no PVRTC, no sparse textures, no ray tracing, no tile shaders, no counter samples.
+- Object and mesh functions run as kernels, since the GPU has no stages for them. The driver waits for an object function
+  before it goes on, to learn how much its mesh functions will make. They take no function tables, and pipelines have no
+  reflection. Indirect command buffers hold no mesh draws and no patches.
 - Resources of a heap have memory of their own, also where a program lets them overlap.
 - An IOSurface whose rows are not a multiple of 64 bytes is copied for the GPU and back.
