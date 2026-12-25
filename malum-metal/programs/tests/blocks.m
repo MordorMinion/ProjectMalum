@@ -219,6 +219,7 @@ int main(int argc, char **argv) {
                 good++;
         }
         printf("%d formats good, %d wrong, %d missing\n", good, bad, missing);
+        printf("%s\n", bad || missing ? "FAIL" : "all good");
         return bad || missing ? 1 : 0;
     }
 }

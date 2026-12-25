@@ -11,6 +11,7 @@ kernel lets each program open the GPU through the accelerator's service, which m
 | `dtv-metal.patch` | What Malum changes in DarwinTV's Metal driver, and why. APSL-2.0 like the driver. |
 | `rw_null.ll` | A fragment shader that draws nothing, for the driver |
 | `stitching.c`, `llvm-c/` | What Core Image asks about kernels made of source text: the reader of [malum-air2v3d](../../malum-air2v3d/README.md), on the bitcode reader of the library |
+| `heap.m`, `heap.h` | Heaps, which only keep count, and fences |
 | `tests/` | Programs that check drawing on the board, see below |
 
 ## Install
@@ -51,6 +52,8 @@ They run on the board, after the driver was installed or with `MALUM_PROGRAM_DRI
 | `mtlfetch` | Shaders that read the framebuffer, front faces, strips with restarts |
 | `blocks` | BC, EAC, ETC2 and ASTC textures, every level of them, against other decoders: `blocks FILE`, with a file that `blocks_reference.py FILE` writes |
 | `inflight` | Command buffers that overlap with each other and with the program's own work: order, results, and what they cost |
+| `visible` | Visibility results: samples that pass the depth test, counted for a program |
+| `heaps` | Buffers and textures of a heap, its count, fences |
 | `regid` | Metal finds the device by its registry ID |
 | `cifilters` | 24 Core Image filters against the CPU's pictures: `MALUM_APP_METAL=0 cifilters ref FILE`, then `cifilters FILE` |
 | `cikernel` | A Core Image kernel made of source text |
@@ -64,5 +67,6 @@ saying so, and a first version of both passed because both sides used the same o
 - `-commit` waits for the GPU when the command buffer draws into an IOSurface that is not a drawable's: whoever looks at
   the surface does not ask the command buffer. Scheduled handlers run when the GPU is done, because presenting is one.
 - `-encodeWaitForEvent:` does nothing: the GPU runs command buffers in the order of their commits.
-- No ASTC with HDR values, no PVRTC, no heaps, no ray tracing, no tile shaders, no indirect command buffers.
+- No ASTC with HDR values, no PVRTC, no sparse textures, no ray tracing, no tile shaders, no indirect command buffers.
+- Resources of a heap have memory of their own, also where a program lets them overlap.
 - An IOSurface whose rows are not a multiple of 64 bytes is copied for the GPU and back.
