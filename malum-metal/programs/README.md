@@ -62,6 +62,8 @@ They run on the board, after the driver was installed or with `MALUM_PROGRAM_DRI
 | `mesh` | Object and mesh functions: grids, payloads, points, lines, culling, clip distances, slices, a draw in several parts |
 | `slices` | Drawing into slices, cube faces, 3D planes and levels, colour and depth, and into several slices in one pass |
 | `rays` | Intersectors and queries against a calculation on the processor: triangles, boxes, instances, masks, culling, compaction, gaps |
+| `tiles` | Tile functions between the draws of a pass, and a picture that is drawn again after a kernel has changed it |
+| `views` | Textures that show some levels or slices of another one, as another type, in another format, with other channels |
 | `regid` | Metal finds the device by its registry ID |
 | `cifilters` | 24 Core Image filters against the CPU's pictures: `MALUM_APP_METAL=0 cifilters ref FILE`, then `cifilters FILE` |
 | `cikernel` | A Core Image kernel made of source text |
@@ -73,11 +75,14 @@ saying so, and a first version of both passed because both sides used the same o
 ## Limits
 
 - `-commit` waits for the GPU when the command buffer draws into an IOSurface that is not a drawable's: whoever looks at
-  the surface does not ask the command buffer. Scheduled handlers run when the GPU is done, because presenting is one.
+  the surface does not ask the command buffer. It does not wait if the program has added a scheduled handler, as WebKit does
+  for WebGL. Those handlers run when the GPU is done, because presenting is one.
 - A queue has three command buffers on their way at most; the next `-commit` waits for the first of them. The GPU does all
   of a program's work in one order, so more of them would hold up the program's other queues.
 - `-encodeWaitForEvent:` does nothing: the GPU runs command buffers in the order of their commits.
-- No ASTC with HDR values, no PVRTC, no sparse textures, no tile shaders, no counter samples.
+- No ASTC with HDR values, no PVRTC, no sparse textures, no counter samples.
+- Tile functions run as kernels with the pass's attachments as images. Explicit imageblocks do not reach the fragment functions,
+  and threadgroup memory does not outlive a dispatch.
 - Rays are traced by ordinary shader code, five million a second in a small test, and structures are built by the processor when
   the command buffer runs. No intersection function tables, curves, motion, data of primitives or instances of instances.
 - Object and mesh functions run as kernels, since the GPU has no stages for them. The driver waits for an object function

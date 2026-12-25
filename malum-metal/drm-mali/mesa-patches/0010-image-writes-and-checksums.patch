@@ -1,0 +1,135 @@
+Patch to Mesa dba445e0f6bb2e3c8b271dbe20f0bb782d1b920c (MIT) for ../../rwa/build_rwa_software.sh with MALI_TOOLS. Apply with
+`patch -p1` in the Mesa source, after 0009.
+
+Why: a Mali does not write a tile whose checksum is the one that was kept when the texture was drawn last.
+
+- A shader that writes to the texture as an image changes it and not the checksums, and panfrost did not forget them: a program
+  that drew the same picture again got the shader's back, in every tile that was the same.
+- Checksums that count no more are zeroed by the processor at once, while an earlier job of the GPU may still have to run and to
+  write its own. Those are of a picture that is gone, and counted. After a write by the GPU the zeroing is left out now.
+- The other way to make them count again is a draw over the whole texture. It has to write the tiles that nothing is drawn into
+  as well, which panfrost meant to force (force_clean_tile_write) and did not; now such a draw does only if it writes them, as
+  on newer GPUs already.
+
+../../programs/tests/tiles.m draws, lets a kernel change the picture and draws again.
+
+--- a/src/gallium/drivers/panfrost/pan_helpers.c
++++ b/src/gallium/drivers/panfrost/pan_helpers.c
+@@ -268,6 +268,10 @@
+    if (image->shader_access & PIPE_IMAGE_ACCESS_WRITE) {
+       panfrost_batch_write_rsrc(batch, rsrc);
+ 
++      /* The checksums are those of what was drawn. With them, a tile that is drawn
++       * the same again is not written, and what the shader has put there stays. */
++      pan_crc_state_invalidate_on_gpu(&rsrc->crc_state);
++
+       bool is_buffer = rsrc->base.target == PIPE_BUFFER;
+       unsigned level = is_buffer ? 0 : image->u.tex.level;
+       BITSET_SET(rsrc->valid.data, level);
+--- a/src/panfrost/lib/pan_desc.c
++++ b/src/panfrost/lib/pan_desc.c
+@@ -1194,12 +1194,15 @@
+ 
+ /* Take advantage of a full frame draw to initialize the CRC buffer by
+  * forcefully writing back all the tiles and flush the CRC values. Drawback
+- * is it only works on full frames. */
++ * is it only works on full frames, and only when tiles nothing is drawn into
++ * are written too: the CRCs of those are not the picture's otherwise. */
+ static void
+ pan_crc_maybe_enable_flushed(struct pan_crc *crc, struct pan_crc_state *state,
+-                             const struct pan_fb_info *fb)
++                             const struct pan_fb_info *fb,
++                             struct pan_clean_tile clean_tile)
+ {
+-   if (!pan_fb_info_is_fully_covered(fb))
++   if (!pan_fb_info_is_fully_covered(fb) ||
++       !pan_clean_tile_write_rt_enabled(clean_tile, crc->index))
+       return;
+ 
+    crc->write = true;
+@@ -1271,7 +1274,8 @@
+ #endif
+ 
+ static struct pan_crc
+-pan_get_crc_info(const struct pan_fb_info *fb, bool has_zs_crc_ext)
++pan_get_crc_info(const struct pan_fb_info *fb, bool has_zs_crc_ext,
++                 struct pan_clean_tile clean_tile)
+ {
+    struct pan_crc crc = { .index = -1, };
+    const struct pan_fb_color_attachment *rt;
+@@ -1302,12 +1306,13 @@
+       pan_crc_enable(&crc);
+    } else {
+ #if PAN_ARCH >= 7
+-      if (rt->crc_state->ptr && rt->crc_state->ptr->cpu)
++      if (rt->crc_state->ptr && rt->crc_state->ptr->cpu &&
++          !rt->crc_state->in_use)
+          pan_crc_enable_zeroed(&crc, rt->crc_state, rt->view);
+       else
+-         pan_crc_maybe_enable_flushed(&crc, rt->crc_state, fb);
++         pan_crc_maybe_enable_flushed(&crc, rt->crc_state, fb, clean_tile);
+ #else
+-      pan_crc_maybe_enable_flushed(&crc, rt->crc_state, fb);
++      pan_crc_maybe_enable_flushed(&crc, rt->crc_state, fb, clean_tile);
+ #endif
+    }
+ 
+@@ -1330,7 +1335,7 @@
+    /* Flag CRC buffer states of unselected RTs as invalid. */
+    for (unsigned i = 0; i < fb->rt_count; i++)
+       if (i != crc.index && fb->rts[i].crc_state)
+-         fb->rts[i].crc_state->valid = false;
++         pan_crc_state_invalidate_on_gpu(fb->rts[i].crc_state);
+ 
+    return crc;
+ }
+@@ -1483,8 +1488,8 @@
+    check_fb_attachments(fb);
+ 
+    const bool has_zs_crc_ext = pan_fbd_has_zs_crc_ext(fb, out);
+-   struct pan_crc crc = pan_get_crc_info(fb, has_zs_crc_ext);
+    const struct pan_clean_tile clean_tile = GENX(pan_get_clean_tile_info)(fb);
++   struct pan_crc crc = pan_get_crc_info(fb, has_zs_crc_ext, clean_tile);
+ 
+    if (has_zs_crc_ext) {
+       pan_emit_zs_crc_ext(fb, layer_idx, out->zs_crc, &crc, clean_tile);
+@@ -1510,8 +1515,8 @@
+ #endif
+ 
+    const bool has_zs_crc_ext = pan_fbd_has_zs_crc_ext(fb, out);
+-   struct pan_crc crc = pan_get_crc_info(fb, has_zs_crc_ext);
+    struct pan_clean_tile clean_tile = GENX(pan_get_clean_tile_info)(fb);
++   struct pan_crc crc = pan_get_crc_info(fb, has_zs_crc_ext, clean_tile);
+ 
+    pan_section_pack(out->fbd, FRAMEBUFFER, PARAMETERS, cfg) {
+ #if PAN_ARCH >= 6
+--- a/src/panfrost/lib/pan_desc.h
++++ b/src/panfrost/lib/pan_desc.h
+@@ -32,6 +32,10 @@
+ 
+    /* Is the CRC buffer valid? Implicitly refers to the first slice. */
+    bool valid;
++
++   /* The GPU may still be writing CRCs, of a picture that is not there any more:
++    * zeroes from the CPU would be overwritten with them. */
++   bool in_use;
+ };
+ 
+ struct pan_fb_color_attachment {
+@@ -215,6 +219,16 @@
+ pan_crc_state_invalidate(struct pan_crc_state *state)
+ {
+    state->valid = false;
++   state->in_use = false;
++}
++
++/* What is in the surface is changed by the GPU itself, after jobs that may not
++ * have run yet. */
++static inline void
++pan_crc_state_invalidate_on_gpu(struct pan_crc_state *state)
++{
++   state->valid = false;
++   state->in_use = true;
+ }
+ 
+ static inline void
