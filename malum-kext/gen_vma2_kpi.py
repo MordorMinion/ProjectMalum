@@ -62,6 +62,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_processor_info", "_processor_info"),
     ("kpi_cpu_to_processor", "_cpu_to_processor"),
     ("kpi_ml_get_cpu_count", "_ml_get_cpu_count"),
+    ("kpi_sched_perfcontrol_update_recommended_cores", "_sched_perfcontrol_update_recommended_cores"),
     ("kpi_hz", "_hz"),
     ("kpi_IOFindBSDRoot", "_IOFindBSDRoot"),
     ("kpi_OSKextLoadKextWithIdentifier", "_OSKextLoadKextWithIdentifier"),
@@ -861,6 +862,31 @@ def find_sysctl_hv_vmm_present(raw: bytes, syms: dict[str, int]) -> int:
     return candidates.pop()
 
 
+def find_waiting_threads(raw: bytes, syms: dict[str, int]) -> int:
+    """The scheduler's counts of threads that wait for a CPU, a 32-bit word for each of the five buckets.
+
+    Putting a thread into a run queue and taking it out change the word of its bucket, and nothing else does:
+    ADRP Xa; ADD Xa, Xa, #lo; ADD Xa, Xa, Xb, LSL #2; MOV W, #1 or #-1; LDADD W, W, [Xa].
+    """
+    start = syms["_processor_start"] - VIRT_BASE & ~0xFFFF  # the scheduler's code is around it
+    found: dict[int, set[int]] = {1: set(), -1: set()}
+    code = struct.unpack_from("<131072I", raw, start - 0x10000)
+    for i in range(len(code) - 4):
+        adrp, low, index, value, ldadd = code[i:i + 5]
+        a = adrp & 0x1F
+        if (adrp & 0x9F000000 != 0x90000000 or low & 0xFFC003FF != 0x91000000 | a << 5 | a or
+                index & 0xFFE0FFFF != 0x8B000800 | a << 5 | a or ldadd & 0xFF20FFE0 != 0xB8200000 | a << 5 or
+                value & 0x1F != ldadd >> 16 & 0x1F or value & 0xFFFFFFE0 not in (0x52800020, 0x12800000)):
+            continue
+        pages = (adrp >> 5 & 0x7FFFF) << 2 | adrp >> 29 & 3
+        pages -= pages >> 20 << 21
+        page = (VIRT_BASE + start - 0x10000 + 4 * i & ~0xFFF) + (pages << 12)
+        found[1 if value & 0xFFFFFFE0 == 0x52800020 else -1].add(page + (low >> 10 & 0xFFF))
+    if len(found[1]) != 1 or found[1] != found[-1]:
+        raise RuntimeError(f"expected one table of waiting threads, found {found}")
+    return found[1].pop()
+
+
 def find_nvram_dirty_flag(raw: bytes, syms: dict[str, int]) -> tuple[int, int]:
     """Offsets of IODTNVRAM's format handler pointer and of that handler's "changed since the last sync" byte.
 
@@ -906,6 +932,7 @@ def main() -> None:
         ld_lines.append("PROVIDE(kpi_clock_initialize_calendar = 0xfffffe00071f0000);")
         ld_lines.append("PROVIDE(kpi_IODMACommand_setSpecification = 0xfffffe00071f0100);")
         ld_lines.append("PROVIDE(kpi_OSKext_sKextLock = 0xfffffe00071f0200);")
+        ld_lines.append("PROVIDE(kpi_sched_waiting = 0xfffffe00071f0300);")
         (args.out_dir / "vma2_kpi_addrs.ld").write_text("\n".join(ld_lines) + "\n")
 
         synth_slots = [
@@ -1063,6 +1090,7 @@ def main() -> None:
     ld_lines.append(f"PROVIDE(kpi_IODMACommand_setSpecification = {set_spec:#018x});")
     s_kext_lock = find_oskext_s_kext_lock(raw, syms)
     ld_lines.append(f"PROVIDE(kpi_OSKext_sKextLock = {s_kext_lock:#018x});")
+    ld_lines.append(f"PROVIDE(kpi_sched_waiting = {find_waiting_threads(raw, syms):#018x});")
     (args.out_dir / "vma2_kpi_addrs.ld").write_text("\n".join(ld_lines) + "\n")
 
     # 2. Compute and verify exact vtable sizes & slot indices

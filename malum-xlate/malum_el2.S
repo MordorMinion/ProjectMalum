@@ -164,11 +164,18 @@ el2_secondary_trampoline:
     b 9b
 
 #ifdef MALUM_EL2_MONITOR_PA
-/* Monitor core (malum_el2.c, MALUM_EL2_MONITOR_PA): entered at EL2 from PSCI_CPU_ON. It uses CPU 1's stack
- * slot (the kernel runs on one CPU) and its own vectors: any exception is logged, then sampling restarts. */
+/* Monitor core (malum_el2.c, MALUM_EL2_MONITOR_PA): entered at EL2 from PSCI_CPU_ON, with its own vectors: any
+ * exception is logged, then sampling restarts. Its stack slot must be one that no CPU of the kernel has: CPU 1's
+ * when the kernel runs on CPU 0 alone, CPU 0's after a hand-off, when CPU 0 is the monitor. (With CPU 1's and an
+ * A55 as CPU 1, the monitor wrote over the registers that a trapped WFI had saved: a jump to address 0.) */
+#ifdef MALUM_BOOT_CPU
+#define MONITOR_STACK (0x4007f000 + MALUM_PA_SHIFT)
+#else
+#define MONITOR_STACK (0x4007b000 + MALUM_PA_SHIFT)
+#endif
 .global el2_monitor_trampoline
 el2_monitor_trampoline:
-    ldr x1, =(0x4007b000 + MALUM_PA_SHIFT)
+    ldr x1, =MONITOR_STACK
     mov sp, x1
     adr x1, mon_vectors
     msr vbar_el2, x1
@@ -181,7 +188,7 @@ mon_fault:
     mrs x0, esr_el2
     mrs x1, elr_el2
     mrs x2, far_el2
-    ldr x3, =(0x4007b000 + MALUM_PA_SHIFT)
+    ldr x3, =MONITOR_STACK
     mov sp, x3
     bl el2_monitor_fault
     b el2_monitor_trampoline

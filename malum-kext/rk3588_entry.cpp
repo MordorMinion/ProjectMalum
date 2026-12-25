@@ -3,6 +3,7 @@
 #include "rk3588_entry.hpp"
 #include "accel_rk3588.hpp"
 #include "apple_usb.hpp"
+#include "cores_rk3588.hpp"
 #include "display_rk3588.hpp"
 #include "eth_rtl8125.hpp"
 #include "hdmi_audio_bcm2712.hpp"
@@ -36,6 +37,7 @@ void start_drivers() noexcept {
     }
 
     (void)fan::init(); /* only with malum_fan_pwm */
+    cores::start();    /* only with A55 cores in the device tree */
 
     static constexpr const char *kEthBars[] = {"malum_eth_bar", "malum_eth_bar2"};
     for (uint32_t unit = 0; unit < 2u; ++unit)
