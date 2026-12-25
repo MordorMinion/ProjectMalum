@@ -33,6 +33,7 @@ CASES = [
     "stall_detected_after_6s",
     "stall_not_detected_at_low_duty",
     "stall_latch_overrides_curve",
+    "no_tach_follows_the_curve",
     "temp_fail_after_3",
     "temp_fail_keeps_safeguard",
     "log_rate_limit",
@@ -75,6 +76,15 @@ class TestFanControl(unittest.TestCase):
     def run_case(self, name: str) -> None:
         proc = subprocess.run([str(self.exe), name], capture_output=True, text=True, check=False)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_rk3588_sensors_and_start(self) -> None:
+        cxx = _compiler()
+        assert cxx is not None
+        exe = Path(self._tmp.name) / "fan_rk3588_driver"
+        subprocess.run([cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-I", str(KEXT),
+                        str(DRIVER.with_name("fan_rk3588_driver.cpp")), "-o", str(exe)], check=True)
+        done = subprocess.run([str(exe)], capture_output=True, text=True, check=False)
+        self.assertEqual((done.returncode, done.stdout), (0, ""))
 
     def test_driver_lists_exactly_these_cases(self) -> None:
         proc = subprocess.run([str(self.exe)], capture_output=True, text=True, check=False)

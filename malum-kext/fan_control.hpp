@@ -22,6 +22,7 @@ struct Inputs {
     bool temp_ok; /* false when the mailbox temperature read failed */
     uint32_t temp_millic;
     uint32_t tach; /* RP1 PWM1 tach register; 0 when the fan is not turning */
+    bool has_tach = true; /* false: the fan cannot say whether it turns, so it is never taken for stalled */
 };
 
 inline constexpr uint32_t kFlagSpinUp = 1u;
@@ -300,7 +301,7 @@ class Controller {
         }
 
         /* Stall: the duty applied last step should have the fan turning. */
-        const bool stopped = !measured || rpm < kTachStopped;
+        const bool stopped = in.has_tach && (!measured || rpm < kTachStopped);
         if (applied_ >= kStallDuty && stopped) {
             if (!stall_timing_) {
                 stall_timing_ = true;

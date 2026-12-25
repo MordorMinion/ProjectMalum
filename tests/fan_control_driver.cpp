@@ -323,6 +323,22 @@ void stall_latch_overrides_curve() {
           o.flags);
 }
 
+/* A two-wire fan cannot say whether it turns: no stall, and the curve decides. */
+void no_tach_follows_the_curve() {
+    Controller c;
+    c.reset(Mode::Pios, false, 0u);
+    for (uint32_t t = 0u; t <= 60000u; t += 1000u) {
+        const Outputs o = c.step({t, true, 55000u, 0u, false});
+        CHECK((o.flags & kFlagStalled) == 0u, "stalled at %u ms", t);
+        if (t >= kSpinUpMs) CHECK(o.duty == 75u, "duty %u at %u ms", o.duty, t);
+    }
+    Outputs o = c.step({61000u, true, 86000u, 0u, false});
+    CHECK(o.duty == kFull && (o.flags & kFlagOvertemp), "duty %u at 86 C", o.duty);
+    for (uint32_t t = 62000u; t <= 64000u; t += 1000u)
+        o = c.step({t, false, 0u, 0u, false});
+    CHECK(o.duty == kFull && (o.flags & kFlagTempFail), "duty %u without a temperature", o.duty);
+}
+
 void temp_fail_after_3() {
     Controller c;
     c.reset(Mode::Quiet, false, 0);
@@ -641,6 +657,7 @@ const Case kCases[] = {
     {"stall_detected_after_6s", stall_detected_after_6s},
     {"stall_not_detected_at_low_duty", stall_not_detected_at_low_duty},
     {"stall_latch_overrides_curve", stall_latch_overrides_curve},
+    {"no_tach_follows_the_curve", no_tach_follows_the_curve},
     {"temp_fail_after_3", temp_fail_after_3},
     {"temp_fail_keeps_safeguard", temp_fail_keeps_safeguard},
     {"log_rate_limit", log_rate_limit},

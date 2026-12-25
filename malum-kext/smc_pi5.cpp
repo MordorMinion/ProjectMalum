@@ -28,8 +28,10 @@ namespace malum::smc {
 namespace {
 
 uint32_t read_soc_temp_millic() noexcept {
+    fan::Telemetry now{};
+    fan::query_telemetry(now);
+    if (now.temp_millic > 0u && now.temp_millic < 125000u) return now.temp_millic;
     uint32_t mc = 0u;
-    if (mbox::latest_temperature_millic(&mc) && mc > 0u && mc < 125000u) return mc;
     if (mbox::get_temperature(&mc) && mc > 0u && mc < 125000u) return mc;
     return 0u;
 }
@@ -419,7 +421,11 @@ bool register_hid_sensor(IOService *resources, uint32_t instance_size, uint32_t 
     kpi_IORegistryEntry_setName(svc, reg_name, nullptr);
     kpi_IORegistryEntry_setPropStr(svc, "IOClass", "MalumPi5ThermalSensor");
     kpi_IORegistryEntry_setPropStr(svc, "Product", product_name);
+#ifdef MALUM_NVME_ONLY
+    kpi_IORegistryEntry_setPropStr(svc, "Manufacturer", "Rockchip");
+#else
     kpi_IORegistryEntry_setPropStr(svc, "Manufacturer", "Raspberry Pi");
+#endif
     kpi_IORegistryEntry_setPropBool(svc, "Built-In", true);
     kpi_IORegistryEntry_setPropU64(svc, "LocationID", location_id, 32u);
 

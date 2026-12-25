@@ -10,7 +10,9 @@
 #include "nvme_bcm2712.hpp"
 #include "rtc_boot.hpp"
 #include "shutdown_pi5.hpp"
+#include "smc_pi5.hpp"
 #include "trap_census.hpp"
+#include "vc_mailbox.hpp"
 #include "vma2_kpi.hpp"
 #include "xhci_rp1.hpp"
 
@@ -33,6 +35,8 @@ void start_drivers() noexcept {
         if (nvme::register_nvme_at(bar)) udelay(300000u);
     }
 
+    (void)fan::init(); /* only with malum_fan_pwm */
+
     static constexpr const char *kEthBars[] = {"malum_eth_bar", "malum_eth_bar2"};
     for (uint32_t unit = 0; unit < 2u; ++unit)
         if (const uint64_t bar = arg(kEthBars[unit])) (void)rtl8125::register_ethernet_at(bar, unit);
@@ -54,6 +58,10 @@ void start_drivers() noexcept {
     if (arg("malum_cpu_gfx") == 1u) (void)accel::register_accelerator(gpu);
 
     (void)hdmi_audio::register_device(); /* only with malum_hdmi_audio=1 */
+
+    fan::Telemetry sensors{};
+    fan::query_telemetry(sensors);
+    if (sensors.active) (void)smc::start(); /* its temperature is the fan's */
 
     /* Last, so every driver it quiesces at halt or restart already exists. */
     (void)shutdown::register_quiesce();
