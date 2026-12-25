@@ -974,8 +974,11 @@ bool start(uint64_t memory, uint64_t pool, uint64_t pool_size, uint32_t mhz) noe
     cpu_cache_clean_inv(const_cast<uint8_t *>(g_kernel.raw()), kMemorySize);
     g_lock = kpi_IOLockAlloc();
     g = static_cast<State *>(kpi_IOMallocData(sizeof(State)));
-    if (!g_lock || !g || !pool_init(g_kernel_pool, memory + kFirmwareMax, memory + kMemorySize) ||
-        !pool_init(g_bo_pool, pool, pool + pool_size))
+    /* neither list is full before its memory or the table of buffers is */
+    if (!g_lock || !g ||
+        !pool_init(g_kernel_pool, memory + kFirmwareMax, memory + kMemorySize,
+                   static_cast<uint32_t>((kMemorySize - kFirmwareMax) / kPage)) ||
+        !pool_init(g_bo_pool, pool, pool + pool_size, kBos))
         return false;
     kpi_bzero(g, sizeof(State));
     if (!power_on(mhz)) {

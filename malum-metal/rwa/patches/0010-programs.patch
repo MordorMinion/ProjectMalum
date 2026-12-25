@@ -4,7 +4,10 @@ Patch to HakiOS/DarwinTV src/compiler/air/air_metal.c, air_metal.h and air_to_ni
 Why: programs other than WindowServer draw with this library too (../../programs), and they use more of Metal.
 
 - An index of all ones ends a strip, always, as in Metal. The pieces of SwiftUI's curves were joined through vertex 65535.
-- A sampler in slot 0 whenever a texture is bound: panfrost reads texels with it. Without one they read as zero.
+- BC, EAC, ETC2 and ASTC textures, as far as the GPU has them: sizes of regions and rows count blocks.
+- rwa_submit and rwa_fence_wait, to submit work and wait for it later on another thread. A dispatch is not waited for by itself
+  any more, and where the processor reads a buffer for the GPU, what the GPU still writes to that buffer is waited for.
+- A buffer keeps its memory: panfrost could give it other memory while the GPU used it, and the program has the address.
 - A function of the module that returns a struct with a pointer in it (Core Image's samplers) is translated where it is
   called; the pointer was lost before.
 - Buffers over the program's own memory (rwa_buffer_from_memory, rwa_buffer_sync), an empty buffer or texture for what an
@@ -27,15 +30,25 @@ Why: programs other than WindowServer draw with this library too (../../programs
  /* A CPU rasterizer competes with everything else on the machine; its fence always signals in the end. */
  #define RWA_SOFTWARE_FENCE_TIMEOUT_NS 15000000000ull
  
-@@ -116,6 +114,7 @@
+@@ -116,6 +114,9 @@
  struct rwa_device {
     struct pipe_screen *screen;
     struct pipe_context *pipe;
 +   struct rwa_buffer *empty; /* empty_buffer() */
++   /* The work since the last submission has the number `serial`; what has a number up to `done` is finished. */
++   uint64_t serial, done;
  #if defined(GALLIUM_V3D) || defined(GALLIUM_PANFROST)
     int drm_fd;
     driOptionCache option_info;
-@@ -244,6 +243,9 @@
+@@ -232,6 +233,7 @@
+ 
+ struct rwa_buffer {
+    struct rwa_device *device;
++   uint64_t written; /* the piece of work that last wrote to it on the GPU (rwa_device.serial) */
+    struct pipe_resource *res;
+    struct pipe_transfer *xfer;
+    void *map;
+@@ -244,6 +246,9 @@
     struct rwa_argbuf_encoding *encodings;
     struct rwa_buffer *next_encoded;
     bool listed;
@@ -45,7 +58,15 @@ Why: programs other than WindowServer draw with this library too (../../programs
  };
  
  /* A texture, with the shape Metal asked for kept as it was given rather than as it was
-@@ -1716,9 +1718,9 @@
+@@ -1657,6 +1662,7 @@
+       say(why, why_size, "out of memory making a device");
+       return NULL;
+    }
++   device->serial = 1;
+ #if defined(GALLIUM_V3D) || defined(GALLIUM_PANFROST)
+    device->drm_fd = -1;
+ #endif
+@@ -1716,9 +1722,9 @@
        static const driOptionDescription panfrost_driconf[] = {
  #include "panfrost/driinfo_panfrost.h"
        };
@@ -58,7 +79,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        driParseOptionInfo(&device->option_info, panfrost_driconf, ARRAY_SIZE(panfrost_driconf));
        device->options_initialized = true;
        struct pipe_screen_config config = {
-@@ -1822,6 +1824,10 @@
+@@ -1822,6 +1828,10 @@
  void
  rwa_device_close(struct rwa_device *device)
  {
@@ -69,7 +90,25 @@ Why: programs other than WindowServer draw with this library too (../../programs
     if (!device)
        return;
     if (device->default_sampler)
-@@ -1929,6 +1935,81 @@
+@@ -1889,10 +1899,13 @@
+     * GPU does, which is what a Metal buffer is, and it is what air_run asks for the
+     * buffers it fills and reads back.
+     */
+-   buffer->res = pipe_buffer_create(device->screen,
+-                                    PIPE_BIND_SHADER_BUFFER | PIPE_BIND_CONSTANT_BUFFER |
+-                                    PIPE_BIND_INDEX_BUFFER,
+-                                    PIPE_USAGE_STAGING, size);
++   buffer->res = device->screen->resource_create(device->screen, &(struct pipe_resource){
++      .target = PIPE_BUFFER, .format = PIPE_FORMAT_R8_UNORM, .width0 = size, .height0 = 1, .depth0 = 1, .array_size = 1,
++      .bind = PIPE_BIND_SHADER_BUFFER | PIPE_BIND_CONSTANT_BUFFER | PIPE_BIND_INDEX_BUFFER,
++      .usage = PIPE_USAGE_STAGING,
++      /* The program keeps the pointer: a driver must not give the buffer other memory because the GPU still
++       * reads this one. */
++      .flags = PIPE_RESOURCE_FLAG_MAP_PERSISTENT });
+    if (!buffer->res) {
+       say(why, why_size, "the GPU driver would not allocate %zu bytes. After a few dozen "
+                          "allocations in one boot this driver starts refusing outright "
+@@ -1929,6 +1942,81 @@
     return buffer->map;
  }
  
@@ -151,7 +190,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  size_t
  rwa_buffer_size(struct rwa_buffer *buffer)
  {
-@@ -1947,7 +2028,8 @@
+@@ -1947,7 +2035,8 @@
      */
     argbuf_scrub(buffer->device, buffer, NULL, NULL);
     argbuf_forget_all(buffer);
@@ -161,7 +200,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     pipe_resource_reference(&buffer->res, NULL);
     free(buffer);
  }
-@@ -2137,7 +2219,12 @@
+@@ -2137,8 +2226,66 @@
      */
     { 250, "MTLPixelFormatDepth16Unorm",    PIPE_FORMAT_Z16_UNORM },
     { 252, "MTLPixelFormatDepth32Float",    PIPE_FORMAT_Z32_FLOAT },
@@ -172,9 +211,195 @@ Why: programs other than WindowServer draw with this library too (../../programs
     { 253, "MTLPixelFormatStencil8",        PIPE_FORMAT_S8_UINT },
 +#endif
     { 260, "MTLPixelFormatDepth32Float_Stencil8", PIPE_FORMAT_Z32_FLOAT_S8X24_UINT },
++   /* Compressed ones, which are only read. Whether this GPU has one is asked when a texture is made. */
++   { 130, "MTLPixelFormatBC1_RGBA", PIPE_FORMAT_DXT1_RGBA },
++   { 131, "MTLPixelFormatBC1_RGBA_sRGB", PIPE_FORMAT_DXT1_SRGBA },
++   { 132, "MTLPixelFormatBC2_RGBA", PIPE_FORMAT_DXT3_RGBA },
++   { 133, "MTLPixelFormatBC2_RGBA_sRGB", PIPE_FORMAT_DXT3_SRGBA },
++   { 134, "MTLPixelFormatBC3_RGBA", PIPE_FORMAT_DXT5_RGBA },
++   { 135, "MTLPixelFormatBC3_RGBA_sRGB", PIPE_FORMAT_DXT5_SRGBA },
++   { 140, "MTLPixelFormatBC4_RUnorm", PIPE_FORMAT_RGTC1_UNORM },
++   { 141, "MTLPixelFormatBC4_RSnorm", PIPE_FORMAT_RGTC1_SNORM },
++   { 142, "MTLPixelFormatBC5_RGUnorm", PIPE_FORMAT_RGTC2_UNORM },
++   { 143, "MTLPixelFormatBC5_RGSnorm", PIPE_FORMAT_RGTC2_SNORM },
++   { 150, "MTLPixelFormatBC6H_RGBFloat", PIPE_FORMAT_BPTC_RGB_FLOAT },
++   { 151, "MTLPixelFormatBC6H_RGBUfloat", PIPE_FORMAT_BPTC_RGB_UFLOAT },
++   { 152, "MTLPixelFormatBC7_RGBAUnorm", PIPE_FORMAT_BPTC_RGBA_UNORM },
++   { 153, "MTLPixelFormatBC7_RGBAUnorm_sRGB", PIPE_FORMAT_BPTC_SRGBA },
++   { 170, "MTLPixelFormatEAC_R11Unorm", PIPE_FORMAT_ETC2_R11_UNORM },
++   { 172, "MTLPixelFormatEAC_R11Snorm", PIPE_FORMAT_ETC2_R11_SNORM },
++   { 174, "MTLPixelFormatEAC_RG11Unorm", PIPE_FORMAT_ETC2_RG11_UNORM },
++   { 176, "MTLPixelFormatEAC_RG11Snorm", PIPE_FORMAT_ETC2_RG11_SNORM },
++   { 178, "MTLPixelFormatEAC_RGBA8", PIPE_FORMAT_ETC2_RGBA8 },
++   { 179, "MTLPixelFormatEAC_RGBA8_sRGB", PIPE_FORMAT_ETC2_SRGBA8 },
++   { 180, "MTLPixelFormatETC2_RGB8", PIPE_FORMAT_ETC2_RGB8 },
++   { 181, "MTLPixelFormatETC2_RGB8_sRGB", PIPE_FORMAT_ETC2_SRGB8 },
++   { 182, "MTLPixelFormatETC2_RGB8A1", PIPE_FORMAT_ETC2_RGB8A1 },
++   { 183, "MTLPixelFormatETC2_RGB8A1_sRGB", PIPE_FORMAT_ETC2_SRGB8A1 },
++   { 186, "MTLPixelFormatASTC_4x4_sRGB", PIPE_FORMAT_ASTC_4x4_SRGB },
++   { 187, "MTLPixelFormatASTC_5x4_sRGB", PIPE_FORMAT_ASTC_5x4_SRGB },
++   { 188, "MTLPixelFormatASTC_5x5_sRGB", PIPE_FORMAT_ASTC_5x5_SRGB },
++   { 189, "MTLPixelFormatASTC_6x5_sRGB", PIPE_FORMAT_ASTC_6x5_SRGB },
++   { 190, "MTLPixelFormatASTC_6x6_sRGB", PIPE_FORMAT_ASTC_6x6_SRGB },
++   { 192, "MTLPixelFormatASTC_8x5_sRGB", PIPE_FORMAT_ASTC_8x5_SRGB },
++   { 193, "MTLPixelFormatASTC_8x6_sRGB", PIPE_FORMAT_ASTC_8x6_SRGB },
++   { 194, "MTLPixelFormatASTC_8x8_sRGB", PIPE_FORMAT_ASTC_8x8_SRGB },
++   { 195, "MTLPixelFormatASTC_10x5_sRGB", PIPE_FORMAT_ASTC_10x5_SRGB },
++   { 196, "MTLPixelFormatASTC_10x6_sRGB", PIPE_FORMAT_ASTC_10x6_SRGB },
++   { 197, "MTLPixelFormatASTC_10x8_sRGB", PIPE_FORMAT_ASTC_10x8_SRGB },
++   { 198, "MTLPixelFormatASTC_10x10_sRGB", PIPE_FORMAT_ASTC_10x10_SRGB },
++   { 199, "MTLPixelFormatASTC_12x10_sRGB", PIPE_FORMAT_ASTC_12x10_SRGB },
++   { 200, "MTLPixelFormatASTC_12x12_sRGB", PIPE_FORMAT_ASTC_12x12_SRGB },
++   { 204, "MTLPixelFormatASTC_4x4_LDR", PIPE_FORMAT_ASTC_4x4 },
++   { 205, "MTLPixelFormatASTC_5x4_LDR", PIPE_FORMAT_ASTC_5x4 },
++   { 206, "MTLPixelFormatASTC_5x5_LDR", PIPE_FORMAT_ASTC_5x5 },
++   { 207, "MTLPixelFormatASTC_6x5_LDR", PIPE_FORMAT_ASTC_6x5 },
++   { 208, "MTLPixelFormatASTC_6x6_LDR", PIPE_FORMAT_ASTC_6x6 },
++   { 210, "MTLPixelFormatASTC_8x5_LDR", PIPE_FORMAT_ASTC_8x5 },
++   { 211, "MTLPixelFormatASTC_8x6_LDR", PIPE_FORMAT_ASTC_8x6 },
++   { 212, "MTLPixelFormatASTC_8x8_LDR", PIPE_FORMAT_ASTC_8x8 },
++   { 213, "MTLPixelFormatASTC_10x5_LDR", PIPE_FORMAT_ASTC_10x5 },
++   { 214, "MTLPixelFormatASTC_10x6_LDR", PIPE_FORMAT_ASTC_10x6 },
++   { 215, "MTLPixelFormatASTC_10x8_LDR", PIPE_FORMAT_ASTC_10x8 },
++   { 216, "MTLPixelFormatASTC_10x10_LDR", PIPE_FORMAT_ASTC_10x10 },
++   { 217, "MTLPixelFormatASTC_12x10_LDR", PIPE_FORMAT_ASTC_12x10 },
++   { 218, "MTLPixelFormatASTC_12x12_LDR", PIPE_FORMAT_ASTC_12x12 },
  };
  
-@@ -3952,6 +4039,19 @@
+ /* Whether a format carries each aspect, asked of Mesa's own description rather than of
+@@ -2272,18 +2419,11 @@
+       return "one of Metal's formats packed into a 32-bit word (RGB10A2, RG11B10, RGB9E5, "
+              "BGR10A2), which this library serves by default and RWA_PACKED32=0 has taken "
+              "out of the picture";
+-   if (f >= 130 && f <= 153)
+-      return "one of the BC compressed formats, whose texels come in blocks this library "
+-             "cannot make and whose rows are not rows of pixels";
+    if (f >= 160 && f <= 167)
+       return "one of the PVRTC compressed formats, whose texels come in blocks this library "
+              "cannot make";
+-   if (f >= 170 && f <= 183)
+-      return "one of the EAC or ETC2 compressed formats, whose texels come in blocks this "
+-             "library cannot make";
+-   if (f >= 186 && f <= 236)
+-      return "one of the ASTC compressed formats, whose texels come in blocks this library "
+-             "cannot make";
++   if (f >= 222 && f <= 236)
++      return "one of the ASTC formats with HDR values, which Mesa has no format for";
+    if (f == 240 || f == 241)
+       return "one of Metal's packed 4:2:2 video formats (GBGR422, BGRG422), where one block "
+              "holds two texels and a region in texels is not a region in bytes";
+@@ -2389,6 +2529,11 @@
+                             "one plane of one image", layers, depth);
+          return NULL;
+       }
++      if (util_format_is_compressed(fmt->pipe)) {
++         say(why, why_size, "%s over an IOSurface: its rows are rows of blocks, which the import does not know",
++             fmt->name);
++         return NULL;
++      }
+       if (import->row_bytes == 0) {
+          say(why, why_size, "an IOSurface with no bytes a row: the import takes the pitch "
+                             "from the caller and cannot guess it");
+@@ -2819,6 +2964,15 @@
+    return texture_of_shape(device, shape, &import, why, why_size);
+ }
+ 
++int
++rwa_format_readable(struct rwa_device *device, unsigned mtl_format)
++{
++   const struct rwa_pixel_format *fmt = pixel_format(mtl_format);
++
++   return fmt && device->screen->is_format_supported(device->screen, fmt->pipe, PIPE_TEXTURE_2D, 0, 0,
++                                                     PIPE_BIND_SAMPLER_VIEW);
++}
++
+ /* A second texture over the first one's memory, read and drawn in another format of
+  * the same size a texel (MTLTexture's -newTextureViewWithPixelFormat:): the window
+  * server reads its BGRA8 layers through _sRGB views, and every one of them was nil. */
+@@ -2832,7 +2986,9 @@
+           mtl_format);
+       return NULL;
+    }
+-   if (util_format_get_blocksize(fmt->pipe) != util_format_get_blocksize(of->res->format)) {
++   if (util_format_get_blocksize(fmt->pipe) != util_format_get_blocksize(of->res->format) ||
++       util_format_get_blockwidth(fmt->pipe) != util_format_get_blockwidth(of->res->format) ||
++       util_format_get_blockheight(fmt->pipe) != util_format_get_blockheight(of->res->format)) {
+       say(why, why_size, "a view in %s of a texture whose texels are another size", fmt->name);
+       return NULL;
+    }
+@@ -2870,6 +3026,20 @@
+    free(texture);
+ }
+ 
++/* A compressed level can end within a block, and callers then name either its texels or whole blocks: the size of a
++ * region in whole blocks is cut to the texels the level has. */
++static void
++within_level(const struct pipe_resource *res, unsigned level, const unsigned origin[3], unsigned size[3])
++{
++   const unsigned block[2] = { util_format_get_blockwidth(res->format), util_format_get_blockheight(res->format) };
++   const unsigned have[2] = { u_minify(res->width0, level), u_minify(res->height0, level) };
++
++   for (unsigned i = 0; i < 2; i++)
++      if (origin[i] < have[i] && origin[i] + size[i] > have[i] &&
++          origin[i] + size[i] <= util_align_npot(have[i], block[i]))
++         size[i] = have[i] - origin[i];
++}
++
+ /*
+  * A region of a texture, as Gallium wants it, and everything that will not fit in one
+  * refused.
+@@ -2904,6 +3074,15 @@
+    unsigned d = volume ? u_minify(res->depth0, level) : 1;
+    unsigned s[3] = { size ? size[0] : w, size ? size[1] : h, size ? size[2] : d };
+ 
++   if (util_format_is_compressed(res->format)) {
++      within_level(res, level, o, s);
++      if (o[0] % util_format_get_blockwidth(res->format) ||
++          o[1] % util_format_get_blockheight(res->format)) {
++         say(why, why_size, "a region of a compressed texture that begins at (%u, %u), within a block", o[0], o[1]);
++         return false;
++      }
++   }
++
+    if (layer >= texture->layers) {
+       say(why, why_size, "slice %u of a texture with %u", layer, texture->layers);
+       return false;
+@@ -2942,8 +3121,7 @@
+ caller_stride(const struct rwa_texture *texture, const struct pipe_box *box, size_t stride,
+               size_t *out, char *why, size_t why_size)
+ {
+-   unsigned texel = util_format_get_blocksize(texture->res->format);
+-   size_t least = (size_t)box->width * texel;
++   size_t least = util_format_get_stride(texture->res->format, box->width); /* a row of blocks, if there are any */
+    if (stride == 0) {
+       *out = least;
+       return true;
+@@ -3024,7 +3202,7 @@
+     */
+    texture->device->pipe->texture_subdata(texture->device->pipe, texture->res, level,
+                                           PIPE_MAP_WRITE, &box, bytes, row,
+-                                          row * box.height);
++                                          row * util_format_get_nblocksy(texture->res->format, box.height));
+    return 0;
+ }
+ 
+@@ -3088,11 +3266,12 @@
+     * that a single memcpy would pass every test here and then tear on the phone, where
+     * freedreno's pitch is aligned and softpipe's is not.
+     */
+-   size_t texel_row = (size_t)box.width * util_format_get_blocksize(texture->res->format);
++   size_t texel_row = util_format_get_stride(texture->res->format, box.width);
++   int rows = util_format_get_nblocksy(texture->res->format, box.height);
+    uint8_t *dst = bytes;
+    for (int z = 0; z < box.depth; z++)
+-      for (int y = 0; y < box.height; y++)
+-         memcpy(dst + ((size_t)z * box.height + y) * row,
++      for (int y = 0; y < rows; y++)
++         memcpy(dst + ((size_t)z * rows + y) * row,
+                 map + (size_t)z * xfer->layer_stride + (size_t)y * xfer->stride, texel_row);
+ 
+    pipe->texture_unmap(pipe, xfer);
+@@ -3952,6 +4131,19 @@
     /* Encoded, but not this member: Metal would have written a handle of zero there and
      * the GPU would read descriptor zero of the device, which is some other resource.
      */
@@ -194,7 +419,89 @@ Why: programs other than WindowServer draw with this library too (../../programs
     if (!sl || !sl->set) {
        say(why, why_size, "%s reads %s `%s` at id %u of the argument buffer at Metal "
                           "buffer index %u, and that id was never set on the encoder "
-@@ -4890,12 +4990,9 @@
+@@ -4478,7 +4670,7 @@
+  * nothing outstanding at all, and then no fence means there was nothing to wait for.
+  */
+ /*
+- * Whether rwa_render_draw waits for its draw (the default, and what air_run measures with). A driver that waits once
++ * Whether rwa_dispatch waits for its kernel and rwa_render_draw for its draw (the default, and what air_run measures with). A driver that waits once
+  * for all the draws of a command buffer (rwa_finish) turns it off: waited for one by one, the window server's
+  * hundreds of draws a frame were as many submissions, each a millisecond of the processor waiting for the GPU and of
+  * the GPU waiting for the processor (27 October: 650 submissions a second, the GPU busy a third of the time).
+@@ -4517,6 +4709,8 @@
+    bool done = device->screen->fence_finish(device->screen, NULL, fence,
+                                             device->software ? RWA_SOFTWARE_FENCE_TIMEOUT_NS : RWA_FENCE_TIMEOUT_NS);
+    device->screen->fence_reference(device->screen, &fence, NULL);
++   if (done)
++      device->done = device->serial++;
+    if (!done) {
+       say(why, why_size, "the GPU did not finish the %s in time. Anything in "
+                          "the buffers is what was put there, not what the shader "
+@@ -4532,6 +4726,63 @@
+    return 0;
+ }
+ 
++struct rwa_fence {
++   struct rwa_device *device;
++   struct pipe_fence_handle *fence;
++   uint64_t serial;
++   bool done;
++};
++
++int
++rwa_submit(struct rwa_device *device, struct rwa_fence **out, char *why, size_t why_size)
++{
++   struct rwa_fence *f = calloc(1, sizeof(*f));
++
++   *out = NULL;
++   if (!f) {
++      say(why, why_size, "out of memory submitting work");
++      return -1;
++   }
++   device->pipe->flush(device->pipe, &f->fence, 0);
++   f->device = device;
++   f->serial = device->serial++;
++   *out = f;
++   return 0;
++}
++
++int
++rwa_fence_wait(struct rwa_fence *f, char *why, size_t why_size)
++{
++   struct pipe_screen *screen = f->device->screen;
++
++   f->done = !f->fence || screen->fence_finish(screen, NULL, f->fence,
++                                               f->device->software ? RWA_SOFTWARE_FENCE_TIMEOUT_NS
++                                                                   : RWA_FENCE_TIMEOUT_NS);
++   if (f->done)
++      return 0;
++   say(why, why_size, "the GPU did not finish a command buffer in time");
++   return -1;
++}
++
++void
++rwa_fence_destroy(struct rwa_fence *f)
++{
++   if (!f)
++      return;
++   if (f->done)
++      f->device->done = MAX2(f->device->done, f->serial);
++   f->device->screen->fence_reference(f->device->screen, &f->fence, NULL);
++   free(f);
++}
++
++/* Before the processor reads what the program has in a buffer: the GPU may still be writing to it. */
++int
++rwa_buffer_finish(struct rwa_buffer *buffer, char *why, size_t why_size)
++{
++   return buffer->written > buffer->device->done
++             ? finish_or_say_why(buffer->device, false, "work that writes to a buffer", why, why_size) : 0;
++}
++
+ /* What the shader calls a texture slot, in the words a Metal programmer wrote it in,
+  * so that a refusal about a mismatch names both sides in one vocabulary.
+  */
+@@ -4890,12 +5141,9 @@
           struct rwa_buffer *b = mbuffer;
  
           if (!member) {
@@ -210,7 +517,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
              b = bindings->buffers[r->index];
              /* METAL'S OWN `offset:` on a buffer argument, which this contract used to
               * have nowhere to put: an application that packs several uniform blocks
-@@ -4937,8 +5034,8 @@
+@@ -4937,8 +5185,8 @@
           }
           /* (another level of an image is the texture bound at that image's slot) */
           unsigned src = r->alias ? r->alias_of : r->index;
@@ -221,7 +528,16 @@ Why: programs other than WindowServer draw with this library too (../../programs
              break;      /* sampled from a slot left empty: null_view stands in (bind_stage) */
           if (!member && (src >= bindings->texture_count || !bindings->textures[src])) {
              say(why, why_size, "%s %s texture %u and %u texture%s bound", name,
-@@ -5153,7 +5250,13 @@
+@@ -5056,6 +5304,8 @@
+          return -1;
+       }
+       uint32_t v = 0;
++      if (rwa_buffer_finish((struct rwa_buffer *)b, why, why_size) != 0)
++         return -1;
+       memcpy(&v, (const uint8_t *)b->map + at, r->level_bytes);
+       if (r->level_float) {
+          float f;
+@@ -5153,7 +5403,13 @@
           switch (r->kind) {
           case AIR_RESOURCE_DEVICE_BUFFER:
           case AIR_RESOURCE_CONSTANT_BUFFER:
@@ -236,22 +552,110 @@ Why: programs other than WindowServer draw with this library too (../../programs
              /* and Metal's own offset on it, which check_bindings has already judged */
              if (direct_buffer_offset(r, bindings, table, table_count, name, &boffset, why,
                                       why_size) != 0)
-@@ -5436,9 +5539,13 @@
-    /* A sampler in every slot a sampler view went into, whether a sampler was declared
-     * for it or not: see default_sampler() -- softpipe dereferences the state of every
-     * unit the shader touches, so a slot left empty is a crash rather than a default.
-+    *
-+    * Slot 0 always: panfrost reads a texel (txf) with the sampler there, and makes one itself only
-+    * when no slot has any. With a kernel's one texture at index 1, as Metal's own statistics
-+    * kernels have it, slot 0 was empty and every read gave zero.
+@@ -5239,6 +5495,10 @@
+                    name, r->index, boffset);
+                return -1;
+             }
++            if (rwa_buffer_finish(b, why, why_size) != 0) {
++               pipe_resource_reference(&copy, NULL);
++               return -1;
++            }
+             if (left)
+                pipe->buffer_subdata(pipe, copy, PIPE_MAP_WRITE, 0, (unsigned)left,
+                                     (const char *)b->map + boffset);
+@@ -5251,8 +5511,10 @@
+                pipe_resource_reference(&copy, NULL);   /* (cannot happen: one per slot) */
+          }
+          num_ssbo = MAX2(num_ssbo, r->index + 1);
+-         if (r->write)
++         if (r->write) {
+             writable |= 1u << r->index;
++            b->written = device->serial;
++         }
+          break;
+ 
+       case AIR_RESOURCE_CONSTANT_BUFFER: {
+@@ -5291,6 +5553,8 @@
+              * megabyte of uniforms, uploaded for every draw, was 60% of its processor time on Adreno 830) */
+             size_t want = r->size && r->size <= left ? r->size : MIN2(left, RWA_UNSIZED_UPLOAD);
+ 
++            if (rwa_buffer_finish(b, why, why_size) != 0)
++               return -1;
+             cb.user_buffer = (const char *)b->map + boffset;
+             cb.buffer_offset = 0;
+             cb.buffer_size = (unsigned)want;
+@@ -5608,8 +5872,19 @@
+           src->res->last_level + 1, dst_level, dst->res->last_level + 1);
+       return -1;
+    }
++   unsigned part[3] = { size[0], size[1], MAX2(size[2], 1u) };
++   if (util_format_is_compressed(sf) || util_format_is_compressed(df)) {
++      if (util_format_description(sf)->block.bits != util_format_description(df)->block.bits ||
++          util_format_get_blockwidth(sf) != util_format_get_blockwidth(df) ||
++          util_format_get_blockheight(sf) != util_format_get_blockheight(df)) {
++         say(why, why_size, "a copy between %s and %s, whose blocks differ", src->format_name, dst->format_name);
++         return -1;
++      }
++      within_level(src->res, src_level, src_origin, part);
++      within_level(dst->res, dst_level, dst_origin, part);
++   }
+    u_box_3d(src_origin[0], src_origin[1], layer_or_z(src, src_slice, src_origin[2]),
+-            size[0], size[1], MAX2(size[2], 1u), &box);
++            part[0], part[1], part[2], &box);
+    /* a multisample source into a one-sample destination is a resolve, which only a blit does */
+    if (util_format_get_blocksize(sf) == util_format_get_blocksize(df) &&
+        MAX2(src->res->nr_samples, 1) == MAX2(dst->res->nr_samples, 1)) {
+@@ -5647,6 +5922,7 @@
+    u_box_1d((int)src_offset, (int)size, &box);
+    src->device->pipe->resource_copy_region(src->device->pipe, dst->res, 0, (unsigned)dst_offset,
+                                            0, 0, src->res, 0, &box);
++   dst->written = dst->device->serial;
+    return 0;
+ }
+ 
+@@ -5661,6 +5937,7 @@
+    uint32_t word = value * 0x01010101u;
+    dst->device->pipe->clear_buffer(dst->device->pipe, dst->res, (unsigned)offset,
+                                    (unsigned)size, &word, 1);
++   dst->written = dst->device->serial;
+    return 0;
+ }
+ 
+@@ -5675,14 +5952,23 @@
+    struct pipe_context *pipe = buffer->device->pipe;
+    struct pipe_box box;
+    unsigned depth = MAX2(size[2], 1u);
++   unsigned part[3] = { size[0], size[1], depth };
+ 
++   if (util_format_is_compressed(texture->res->format))
++      within_level(texture->res, level, origin, part);
++   size = part;
+    u_box_3d(origin[0], origin[1], layer_or_z(texture, slice, origin[2]), size[0], size[1], depth,
+             &box);
+-   if (!buffer->map || offset + bytes_per_image * (depth - 1) + bytes_per_row * size[1] >
++   if (!buffer->map || offset + bytes_per_image * (depth - 1) +
++                          bytes_per_row * util_format_get_nblocksy(texture->res->format, size[1]) >
+                        buffer->size + bytes_per_row) {
+       say(why, why_size, "a buffer copy past the buffer's %zu bytes", buffer->size);
+       return -1;
+    }
++   /* the copy is the processor's: after what the GPU still writes to the buffer, or does with it at all */
++   if ((to_texture ? rwa_buffer_finish(buffer, why, why_size)
++                   : finish_or_say_why(buffer->device, false, "work before a copy to a buffer", why, why_size)) != 0)
++      return -1;
+    if (to_texture) {
+       pipe->texture_subdata(pipe, texture->res, level, PIPE_MAP_WRITE, &box,
+                             (const char *)buffer->map + offset, (unsigned)bytes_per_row,
+@@ -5922,7 +6208,7 @@
+     * and call it a result. rwa_finish is for a caller that wants to wait again, or to
+     * wait for work dispatched through another pipeline of the same device.
      */
-    for (unsigned i = 0; i < num_views; i++) {
--      if (!views[i] || samplers[i])
-+      if ((!views[i] && i != 0) || samplers[i])
-          continue;
-       samplers[i] = stage == MESA_SHADER_COMPUTE ? default_sampler(device) : null_sampler(device);
-       if (!samplers[i]) {
-@@ -6076,8 +6183,8 @@
+-   int rc = finish_or_say_why(device, true, "dispatch", why, why_size);
++   int rc = rwa_draws_waited ? finish_or_say_why(device, true, "dispatch", why, why_size) : 0;
+    unbind_stage(device, MESA_SHADER_COMPUTE, &bound);
+    return rc;
+ }
+@@ -6076,8 +6362,8 @@
   * larger of the two by far.
   */
  static void
@@ -262,7 +666,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  {
     unsigned min = UINT32_MAX, max = 0;
     for (unsigned i = 0; i < count; i++) {
-@@ -6091,12 +6198,14 @@
+@@ -6091,12 +6377,14 @@
           memcpy(&u, indices + (size_t)i * 4, sizeof(u));
           v = u;
        }
@@ -278,7 +682,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     *max_out = max;
  }
  
-@@ -9415,6 +9524,8 @@
+@@ -9415,6 +9703,8 @@
      * the draw at the bottom reads one field and not a flag plus a field.
      */
     unsigned index_size = 0, index_start = 0;
@@ -287,7 +691,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     unsigned min_index = draw->vertex_start;
     unsigned max_index = draw->vertex_start + draw->vertex_count - 1;
     if (!draw->index_buffer) {
-@@ -9473,7 +9584,7 @@
+@@ -9473,7 +9763,7 @@
        }
        index_start = (unsigned)(draw->index_buffer_offset / index_size);
        index_range((const uint8_t *)rwa_buffer_map(draw->index_buffer) +
@@ -296,7 +700,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
                    &max_index);
        /* The generated vertex stage's own quad has four corners and this library owns the
         * buffer they are in, so an index past it is not the application's mistake to make
-@@ -9919,9 +10030,10 @@
+@@ -9919,9 +10209,10 @@
         * buffer's base), and `index_bias` is the base vertex. Nothing below is
         * conditional except what the index buffer itself provides.
         *
@@ -310,7 +714,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
         *
         * take_index_buffer_ownership stays off as well: the reference belongs to the
         * caller's rwa_buffer, which outlives this draw and may be drawn with again.
-@@ -9929,6 +10041,8 @@
+@@ -9929,6 +10220,8 @@
        struct pipe_draw_info info = {
           .mode = prim, .index_bounds_valid = true,
           .index_size = (uint16_t)index_size,
@@ -337,6 +741,34 @@ Why: programs other than WindowServer draw with this library too (../../programs
  void rwa_buffer_destroy(struct rwa_buffer *buffer);
  
  /*
+@@ -189,6 +198,9 @@
+ 				       char *why, size_t why_size);
+ void rwa_texture_destroy(struct rwa_texture *texture);
+ 
++/* Whether a shader can read 2D textures of this MTLPixelFormat on this GPU */
++int rwa_format_readable(struct rwa_device *device, unsigned mtl_format);
++
+ /*
+  * The same texture, over memory somebody else allocated: an IOSurface of CoreAnimation's.
+  *
+@@ -681,6 +693,17 @@
+ 
+ /* Wait for everything dispatched so far, with a real fence. 0, or -1 and a sentence. */
+ int rwa_finish(struct rwa_device *device, char *why, size_t why_size);
++
++/*
++ * Without waiting: what has been recorded goes to the GPU, and *fence is what to wait for. rwa_fence_wait may be called on
++ * any thread, while others use the device; everything else here is for one thread at a time.
++ */
++struct rwa_fence;
++int rwa_submit(struct rwa_device *device, struct rwa_fence **fence, char *why, size_t why_size);
++int rwa_fence_wait(struct rwa_fence *fence, char *why, size_t why_size);
++void rwa_fence_destroy(struct rwa_fence *fence);
++/* Waits for the GPU if it may still be writing to the buffer; before the processor reads it. */
++int rwa_buffer_finish(struct rwa_buffer *buffer, char *why, size_t why_size);
+ /* whether rwa_render_draw waits for each draw (default true; a driver that calls rwa_finish once a command buffer sets false) */
+ void rwa_draw_wait(int wait);
+ /* With RWA_PROBE's bit 0 set: the samples the last of the first 256 draws passed (all ones:
 --- a/src/compiler/air/air_to_nir.c
 +++ b/src/compiler/air/air_to_nir.c
 @@ -6293,6 +6293,60 @@

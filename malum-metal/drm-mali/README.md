@@ -9,7 +9,7 @@ driver behind libdrm; here `malum_drm_mali.c` answers the calls it makes and pas
 | `malum_drm_mali.c`, `include/xf86drm.h` | The part of libdrm that panfrost uses: Panthor's ioctls, buffer mapping, sync objects |
 | `iokit_min.h`, `libIOKit.tbd` | IOKit declarations for the Zig toolchain, which has none |
 | `mali_selftest.c` | Checks the service without Mesa; `fault` as argument adds a page fault |
-| `mesa-patches/` | Changes to Mesa: build on macOS, a page fault with unbound textures, compile time, drawing into IOSurfaces, fewer calls of IOKit |
+| `mesa-patches/` | Changes to Mesa: build on macOS, a page fault with unbound textures, compile time, drawing into IOSurfaces, fewer calls of IOKit, a sampler of its own for texel fetches |
 
 Build: `../rwa/build_rwa_software.sh` with `MALI_TOOLS`; it says what it needs. The result runs as root.
 
@@ -26,7 +26,10 @@ For the desktop, install `malum_gpud` as `/usr/local/malum/malum_gpud.mali` and 
 `gpud.plist`: `start-desktop.sh` uses them when the service is there, and the CPU daemon otherwise. Make
 `/usr/local/malum/cache-mali` first, owned by root.
 
-Limits: 128 command queue groups and 135 address spaces for all programs together. The firmware runs 8 groups at a time and
+Buffer handles are a program's own and small, as on Linux. With the service's numbers, which count the buffers of all programs,
+Mesa went through a table of thousands of empty places for every job, which was half of the time a small one took.
+
+Limits: 32,768 buffers, 128 command queue groups and 135 address spaces for all programs together. The firmware runs 8 groups at a time and
 the hardware has 7 address spaces to spare, so an idle group gives its place to one that has work. A tiler heap
 begins with 8 MiB and grows to 512 MiB, by up to 16 MiB at once, but not into the last 256 MiB of the memory for buffers.
 The driver has no interrupts: while there is work, a thread of the kernel looks every millisecond what the firmware asks for.

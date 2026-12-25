@@ -504,6 +504,43 @@ static unsigned g_mapping_count;
 #define CACHED_OFFSET 0x40000000u /* beside the handle in a buffer's mmap offset: map it cached */
 static _Atomic uint8_t g_cached[MAX_BUFFERS];
 
+/* Handles are this program's own, the smallest free one first, as on Linux: for every job Mesa goes through a table that has
+ * a place for each handle up to the largest one in the job. The service numbers the buffers of all programs together. */
+static _Atomic uint32_t g_service_handle[MAX_BUFFERS]; /* by handle; 0: free */
+static uint32_t g_free_handle = 1;                     /* none below it is free */
+static pthread_mutex_t g_handle_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static uint32_t service_handle(uint32_t handle) {
+    return handle < MAX_BUFFERS ? atomic_load(&g_service_handle[handle]) : 0;
+}
+/* The handle for a buffer the service has made. It has no more of them than there are handles here; 0 would be one that
+ * did not come from it, and is given back. */
+static uint32_t handle_new(uint32_t service) {
+    if (!service) return 0;
+    pthread_mutex_lock(&g_handle_lock);
+    uint32_t handle = g_free_handle;
+    while (handle < MAX_BUFFERS && atomic_load(&g_service_handle[handle]))
+        ++handle;
+    if (handle < MAX_BUFFERS) {
+        atomic_store(&g_service_handle[handle], service);
+        g_free_handle = handle + 1;
+    }
+    pthread_mutex_unlock(&g_handle_lock);
+    if (handle < MAX_BUFFERS) return handle;
+    (void)call_handle(MALI_BO_DESTROY, service);
+    return 0;
+}
+static int handle_close(uint32_t handle) {
+    const uint32_t service = service_handle(handle);
+    const int ret = service ? call_handle(MALI_BO_DESTROY, service) : -EINVAL;
+    if (ret) return ret;
+    pthread_mutex_lock(&g_handle_lock);
+    atomic_store(&g_service_handle[handle], 0);
+    if (handle < g_free_handle) g_free_handle = handle;
+    pthread_mutex_unlock(&g_handle_lock);
+    return 0;
+}
+
 static int mapping_add(void *address, uint32_t handle) {
     unsigned i = 0;
     while (i < g_mapping_count && g_mappings[i].address)
@@ -527,11 +564,11 @@ void *malum_drm_mmap(void *address, size_t length, int prot, int flags, int fd, 
         return mmap(NULL, length, PROT_READ, MAP_PRIVATE | MAP_ANON, -1, 0);
     mach_vm_address_t at = 0;
     mach_vm_size_t size = 0;
-    const uint32_t handle = (uint32_t)(offset >> 12) & ~CACHED_OFFSET;
+    const uint32_t handle = service_handle((uint32_t)(offset >> 12) & ~CACHED_OFFSET);
     const uint32_t mode = (offset >> 12) & CACHED_OFFSET ? kIOMapCopybackCache : kIOMapWriteCombineCache;
-    kern_return_t kr = flags & MAP_FIXED ? kIOReturnBadArgument
-                                         : IOConnectMapMemory64(g_conn, handle, mach_task_self(), &at, &size,
-                                                                kIOMapAnywhere | mode);
+    kern_return_t kr = flags & MAP_FIXED || !handle ? kIOReturnBadArgument
+                                                    : IOConnectMapMemory64(g_conn, handle, mach_task_self(),
+                                                                           &at, &size, kIOMapAnywhere | mode);
     if (kr == KERN_SUCCESS) {
         pthread_mutex_lock(&g_lock);
         const int ok = size >= length && mapping_add((void *)(uintptr_t)at, handle);
@@ -578,10 +615,11 @@ int malum_drm_import_memory(void *memory, size_t size, int read_only) {
     const struct mali_bo_user in = {(uintptr_t)memory, size, (uint32_t)read_only, 0};
     struct mali_bo bo = {0};
     const int ret = call(MALI_BO_USER, &in, sizeof in, &bo, sizeof bo);
-    if (ret || bo.handle >= MAX_BUFFERS) return errno = ret ? -ret : ENOMEM, -1;
-    atomic_store(&g_surface_size[bo.handle], bo.size);
-    atomic_store(&g_cached[bo.handle], 0);
-    return MEMORY_NUMBER | (int)bo.handle;
+    const uint32_t handle = ret ? 0 : handle_new(bo.handle);
+    if (!handle) return errno = ret ? -ret : ENOMEM, -1;
+    atomic_store(&g_surface_size[handle], bo.size);
+    atomic_store(&g_cached[handle], 0);
+    return MEMORY_NUMBER | (int)handle;
 }
 uint32_t malum_drm_memory_handle(int number) {
     return (uint32_t)number & ~(uint32_t)MEMORY_NUMBER;
@@ -597,21 +635,24 @@ int drmPrimeFDToHandle(int fd, int prime_fd, uint32_t *handle) {
     const struct mali_bo_import in = {(uint32_t)prime_fd, owner ? owner : (uint32_t)getpid()};
     const uint64_t of = (uint64_t)in.pid << 32 | in.surface;
     struct mali_bo bo = {0};
+    uint32_t found = 0;
     int ret = 0;
     pthread_mutex_lock(&g_surface_lock);
     /* As on Linux, one buffer has one handle, however often it is imported. An open one keeps its surface's ID taken. */
-    for (uint32_t i = 1; i < MAX_BUFFERS && !bo.handle; ++i)
-        if (g_surface_of[i] == of) bo.handle = i;
-    if (!bo.handle) {
+    for (uint32_t i = 1; i < MAX_BUFFERS && !found; ++i)
+        if (g_surface_of[i] == of) found = i;
+    if (!found) {
         ret = call(MALI_BO_IMPORT, &in, sizeof in, &bo, sizeof bo);
-        if (!ret && bo.handle < MAX_BUFFERS) {
-            g_surface_of[bo.handle] = of;
-            atomic_store(&g_surface_size[bo.handle], bo.size);
-            atomic_store(&g_cached[bo.handle], 0);
-        }
+        found = ret ? 0 : handle_new(bo.handle);
+        if (found) {
+            g_surface_of[found] = of;
+            atomic_store(&g_surface_size[found], bo.size);
+            atomic_store(&g_cached[found], 0);
+        } else if (!ret)
+            ret = -ENOMEM;
     }
     pthread_mutex_unlock(&g_surface_lock);
-    *handle = bo.handle;
+    *handle = found;
     return result(ret);
 }
 
@@ -720,9 +761,10 @@ static int vm_bind(struct drm_panthor_vm_bind *b) {
         const uint32_t type = op.flags & DRM_PANTHOR_VM_BIND_OP_TYPE_MASK;
         const int map = type == DRM_PANTHOR_VM_BIND_OP_TYPE_MAP;
         if (!ret && (map || type == DRM_PANTHOR_VM_BIND_OP_TYPE_UNMAP)) {
-            const struct mali_vm_bind in = {
-                b->vm_id, map ? op.bo_handle : 0, op.flags & 7u, 0, map ? op.bo_offset : 0, op.va, op.size};
-            ret = map && !op.bo_handle ? -EINVAL : call(MALI_VM_BIND, &in, sizeof in, NULL, 0);
+            const uint32_t service = map ? service_handle(op.bo_handle) : 0;
+            const struct mali_vm_bind in = {b->vm_id, service, op.flags & 7u, 0, map ? op.bo_offset : 0,
+                                            op.va,    op.size};
+            ret = map && !service ? -EINVAL : call(MALI_VM_BIND, &in, sizeof in, NULL, 0);
         }
         const struct fence done = {0};
         if (!ret) ret = do_signals(&op.syncs, &done);
@@ -866,11 +908,12 @@ static int ioctl_panthor(unsigned long request, void *arg) {
         struct drm_panthor_bo_create *a = arg;
         struct mali_bo bo = {0, 0, a->size};
         const int ret = call(MALI_BO_CREATE, &bo, sizeof bo, &bo, sizeof bo);
-        a->handle = bo.handle;
+        if (ret) return ret;
+        a->handle = handle_new(bo.handle);
         a->size = bo.size;
-        if (!ret && bo.handle < MAX_BUFFERS)
-            atomic_store(&g_cached[bo.handle], (a->flags & DRM_PANTHOR_BO_WB_MMAP) != 0);
-        return ret;
+        if (!a->handle) return -ENOMEM;
+        atomic_store(&g_cached[a->handle], (a->flags & DRM_PANTHOR_BO_WB_MMAP) != 0);
+        return 0;
     }
     case DRM_IOCTL_PANTHOR_BO_MMAP_OFFSET: {
         struct drm_panthor_bo_mmap_offset *a = arg;
@@ -925,7 +968,7 @@ int drmCloseBufferHandle(int fd, uint32_t handle) {
     (void)fd;
     pthread_mutex_lock(&g_surface_lock);
     if (handle < MAX_BUFFERS) g_surface_of[handle] = 0;
-    const int ret = call_handle(MALI_BO_DESTROY, handle);
+    const int ret = handle_close(handle);
     pthread_mutex_unlock(&g_surface_lock);
     return result(ret) ? -1 : 0;
 }

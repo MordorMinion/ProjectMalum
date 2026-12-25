@@ -16,6 +16,7 @@ void *kpi_IOMallocData(size_t size) {
 namespace {
 
 constexpr uint64_t kBase = 0x68000000u, kEnd = kBase + (512u << 20), kPage = 0x4000u;
+constexpr uint32_t kPieces = 32768u;
 
 int fail(const char *what) {
     std::printf("FAIL %s\n", what);
@@ -24,7 +25,7 @@ int fail(const char *what) {
 
 int random_steps() {
     Pool pool;
-    if (!pool_init(pool, kBase, kEnd)) return fail("init");
+    if (!pool_init(pool, kBase, kEnd, kPieces)) return fail("init");
     std::mt19937 random(1u);
     std::map<uint64_t, uint64_t> model; /* address, size */
     uint64_t used = 0u;
@@ -64,7 +65,7 @@ int random_steps() {
 /* Small pieces that stay, taken in turns with large ones that go, leave the room for a large one in one piece. */
 int small_ones_do_not_divide() {
     Pool pool;
-    if (!pool_init(pool, kBase, kEnd)) return fail("init");
+    if (!pool_init(pool, kBase, kEnd, kPieces)) return fail("init");
     for (uint32_t i = 0u; i < 56u; ++i) {
         const uint64_t large = pool_take(pool, 8u << 20, 0x200000u, i);
         if (large == 0u || pool_take(pool, kPage, kPage, i) == 0u) return fail("take");
@@ -75,14 +76,26 @@ int small_ones_do_not_divide() {
     return pool_take(pool, 500u << 20, 0x200000u, 0u) != 0u ? 0 : fail("small pieces divide the pool");
 }
 
+/* The list takes as many pieces as it was made for, not one more, and goes on after one was given back. */
+int as_many_as_asked() {
+    Pool pool;
+    if (!pool_init(pool, kBase, kEnd, 9000u)) return fail("init");
+    uint64_t last = 0u;
+    for (uint32_t i = 0u; i < 9000u; ++i)
+        if ((last = pool_take(pool, kPage, kPage, i)) == 0u) return fail("a piece of 9000");
+    if (pool_take(pool, kPage, kPage, 0u) != 0u) return fail("a piece more than the list has room for");
+    pool_give(pool, last);
+    return pool_take(pool, kPage, kPage, 0u) == last ? 0 : fail("the place of one that was given back");
+}
+
 } // namespace
 
 int main() {
     Pool pool;
-    if (!pool_init(pool, kBase, kEnd)) return fail("init");
+    if (!pool_init(pool, kBase, kEnd, kPieces)) return fail("init");
     if (pool_take(pool, 0u, kPage, 0u) != 0u || pool_take(pool, kEnd - kBase + 1u, kPage, 0u) != 0u)
         return fail("impossible sizes");
     if (pool_take(pool, kEnd - kBase, kPage, 0u) != kBase || pool_take(pool, kPage, kPage, 0u) != 0u)
         return fail("all of it");
-    return random_steps() + small_ones_do_not_divide();
+    return random_steps() + small_ones_do_not_divide() + as_many_as_asked();
 }

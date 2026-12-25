@@ -21,7 +21,8 @@ constexpr uint64_t round_up(uint64_t value, uint64_t align) noexcept {
     return (value + align - 1u) & ~(align - 1u);
 }
 
-bool pool_init(Pool &pool, uint64_t base, uint64_t end) noexcept;
+/* `pieces`: how many there can be at once */
+bool pool_init(Pool &pool, uint64_t base, uint64_t end, uint32_t pieces) noexcept;
 /* The address, 0 if there is no room. `align` is a power of two. */
 uint64_t pool_take(Pool &pool, uint64_t size, uint64_t align, uint32_t tag) noexcept;
 /* The piece that holds `pa`, or null */

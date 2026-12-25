@@ -3,12 +3,8 @@
 
 namespace malum::mali {
 
-namespace {
-constexpr uint32_t kExtents = 8192u;
-}
-
-bool pool_init(Pool &pool, uint64_t base, uint64_t end) noexcept {
-    pool = {base, end, static_cast<Extent *>(kpi_IOMallocData(kExtents * sizeof(Extent))), 0u, kExtents};
+bool pool_init(Pool &pool, uint64_t base, uint64_t end, uint32_t pieces) noexcept {
+    pool = {base, end, static_cast<Extent *>(kpi_IOMallocData(pieces * sizeof(Extent))), 0u, pieces};
     return pool.used != nullptr;
 }
 

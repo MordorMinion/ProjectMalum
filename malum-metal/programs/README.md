@@ -49,6 +49,8 @@ They run on the board, after the driver was installed or with `MALUM_PROGRAM_DRI
 | `planes` | The planes of video pictures and JPEGs as textures |
 | `mtlheap` | Two million triangles in a picture |
 | `mtlfetch` | Shaders that read the framebuffer, front faces, strips with restarts |
+| `blocks` | BC, EAC, ETC2 and ASTC textures, every level of them, against other decoders: `blocks FILE`, with a file that `blocks_reference.py FILE` writes |
+| `inflight` | Command buffers that overlap with each other and with the program's own work: order, results, and what they cost |
 | `regid` | Metal finds the device by its registry ID |
 | `cifilters` | 24 Core Image filters against the CPU's pictures: `MALUM_APP_METAL=0 cifilters ref FILE`, then `cifilters FILE` |
 | `cikernel` | A Core Image kernel made of source text |
@@ -59,6 +61,8 @@ saying so, and a first version of both passed because both sides used the same o
 
 ## Limits
 
-- `-commit` waits for the GPU, so a program never has more than one command buffer running.
-- No BC, ETC2 or ASTC textures, no heaps, no ray tracing, no tile shaders, no indirect command buffers.
+- `-commit` waits for the GPU when the command buffer draws into an IOSurface that is not a drawable's: whoever looks at
+  the surface does not ask the command buffer. Scheduled handlers run when the GPU is done, because presenting is one.
+- `-encodeWaitForEvent:` does nothing: the GPU runs command buffers in the order of their commits.
+- No ASTC with HDR values, no PVRTC, no heaps, no ray tracing, no tile shaders, no indirect command buffers.
 - An IOSurface whose rows are not a multiple of 64 bytes is copied for the GPU and back.
