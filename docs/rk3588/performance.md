@@ -24,6 +24,7 @@ both, measured with a loop of additions; Linux calls it 2.4.
 What was not:
 
 - The GPU runs at 750 MHz in macOS and at 786 MHz in Linux.
+- macOS has the four Cortex-A76 cores only. Linux had the four Cortex-A55 as well, for the desktop and the helper threads.
 - Linux is Debian sid of that day: Linux 7.3.11, Mesa 26.3.3, Weston 16.0.2, with the games in memory. macOS is 27.2.1 (26B131)
   with this port's driver on Mesa dba445e, and has its whole desktop beside the game.
 - Luanti is 5.18.1 in macOS and 5.15.2 in Debian. OpenArena's engine is ioquake3 2d3151f, compiled on the board, and Debian's
