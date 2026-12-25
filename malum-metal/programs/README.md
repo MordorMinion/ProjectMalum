@@ -38,6 +38,7 @@ the sandbox of Safari's GPU process maps code only from there. Image and bundle 
 | --- | --- |
 | `MALUM_APP_METAL` | `0`: no device for this program; `1`: one although the boot-args say no |
 | `MALUM_PROGRAM_DRIVER` | Path of another `MalumMaliMetal`, for trying a build without a restart. The library is taken from beside it. Apple's own programs refuse it. |
+| `MALUM_GPU_LIMIT=N` | No more than N bytes of GPU memory for the program, to test what it does then |
 | `MALUM_METAL_LOG=1` | The driver's messages on stderr, not only in the system log (`eventMessage CONTAINS "malum-metal["`) |
 | `MALUM_METAL_TRACE=1` | Every draw, dispatch and blit with what is bound to it, and who asked for a command buffer. Slow. |
 | `MALUM_METAL_TARGETS=DIR` | With the trace: the render targets after every draw, as raw files |
@@ -70,6 +71,11 @@ They run on the board, after the driver was installed or with `MALUM_PROGRAM_DRI
 | `vertices` | Vertex buffers whose stride comes with the draw, for vertices and instances; packed attributes, whole numbers as floats, flat ones |
 | `kernels` | Threads that do not fill their threadgroups at barriers, texture buffers, the reflection of pipelines |
 | `glsame`, `glold` | OpenGL 4.1 and 2.1 in 27 scenes against Apple's software renderer, in the session of the logged in user |
+| `memory` | 40,000 small buffers, each with its own bytes, and what stays allocated in a program that keeps its finished encoders |
+| `rewrite` | A buffer that gets new bytes between two draws, by a blit, a kernel or both, in Metal's memory and the program's own |
+| `series` | Dispatches that read what the one before has written, any number of threads in a group, and what 2000 small ones cost |
+| `fault` | What comes after a fault of the GPU, also when there is no memory just then: with `MALUM_GPU_LIMIT=67108864` |
+| `nomem` | Everything is made and used without memory, and has to work when there is some again: with `MALUM_GPU_LIMIT=100663296` |
 | `locks` | A program that holds locks on Metal's objects while another thread works with them |
 | `events` | Command buffers that wait for the processor and for each other, and an event that never comes; their times |
 | `regid` | Metal finds the device by its registry ID |

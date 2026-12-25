@@ -639,12 +639,23 @@ void report_memory(uint64_t asked) noexcept {
     }
 }
 
+/* The last part of the memory is for clients that do not have much yet: a program that takes all it can get must not leave
+ * the desktop without any. */
+bool may_have(uintptr_t owner, uint64_t size) noexcept {
+    const uint64_t left = pool_free(g_bo_pool);
+    if (left >= kSpare && left - kSpare >= size) return true;
+    uint64_t has = 0u;
+    for (const Bo &bo : g->bo)
+        if (bo.owner == owner && bo.import == 0u) has += bo.size;
+    return has < (g_bo_pool.end - g_bo_pool.base) / 4u;
+}
+
 IOReturn bo_create(uintptr_t owner, mali_bo &args) noexcept {
     const platform::ScopedIoLock lock(g_lock);
-    args.handle = bo_alloc(owner, args.size, 0u);
+    args.handle = may_have(owner, args.size) ? bo_alloc(owner, args.size, 0u) : 0u;
     if (args.handle == 0u) {
         sweep();
-        args.handle = bo_alloc(owner, args.size, 0u);
+        args.handle = may_have(owner, args.size) ? bo_alloc(owner, args.size, 0u) : 0u;
     }
     if (args.handle == 0u) {
         if (args.size - 1u < g_bo_pool.end - g_bo_pool.base) report_memory(args.size);

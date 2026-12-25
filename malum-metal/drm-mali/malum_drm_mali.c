@@ -126,6 +126,7 @@ struct job {
 /* Signaled when all jobs are. A process has few queues, so 16 is more than there are. */
 struct fence {
     unsigned count;
+    int lost; /* one of its jobs did not finish: its group was lost before */
     struct job job[16];
 };
 
@@ -141,15 +142,24 @@ static int job_done(const struct job *job) {
            atomic_load_explicit(&g->done[2 * job->queue], memory_order_acquire) >= job->number;
 }
 
+static int job_lost(const struct job *job) {
+    const struct group *g = group_find(job->group);
+    return g && g->generation == job->generation && (g->fatal >> job->queue & 1) &&
+           atomic_load_explicit(&g->done[2 * job->queue], memory_order_acquire) < job->number;
+}
+
 static int fence_done(struct fence *fence) {
     unsigned left = 0;
-    for (unsigned i = 0; i < fence->count; ++i)
+    for (unsigned i = 0; i < fence->count; ++i) {
+        fence->lost |= job_lost(&fence->job[i]);
         if (!job_done(&fence->job[i])) fence->job[left++] = fence->job[i];
+    }
     fence->count = left;
     return left == 0;
 }
 
 static int fence_add(struct fence *to, const struct fence *from) {
+    to->lost |= from->lost;
     for (unsigned i = 0; i < from->count; ++i) {
         const struct job *job = &from->job[i];
         unsigned k = 0;
@@ -219,6 +229,7 @@ struct syncobj {
     int used, has_binary;
     struct fence binary;
     uint64_t completed;   /* the timeline up to here is done */
+    uint64_t lost;        /* the last point of it whose work was lost */
     struct point *points; /* pending ones, ascending */
     unsigned count, capacity;
 };
@@ -233,8 +244,10 @@ static struct syncobj *syncobj_get(uint32_t handle) {
 /* A point is done only when all earlier ones are. */
 static void syncobj_advance(struct syncobj *so) {
     unsigned done = 0;
-    while (done < so->count && fence_done(&so->points[done].fence))
+    while (done < so->count && fence_done(&so->points[done].fence)) {
+        if (so->points[done].fence.lost) so->lost = so->points[done].value;
         so->completed = so->points[done++].value;
+    }
     if (!done) return;
     so->count -= done;
     memmove(so->points, so->points + done, so->count * sizeof *so->points);
@@ -244,6 +257,7 @@ static void syncobj_advance(struct syncobj *so) {
 static int syncobj_find(struct syncobj *so, uint64_t point, struct fence *out) {
     out->count = 0;
     syncobj_advance(so);
+    out->lost = so->lost && so->lost == (point ? point : so->completed);
     if (!point && so->has_binary) {
         *out = so->binary;
         return 0;
@@ -326,7 +340,7 @@ int drmSyncobjReset(int fd, const uint32_t *handles, uint32_t count) {
     for (uint32_t i = 0; i < count && !ret; ++i) {
         struct syncobj *so = syncobj_get(handles[i]);
         if (so)
-            so->has_binary = 0, so->count = 0, so->completed = 0, so->binary.count = 0;
+            so->has_binary = 0, so->count = 0, so->completed = 0, so->lost = 0, so->binary.count = 0;
         else
             ret = -EINVAL;
     }
@@ -346,6 +360,14 @@ int drmSyncobjTimelineSignal(int fd, const uint32_t *handles, uint64_t *points, 
     pthread_mutex_unlock(&g_lock);
     return result(ret);
 }
+int malum_drm_syncobj_lost(uint32_t handle) {
+    pthread_mutex_lock(&g_lock);
+    struct syncobj *so = syncobj_get(handle);
+    const int lost = so && so->has_binary && fence_done(&so->binary) && so->binary.lost;
+    pthread_mutex_unlock(&g_lock);
+    return lost;
+}
+
 int drmSyncobjSignal(int fd, const uint32_t *handles, uint32_t count) {
     return drmSyncobjTimelineSignal(fd, handles, NULL, count);
 }
@@ -503,6 +525,8 @@ static unsigned g_mapping_count;
 #define MAX_BUFFERS 32769         /* mali_state.hpp has 32768 */
 #define CACHED_OFFSET 0x40000000u /* beside the handle in a buffer's mmap offset: map it cached */
 static _Atomic uint8_t g_cached[MAX_BUFFERS];
+static uint64_t g_bytes[MAX_BUFFERS]; /* of the buffers made here, by handle */
+static _Atomic uint64_t g_allocated;  /* their sum */
 
 /* Handles are this program's own, the smallest free one first, as on Linux: for every job Mesa goes through a table that has
  * a place for each handle up to the largest one in the job. The service numbers the buffers of all programs together. */
@@ -826,6 +850,13 @@ static int group_destroy(uint32_t id) {
     pthread_mutex_lock(&g_lock);
     struct group *g = group_find(id);
     const uintptr_t at = g ? (uintptr_t)g->done : 0;
+    /* what waits for its jobs learns now which of them were lost */
+    for (unsigned i = 0; g && g->fatal && i < g_syncobj_count; ++i) {
+        (void)fence_done(&g_syncobjs[i].binary);
+        syncobj_advance(&g_syncobjs[i]);
+    }
+    for (unsigned i = 0; g && g->fatal && i < g_sync_file_count; ++i)
+        (void)fence_done(&g_sync_files[i].fence);
     if (g) *g = (struct group){0};
     pthread_mutex_unlock(&g_lock);
     if (!at) return -EINVAL;
@@ -869,7 +900,7 @@ static int group_submit(struct drm_panthor_group_submit *gs) {
             pthread_mutex_unlock(&g_lock);
         }
         /* Without a stream it is a sync point: done when everything before it is. */
-        const struct fence fence = {job.number != 0, {job}};
+        const struct fence fence = {.count = job.number != 0, .job = {job}};
         if (!ret) ret = do_signals(&qs.syncs, &fence);
         if (ret) return ret;
     }
@@ -883,6 +914,21 @@ static int group_state(struct drm_panthor_group_get_state *state) {
     state->state = state->fatal_queues ? DRM_PANTHOR_GROUP_STATE_FATAL_FAULT : 0;
     pthread_mutex_unlock(&g_lock);
     return g ? 0 : -EINVAL;
+}
+
+uint64_t malum_drm_allocated(void) {
+    return atomic_load(&g_allocated);
+}
+
+/* MALUM_GPU_LIMIT: bytes for this process, to test what happens without memory */
+static int over_limit(uint64_t bytes) {
+    static _Atomic uint64_t limit;
+    if (!atomic_load(&limit)) {
+        const char *text = getenv("MALUM_GPU_LIMIT");
+        const uint64_t most = text ? strtoull(text, NULL, 0) : 0;
+        atomic_store(&limit, most ? most : UINT64_MAX);
+    }
+    return bytes + malum_drm_allocated() > atomic_load(&limit);
 }
 
 static int ioctl_panthor(unsigned long request, void *arg) {
@@ -907,12 +953,15 @@ static int ioctl_panthor(unsigned long request, void *arg) {
     case DRM_IOCTL_PANTHOR_BO_CREATE: {
         struct drm_panthor_bo_create *a = arg;
         struct mali_bo bo = {0, 0, a->size};
+        if (over_limit(a->size)) return -ENOMEM;
         const int ret = call(MALI_BO_CREATE, &bo, sizeof bo, &bo, sizeof bo);
         if (ret) return ret;
         a->handle = handle_new(bo.handle);
         a->size = bo.size;
         if (!a->handle) return -ENOMEM;
         atomic_store(&g_cached[a->handle], (a->flags & DRM_PANTHOR_BO_WB_MMAP) != 0);
+        g_bytes[a->handle] = a->size;
+        atomic_fetch_add(&g_allocated, a->size);
         return 0;
     }
     case DRM_IOCTL_PANTHOR_BO_MMAP_OFFSET: {
@@ -946,6 +995,7 @@ static int ioctl_panthor(unsigned long request, void *arg) {
         const uint32_t most = a->max_chunks < 256 ? a->max_chunks : 256; /* what the service keeps track of */
         const struct mali_heap_create in = {a->vm_id, a->initial_chunk_count, a->chunk_size, most};
         struct mali_heap heap = {0};
+        if (over_limit((uint64_t)a->initial_chunk_count * a->chunk_size)) return -ENOMEM;
         const int ret = call(MALI_HEAP_CREATE, &in, sizeof in, &heap, sizeof heap);
         a->handle = heap.handle;
         a->tiler_heap_ctx_gpu_va = heap.ctx_va;
@@ -967,7 +1017,11 @@ int drmIoctl(int fd, unsigned long request, void *arg) {
 int drmCloseBufferHandle(int fd, uint32_t handle) {
     (void)fd;
     pthread_mutex_lock(&g_surface_lock);
-    if (handle < MAX_BUFFERS) g_surface_of[handle] = 0;
+    if (handle < MAX_BUFFERS) {
+        g_surface_of[handle] = 0;
+        atomic_fetch_sub(&g_allocated, g_bytes[handle]); /* 0 for imported memory */
+        g_bytes[handle] = 0;
+    }
     const int ret = handle_close(handle);
     pthread_mutex_unlock(&g_surface_lock);
     return result(ret) ? -1 : 0;

@@ -80,6 +80,8 @@ struct Place {
  * who needs one takes that of a group that is idle, whose state the firmware saves. */
 constexpr uint32_t kBos = 32768u, kVms = 136u, kGroups = 128u, kHeaps = 136u, kImports = 2048u;
 constexpr uint32_t kSpaces = 8u, kSlots = 8u;
+constexpr uint64_t kSpare =
+    256u << 20; /* of the memory for buffers: not for heaps that grow, see may_have() */
 
 struct State {
     Bo bo[kBos];

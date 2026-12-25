@@ -7,8 +7,6 @@
 
 namespace malum::mali {
 
-constexpr uint64_t kSpare = 256u << 20; /* no heap grows into the last part of the memory for buffers */
-
 using platform::dsb_sy;
 
 MmioRegion g_gpu{};

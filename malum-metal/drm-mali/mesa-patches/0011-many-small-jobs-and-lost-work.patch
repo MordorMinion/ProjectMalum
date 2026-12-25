@@ -1,0 +1,394 @@
+Patch to Mesa dba445e0f6bb2e3c8b271dbe20f0bb782d1b920c (MIT) for ../../rwa/build_rwa_software.sh with MALI_TOOLS. Apply with
+`patch -p1` in the Mesa source, after 0010.
+
+Why: Luanti and OpenArena (docs/rk3588/bringup-log.md) have thousands of small dispatches and copies in a second, and one of them
+took all memory there was.
+
+- Each grid went to the GPU as a job of its own, with everything flushed before and after. Grids that follow each other, which the
+  caller says with panfrost_compute_series(), are one job now with barriers between them: 2000 small ones take 12 ms, not 50.
+- Small copies between buffers are the processor's, which waits for the GPU if that still uses one of the buffers. Then, and when
+  the memory is the program's own, which the processor sees through a cache that the GPU does not, the GPU copies.
+- Work that found no memory, or that a fault of the GPU took with it, was gone without a word: panfrost_dropped_work() and
+  panfrost_fence_lost() tell. The work after a fault was lost too, because only its failure made panfrost replace the group; now
+  it looks before it submits. When there was no memory for the new group it never tried again, and that program drew nothing any
+  more until it was started anew.
+- No memory for a staging texture is no longer a crash.
+
+../../programs/tests: series.m, rewrite.m, fault.m, nomem.m.
+
+--- a/src/gallium/drivers/panfrost/pan_blitter.c
++++ b/src/gallium/drivers/panfrost/pan_blitter.c
+@@ -401,6 +401,21 @@
+                           first_layer, last_layer, PIPE_TEX_FILTER_LINEAR);
+ }
+ 
++/* Would the processor have to wait for the GPU before it reads `src` and writes
++ * `dst`? Memory from outside it leaves alone: that may be the program's own,
++ * which the processor sees through a cache that the GPU does not. */
++static bool
++copy_would_wait(struct panfrost_context *ctx, struct panfrost_resource *src,
++                struct panfrost_resource *dst)
++{
++   return ((src->bo->flags | dst->bo->flags) & PAN_BO_SHARED) ||
++          panfrost_any_batch_writes_rsrc(ctx, src) ||
++          panfrost_any_batch_writes_rsrc(ctx, dst) ||
++          panfrost_any_batch_reads_rsrc(ctx, dst) ||
++          !panfrost_resource_wait(src, ctx, 0, false) ||
++          !panfrost_resource_wait(dst, ctx, 0, true);
++}
++
+ void
+ panfrost_blitter_resource_copy_region(struct pipe_context *pipe,
+                                       struct pipe_resource *dst,
+@@ -421,13 +436,18 @@
+     * done on the GPU via the libpan copy compute kernel. Small copies (below
+     * PAN_COMPUTE_COPY_BUFFER_MIN_SIZE) and anything not even 4-byte aligned
+     * (rare for OpenCL buffers) fall back to the software path.
++    *
++    * Project Malum: small ones too when the software path would wait for the
++    * GPU, which takes much longer than starting the kernel.
+     */
+    if (src->target == PIPE_BUFFER && dst->target == PIPE_BUFFER) {
+       unsigned size = src_box->width;
+       struct panfrost_screen *scr = pan_screen(pipe->screen);
+       if (scr->vtbl.compute_copy_buffer &&
+-          size >= PAN_COMPUTE_COPY_BUFFER_MIN_SIZE && (size % 4 == 0) &&
+-          (dst_x % 4 == 0) && (src_box->x % 4 == 0)) {
++          size > 0 && (size % 4 == 0) &&
++          (dst_x % 4 == 0) && (src_box->x % 4 == 0) &&
++          (size >= PAN_COMPUTE_COPY_BUFFER_MIN_SIZE ||
++           copy_would_wait(ctx, pan_resource(src), pan_resource(dst)))) {
+          struct panfrost_resource *pdst = pan_resource(dst);
+ 
+          scr->vtbl.compute_copy_buffer(pipe, pdst, dst_x, pan_resource(src),
+--- a/src/gallium/drivers/panfrost/pan_cmdstream.c
++++ b/src/gallium/drivers/panfrost/pan_cmdstream.c
+@@ -3607,6 +3607,7 @@
+    struct panfrost_batch *batch = prepare_draw(pipe, info->mode);
+    if (!batch) {
+       mesa_loge("prepare_draw failed");
++      ctx->dropped_work++;
+       return;
+    }
+ 
+@@ -3661,6 +3662,7 @@
+    struct panfrost_batch *batch = prepare_draw(pipe, info->mode);
+    if (!batch) {
+       mesa_loge("prepare_draw failed");
++      ctx->dropped_work++;
+       return;
+    }
+ 
+@@ -3717,6 +3719,7 @@
+    struct panfrost_batch *batch = prepare_draw(&ctx->base, MESA_PRIM_QUADS);
+    if (!batch) {
+       mesa_loge("prepare_draw failed");
++      ctx->dropped_work++;
+       return;
+    }
+ 
+@@ -3847,12 +3850,60 @@
+    batch->tls.gpu = saved_tls;
+ }
+ 
++#if PAN_ARCH >= 10
++/* Project Malum: can this go into the batch of the grid before it, after a
++ * barrier? Not if it needs more memory than that batch has set aside. */
++static bool
++panfrost_can_join(struct panfrost_context *ctx,
++                  const struct pipe_grid_info *info)
++{
++   struct panfrost_device *dev = pan_device(ctx->base.screen);
++   struct panfrost_batch *batch = ctx->batch[PANFROST_BATCH_COMPUTE];
++   struct panfrost_compiled_shader *ss = ctx->prog[MESA_SHADER_COMPUTE];
++
++   if (!batch || !batch->compute_count || batch->compute_count >= 64 ||
++       info->indirect || !ss)
++      return false;
++
++   if (ss->info.tls_size && batch->scratchpad &&
++       panfrost_bo_size(batch->scratchpad) <
++          pan_get_total_stack_size(ss->info.tls_size, dev->thread_tls_alloc,
++                                   dev->core_id_range))
++      return false;
++
++   const unsigned wls_size = ss->info.wls_size + info->variable_shared_mem;
++   if (wls_size && batch->shared_memory) {
++      struct pan_compute_dim local = {info->block[0], info->block[1],
++                                      info->block[2]};
++      struct pan_compute_dim dim = {info->grid[0], info->grid[1],
++                                    info->grid[2]};
++      const unsigned instances =
++         pan_calc_wls_instances(&local, &dev->kmod.dev->props, &dim);
++
++      if (panfrost_bo_size(batch->shared_memory) <
++          pan_calc_total_wls_size(wls_size, instances, dev->core_id_range))
++         return false;
++   }
++   return true;
++}
++#endif
++
+ static void
+ panfrost_launch_grid(struct pipe_context *pipe,
+                      const struct pipe_grid_info *info)
+ {
+    struct panfrost_context *ctx = pan_context(pipe);
+ 
++#if PAN_ARCH >= 10
++   if (ctx->compute_series && panfrost_can_join(ctx, info)) {
++      struct panfrost_batch *batch = ctx->batch[PANFROST_BATCH_COMPUTE];
++
++      GENX(csf_compute_barrier)(batch);
++      panfrost_launch_grid_on_batch(pipe, batch, info);
++      return;
++   }
++#endif
++
+    /* XXX - shouldn't be necessary with working memory barriers. Affected
+     * test: KHR-GLES31.core.compute_shader.pipeline-post-xfb */
+    panfrost_flush_all_batches(ctx, "Launch grid pre-barrier");
+@@ -3860,12 +3911,14 @@
+    struct panfrost_batch *batch = panfrost_get_compute_batch(ctx);
+    if (!batch) {
+       mesa_loge("panfrost_launch_grid failed");
++      ctx->dropped_work++;
+       return;
+    }
+ 
+    panfrost_launch_grid_on_batch(pipe, batch, info);
+ 
+-   panfrost_flush_all_batches(ctx, "Launch grid post-barrier");
++   if (!ctx->compute_series)
++      panfrost_flush_all_batches(ctx, "Launch grid post-barrier");
+ }
+ 
+ #define AFBC_BLOCK_ALIGN 16
+@@ -4006,6 +4059,7 @@
+    struct panfrost_batch *batch = panfrost_get_compute_batch(ctx);
+    if (!batch) {
+       mesa_loge("panfrost_compute_copy_buffer failed");
++      ctx->dropped_work++;
+       return;
+    }
+ 
+@@ -4812,6 +4866,12 @@
+ static int
+ submit_batch(struct panfrost_batch *batch, struct pan_fb_info *fb)
+ {
++#if PAN_ARCH >= 10
++   /* Project Malum: before the batch learns where the tiler's heap is */
++   if (GENX(csf_ensure_context)(batch->ctx))
++      return -1;
++#endif
++
+    JOBX(prepare_tiler)(batch, fb);
+    JOBX(preload_fb)(batch, fb);
+    init_polygon_list(batch);
+--- a/src/gallium/drivers/panfrost/pan_context.h
++++ b/src/gallium/drivers/panfrost/pan_context.h
+@@ -269,6 +269,11 @@
+     * detect stale entries when a BO or its handle is recycled.
+     */
+    struct util_dynarray bo_access;
++
++   /* Project Malum: more compute work follows, see
++    * panfrost_compute_series() */
++   bool compute_series;
++   unsigned dropped_work; /* see panfrost_dropped_work() */
+ };
+ 
+ /* Corresponds to the CSO */
+--- a/src/gallium/drivers/panfrost/pan_csf.c
++++ b/src/gallium/drivers/panfrost/pan_csf.c
+@@ -844,6 +844,18 @@
+    panfrost_context_reinit(ctx);
+ }
+ 
++/* Project Malum: a group that was lost to a fault of earlier work is replaced
++ * before the next work goes to it and is lost as well; and one that could not be
++ * replaced, because there was no memory just then, gets another try. */
++int
++GENX(csf_ensure_context)(struct panfrost_context *ctx)
++{
++   if (ctx->csf.is_init)
++      csf_check_ctx_state_and_reinit(ctx);
++
++   return ctx->csf.is_init ? 0 : GENX(csf_init_context)(ctx);
++}
++
+ static void
+ csf_submit_wait_and_dump(struct panfrost_batch *batch,
+                          const struct drm_panthor_group_submit *gsubmit,
+@@ -1372,6 +1384,24 @@
+    }
+ }
+ 
++/* Project Malum: what comes next in this batch sees what the grids before it
++ * have written. The L2 cache is one and the load/store caches are coherent
++ * with it (add_memory_dependency() of the Vulkan driver); the texture units'
++ * are not. */
++void
++GENX(csf_compute_barrier)(struct panfrost_batch *batch)
++{
++   struct cs_builder *b = batch->csf.cs.builder;
++   struct cs_index flush_id = cs_reg32(b, 74);
++
++   cs_wait_slots(b, BITFIELD_MASK(8));
++   cs_move32_to(b, flush_id, 0);
++   cs_flush_caches(b, MALI_CS_FLUSH_MODE_NONE, MALI_CS_FLUSH_MODE_NONE,
++                   MALI_CS_OTHER_FLUSH_MODE_INVALIDATE, flush_id,
++                   cs_defer(0, 0));
++   cs_wait_slot(b, PANFROST_SB_LS);
++}
++
+ void
+ GENX(csf_launch_xfb)(struct panfrost_batch *batch,
+                      const struct pipe_draw_info *info, unsigned count)
+@@ -2004,6 +2034,14 @@
+    ret = pan_kmod_ioctl(panfrost_device_fd(dev),
+                         DRM_IOCTL_PANTHOR_TILER_HEAP_CREATE, &thc);
+ 
++   /* Project Malum: buffers nobody uses may be in its way, as in
++    * panfrost_bo_create() */
++   if (ret) {
++      panfrost_bo_cache_evict_all(dev);
++      ret = pan_kmod_ioctl(panfrost_device_fd(dev),
++                           DRM_IOCTL_PANTHOR_TILER_HEAP_CREATE, &thc);
++   }
++
+    if (ret)
+       goto err_tiler_heap;
+ 
+--- a/src/gallium/drivers/panfrost/pan_csf.h
++++ b/src/gallium/drivers/panfrost/pan_csf.h
+@@ -144,6 +144,8 @@
+                           const struct pipe_draw_info *info, unsigned count);
+ void GENX(csf_launch_grid)(struct panfrost_batch *batch,
+                            const struct pipe_grid_info *info);
++void GENX(csf_compute_barrier)(struct panfrost_batch *batch);
++int GENX(csf_ensure_context)(struct panfrost_context *ctx);
+ void GENX(csf_launch_draw)(struct panfrost_batch *batch,
+                            const struct pipe_draw_info *info,
+                            unsigned drawid_offset,
+--- a/src/gallium/drivers/panfrost/pan_fence.c
++++ b/src/gallium/drivers/panfrost/pan_fence.c
+@@ -9,6 +9,7 @@
+  */
+ 
+ #include "pan_fence.h"
++#include "pan_public.h"
+ #include "pan_context.h"
+ #include "pan_screen.h"
+ 
+@@ -130,3 +131,15 @@
+ 
+    return f;
+ }
++
++/* Project Malum: did the work before the fence end with a fault? Known when the
++ * fence is signaled. */
++bool
++panfrost_fence_lost(struct pipe_fence_handle *fence)
++{
++#ifdef __APPLE__
++   return malum_drm_syncobj_lost(fence->syncobj);
++#else
++   return false;
++#endif
++}
+--- a/src/gallium/drivers/panfrost/pan_job.c
++++ b/src/gallium/drivers/panfrost/pan_job.c
+@@ -15,6 +15,7 @@
+ #include "util/u_pack_color.h"
+ #include "pan_bo.h"
+ #include "pan_context.h"
++#include "pan_public.h"
+ #include "pan_trace.h"
+ #include "pan_util.h"
+ 
+@@ -754,8 +755,10 @@
+    panfrost_emit_tile_map(batch, &fb);
+ 
+    ret = screen->vtbl.submit_batch(batch, &fb);
+-   if (ret)
++   if (ret) {
+       mesa_loge("panfrost_batch_submit failed: %d\n", ret);
++      ctx->dropped_work++;
++   }
+ 
+    if (pan_device(ctx->base.screen)->arch >= 10)
+       u_trace_flush(&batch->trace, NULL, U_TRACE_FRAME_UNKNOWN, false);
+@@ -821,6 +824,26 @@
+       u_trace_context_process(&ctx->trace_context, false);
+ }
+ 
++/* Project Malum: see pan_public.h */
++unsigned
++panfrost_dropped_work(struct pipe_context *pipe)
++{
++   return pan_context(pipe)->dropped_work;
++}
++
++/* Project Malum: from now on (`more`) grids that follow each other go into one
++ * batch, with barriers between them, until this is called again without it.
++ * The caller does not draw in between. */
++void
++panfrost_compute_series(struct pipe_context *pipe, bool more)
++{
++   struct panfrost_context *ctx = pan_context(pipe);
++
++   if (ctx->compute_series && !more)
++      panfrost_flush_all_batches(ctx, "End of a series of grids");
++   ctx->compute_series = more;
++}
++
+ void
+ panfrost_flush_writer(struct panfrost_context *ctx,
+                       struct panfrost_resource *rsrc, const char *reason)
+--- a/src/gallium/drivers/panfrost/pan_public.h
++++ b/src/gallium/drivers/panfrost/pan_public.h
+@@ -6,10 +6,13 @@
+ #ifndef PAN_PUBLIC_H
+ #define PAN_PUBLIC_H
+ 
++#include <stdbool.h>
++
+ #ifdef __cplusplus
+ extern "C" {
+ #endif
+ 
++struct pipe_context;
+ struct pipe_screen;
+ struct pipe_screen_config;
+ struct renderonly;
+@@ -18,6 +21,13 @@
+ panfrost_create_screen(int fd, const struct pipe_screen_config *config,
+                        struct renderonly *ro);
+ 
++void panfrost_compute_series(struct pipe_context *pipe, bool more);
++
++struct pipe_fence_handle;
++bool panfrost_fence_lost(struct pipe_fence_handle *fence);
++/* How many draws, grids and batches were dropped because something failed */
++unsigned panfrost_dropped_work(struct pipe_context *pipe);
++
+ #ifdef __cplusplus
+ }
+ #endif
+--- a/src/gallium/drivers/panfrost/pan_resource.c
++++ b/src/gallium/drivers/panfrost/pan_resource.c
+@@ -1610,7 +1610,12 @@
+        readback) {
+       struct panfrost_resource *staging =
+          pan_alloc_staging(ctx, rsrc, level, box, readback);
+-      assert(staging);
++      if (!staging) { /* Project Malum: no memory */
++         pipe_resource_reference(&transfer->base.resource, NULL);
++         ralloc_free(transfer);
++         *out_transfer = NULL;
++         return NULL;
++      }
+ 
+       /* Staging resources have one LOD: level 0. Query the strides
+        * on this LOD.
