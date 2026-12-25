@@ -40,6 +40,37 @@ static NSString *const src =
      "h[i].type=(uint)q.get_committed_intersection_type(); h[i].t=q.get_committed_distance(); "
      "h[i].b=q.get_committed_triangle_barycentric_coord(); h[i].prim=q.get_committed_primitive_id(); "
      "h[i].geom=q.get_committed_geometry_id(); h[i].x=float4(n,0,0,0); }\n"
+     /* the same decisions as functions of a table */
+     "struct Y{uint n;}; struct B{bool ok[[accept_intersection]];float t[[distance]];};\n"
+     "static B hit(float3 o,float3 d,float least,float most,float3 low,float3 high){ o-=(low+high)/2; float "
+     "ra=(high.x-low.x)/2,a=dot(d,d),hb=dot(o,d),c=dot(o,o)-ra*ra,e=hb*hb-a*c; B b; "
+     "b.t=(-hb-sqrt(max(e,0.0f)))/a; b.ok=e>=0&&b.t>=least&&b.t<=most; return b; }\n"
+     "[[intersection(triangle,triangle_data)]] bool keep(float2 b[[barycentric_coord]],ray_data "
+     "Y&y[[payload]],"
+     "constant float&limit[[buffer(0)]]){ y.n++; return b.x>limit; }\n"
+     "[[intersection(bounding_box,triangle_data)]] B ball(float3 o[[origin]],float3 d[[direction]],float "
+     "least[[min_distance]],"
+     "float most[[max_distance]],uint n[[primitive_id]],device packed_float3*box[[buffer(1)]]){ return "
+     "hit(o,d,least,most,box[2*n],box[2*n+1]); }\n"
+     "[[intersection(triangle,triangle_data,instancing)]] bool keep_in(float2 "
+     "b[[barycentric_coord]],ray_data Y&y[[payload]],"
+     "constant float&limit[[buffer(0)]]){ y.n++; return b.x>limit; }\n"
+     "[[intersection(bounding_box,triangle_data,instancing)]] B ball_in(float3 o[[origin]],float3 "
+     "d[[direction]],float least[[min_distance]],"
+     "float most[[max_distance]],uint n[[primitive_id]],device packed_float3*box[[buffer(1)]]){ return "
+     "hit(o,d,least,most,box[2*n],box[2*n+1]); }\n"
+     "kernel void call(uint i[[thread_position_in_grid]],primitive_acceleration_structure "
+     "as[[buffer(0)]],device R*r[[buffer(1)]],device H*h[[buffer(2)]],"
+     "intersection_function_table<triangle_data> t[[buffer(4)]]){ intersector<triangle_data> s; Y y; y.n=0; "
+     "auto x=s.intersect(of(r[i]),as,t,y); "
+     "h[i].type=(uint)x.type; h[i].t=x.distance; h[i].b=x.triangle_barycentric_coord; "
+     "h[i].prim=x.primitive_id; h[i].geom=x.geometry_id; h[i].x=float4(y.n,0,0,0); }\n"
+     "kernel void call_in(uint i[[thread_position_in_grid]],instance_acceleration_structure "
+     "as[[buffer(0)]],device R*r[[buffer(1)]],device H*h[[buffer(2)]],"
+     "intersection_function_table<triangle_data,instancing> t[[buffer(4)]]){ "
+     "intersector<triangle_data,instancing> s; Y y; y.n=0; auto x=s.intersect(of(r[i]),as,t,y); "
+     "h[i].type=(uint)x.type; h[i].t=x.distance; h[i].b=x.triangle_barycentric_coord; "
+     "h[i].prim=x.primitive_id; h[i].geom=x.geometry_id; h[i].x=float4(y.n,0,0,0); }\n"
      /* in a picture, through an argument buffer */
      "struct A{instance_acceleration_structure as[[id(0)]];device R*unused[[id(1)]];}; vertex float4 v(uint "
      "i[[vertex_id]]){ return float4(i==1?3:-1,i==2?3:-1,0,1); }\n"
@@ -109,6 +140,9 @@ static id<MTLAccelerationStructure> build(id<MTLCommandBuffer> c, MTLAcceleratio
 }
 static id<MTLLibrary> lib;
 static double seconds;
+/* for `call` and `call_in`: where the table begins, and what its functions get */
+static int shift;
+static id<MTLBuffer> least_weight;
 static struct H *trace(NSString *kernel, id<MTLAccelerationStructure> s, id<MTLBuffer> rays, struct K k,
                        NSArray *used, id<MTLBuffer> more, id<MTLCommandBuffer> c) {
     static id<MTLBuffer> out;
@@ -118,11 +152,31 @@ static struct H *trace(NSString *kernel, id<MTLAccelerationStructure> s, id<MTLB
     memset(out.contents, 0xaa, out.length);
     NSError *e = nil;
     id<MTLComputePipelineState> p =
-        made[kernel] ?: [d newComputePipelineStateWithFunction:[lib newFunctionWithName:kernel] error:&e];
+        made[kernel]
+            ?: [d newComputePipelineStateWithFunction:[lib newFunctionWithName:[kernel hasPrefix:@"call"]
+                                                                                   ? @"one"
+                                                                                   : kernel]
+                                                error:&e];
     if (!p)
         return printf("FAIL pipeline %s: %s\n", kernel.UTF8String, e.localizedDescription.UTF8String), bad++,
                NULL;
     made[kernel] = p;
+    NSArray<id<MTLFunction>> *asked = nil;
+    if ([kernel hasPrefix:@"call"]) {
+        NSString *kind = [kernel hasSuffix:@"_in"] ? @"_in" : @"";
+        asked = @[
+            [lib newFunctionWithName:[@"keep" stringByAppendingString:kind]],
+            [lib newFunctionWithName:[@"ball" stringByAppendingString:kind]]
+        ];
+        MTLComputePipelineDescriptor *cd = [MTLComputePipelineDescriptor new];
+        cd.computeFunction = [lib newFunctionWithName:kernel];
+        cd.linkedFunctions = [MTLLinkedFunctions new];
+        cd.linkedFunctions.functions = asked;
+        p = [d newComputePipelineStateWithDescriptor:cd options:0 reflection:nil error:&e];
+        if (!p)
+            return printf("FAIL pipeline %s: %s\n", kernel.UTF8String, e.localizedDescription.UTF8String),
+                   bad++, NULL;
+    }
     if (!c) c = [q commandBuffer];
     id<MTLComputeCommandEncoder> x = [c computeCommandEncoder];
     [x setComputePipelineState:p];
@@ -130,7 +184,21 @@ static struct H *trace(NSString *kernel, id<MTLAccelerationStructure> s, id<MTLB
     [x setBuffer:rays offset:0 atIndex:1];
     [x setBuffer:out offset:0 atIndex:2];
     [x setBytes:&k length:sizeof(k) atIndex:3];
-    if (more) [x setBuffer:more offset:0 atIndex:4];
+    if (asked) {
+        MTLIntersectionFunctionTableDescriptor *td =
+            [MTLIntersectionFunctionTableDescriptor intersectionFunctionTableDescriptor];
+        td.functionCount = 2 + shift;
+        id<MTLIntersectionFunctionTable> table = [p newIntersectionFunctionTableWithDescriptor:td];
+        for (int n = 0; n < 2; n++)
+            [table setFunction:[p functionHandleWithFunction:asked[n]] atIndex:shift + n];
+        [table setBuffer:least_weight offset:16 atIndex:0];
+        [table setBuffer:more offset:0 atIndex:1];
+        [x useResource:least_weight usage:MTLResourceUsageRead];
+        [x useResource:more usage:MTLResourceUsageRead];
+        [x setIntersectionFunctionTable:table atBufferIndex:4];
+    } else if (more) {
+        [x setBuffer:more offset:0 atIndex:4];
+    }
     for (id one in used)
         [x useResource:one usage:MTLResourceUsageRead];
     [x dispatchThreads:MTLSizeMake(RAYS, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
@@ -263,39 +331,71 @@ int main(void) {
             [MTLAccelerationStructureBoundingBoxGeometryDescriptor descriptor];
         bg.boundingBoxBuffer = boxes;
         bg.boundingBoxCount = BOXES;
-        g[0].opaque = g[1].opaque = YES;
+        bg.intersectionFunctionTableOffset = 1;
         pd.geometryDescriptors = @[ g[0], bg ];
-        id<MTLCommandBuffer> c = [q commandBuffer];
-        id<MTLAccelerationStructure> mixed = build(c, pd);
-        const struct H *h = trace(@"ask", mixed, rays, plain, nil, boxes, c);
-        int wrong = 0, hits = 0;
-        for (int i = 0; h && i < RAYS; i++) {
-            double best = r[i].most;
-            int what = 0, which = -1;
-            for (int j = 0; j < TRIANGLES / 2; j++) {
-                double x[2];
-                BOOL side;
-                const double at = meet(&r[i], t[j], t[j] + 3, t[j] + 6, x, &side);
-                if (at >= r[i].least && at < best) best = at, what = 1, which = j;
+        least_weight = [d newBufferWithLength:32 options:0];
+        ((float *)least_weight.contents)[4] = 0.3;
+        id<MTLCommandBuffer> c;
+        const struct H *h;
+        int wrong, hits;
+        /* asked by a query, by a function of a table, and by one through an instance with a place of its own in the table */
+        for (int way = 0; way < 3; way++) {
+            const double limit = way ? 0.3f : -1;
+            g[0].opaque = way == 0;
+            c = [q commandBuffer];
+            id<MTLAccelerationStructure> mixed = build(c, pd), top = mixed;
+            shift = 0;
+            if (way == 2) {
+                const MTLAccelerationStructureInstanceDescriptor in = {
+                    .transformationMatrix = {{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {0, 0, 0}}},
+                    .mask = 1,
+                    .intersectionFunctionTableOffset = 3};
+                MTLInstanceAccelerationStructureDescriptor *sd =
+                    [MTLInstanceAccelerationStructureDescriptor descriptor];
+                sd.instanceDescriptorBuffer = [d newBufferWithBytes:&in length:sizeof(in) options:0];
+                sd.instanceCount = 1;
+                sd.instancedAccelerationStructures = @[ mixed ];
+                top = build(c, sd);
+                shift = 3;
             }
-            for (int j = 0; j < BOXES; j++) {
-                double a = 0, hb = 0, cc = 0, ra = (box[j][3] - box[j][0]) / 2.0;
-                for (int k = 0; k < 3; k++) {
-                    const double o = r[i].o[k] - (box[j][k] + (double)box[j][3 + k]) / 2;
-                    a += (double)r[i].d[k] * r[i].d[k], hb += o * r[i].d[k], cc += o * o;
+            h = trace(way == 0   ? @"ask"
+                      : way == 1 ? @"call"
+                                 : @"call_in",
+                      top, rays, plain, @[ mixed ], boxes, c);
+            wrong = hits = 0;
+            for (int i = 0; h && i < RAYS; i++) {
+                double best = r[i].most;
+                int what = 0, which = -1;
+                for (int j = 0; j < TRIANGLES / 2; j++) {
+                    double x[2];
+                    BOOL side;
+                    const double at = meet(&r[i], t[j], t[j] + 3, t[j] + 6, x, &side);
+                    if (at >= r[i].least && at < best && x[0] > limit) best = at, what = 1, which = j;
                 }
-                const double disc = hb * hb - a * (cc - ra * ra), at = disc < 0 ? -1 : (-hb - sqrt(disc)) / a;
-                if (at >= r[i].least && at < best) best = at, what = 2, which = j;
+                for (int j = 0; j < BOXES; j++) {
+                    double a = 0, hb = 0, cc = 0, ra = (box[j][3] - box[j][0]) / 2.0;
+                    for (int k = 0; k < 3; k++) {
+                        const double o = r[i].o[k] - (box[j][k] + (double)box[j][3 + k]) / 2;
+                        a += (double)r[i].d[k] * r[i].d[k], hb += o * r[i].d[k], cc += o * o;
+                    }
+                    const double disc = hb * hb - a * (cc - ra * ra),
+                                 at = disc < 0 ? -1 : (-hb - sqrt(disc)) / a;
+                    if (at >= r[i].least && at < best) best = at, what = 2, which = j;
+                }
+                hits += what != 0;
+                const BOOL ok = (int)h[i].type == what &&
+                                (!what || ((int)h[i].prim == which && h[i].geom == (what == 2) &&
+                                           fabs(h[i].t - best) < 1e-3 * (1 + best)));
+                if (!ok && !(what && h[i].type && fabs(h[i].t - best) < 1e-4) && wrong++ < 3)
+                    printf("     ray %d: type %u number %u at %f, not %d %d at %f\n", i, h[i].type, h[i].prim,
+                           h[i].t, what, which, best);
             }
-            hits += what != 0;
-            const BOOL ok =
-                (int)h[i].type == what && (!what || ((int)h[i].prim == which && h[i].geom == (what == 2) &&
-                                                     fabs(h[i].t - best) < 1e-3 * (1 + best)));
-            if (!ok && !(what && h[i].type && fabs(h[i].t - best) < 1e-4) && wrong++ < 3)
-                printf("     ray %d: type %u number %u at %f, not %d %d at %f\n", i, h[i].type, h[i].prim,
-                       h[i].t, what, which, best);
+            say(wrong, hits,
+                way == 0   ? @"balls in boxes, among triangles"
+                : way == 1 ? @"the same by functions of a table, which leave out some triangles"
+                           : @"and through an instance with its own place in the table");
         }
-        say(wrong, hits, @"balls in boxes, among triangles");
+        g[0].opaque = g[1].opaque = YES;
 
         /* a scene of 16 of them, moved, turned and stretched; half of them of another object */
         enum { INSTANCES = 16 };

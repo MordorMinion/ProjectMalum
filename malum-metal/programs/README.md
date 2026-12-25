@@ -61,7 +61,7 @@ They run on the board, after the driver was installed or with `MALUM_PROGRAM_DRI
 | `icb` | Indirect command buffers encoded by the processor and by a kernel: draws, dispatches, ranges, reset, copies |
 | `mesh` | Object and mesh functions: grids, payloads, points, lines, culling, clip distances, slices, a draw in several parts |
 | `slices` | Drawing into slices, cube faces, 3D planes and levels, colour and depth, and into several slices in one pass |
-| `rays` | Intersectors and queries against a calculation on the processor: triangles, boxes, instances, masks, culling, compaction, gaps |
+| `rays` | Intersectors and queries against a calculation on the processor: triangles, boxes, instances, masks, culling, functions of a table, compaction, gaps |
 | `tiles` | Tile functions between the draws of a pass, and a picture that is drawn again after a kernel has changed it |
 | `views` | Textures that show some levels or slices of another one, as another type, in another format, with other channels |
 | `names` | Argument buffers that the program or a kernel fills with addresses and resource numbers, without an encoder |
@@ -87,7 +87,8 @@ saying so, and a first version of both passed because both sides used the same o
 - Tile functions run as kernels with the pass's attachments as images. Explicit imageblocks do not reach the fragment functions,
   and threadgroup memory does not outlive a dispatch.
 - Rays are traced by ordinary shader code, five million a second in a small test, and structures are built by the processor when
-  the command buffer runs. No intersection function tables, curves, motion, data of primitives or instances of instances.
+  the command buffer runs. No curves, motion, data of primitives or instances of instances, and an intersection function table
+  is bound by itself, not out of an argument buffer, and holds no visible function tables.
 - Object and mesh functions run as kernels, since the GPU has no stages for them. The driver waits for an object function
   before it goes on, to learn how much its mesh functions will make. They take no function tables, and pipelines have no
   reflection. Indirect command buffers hold no mesh draws and no patches.
