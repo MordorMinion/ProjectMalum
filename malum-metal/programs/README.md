@@ -92,5 +92,7 @@ saying so, and a first version of both passed because both sides used the same o
 - Object and mesh functions run as kernels, since the GPU has no stages for them. The driver waits for an object function
   before it goes on, to learn how much its mesh functions will make. They take no function tables, and pipelines have no
   reflection. Indirect command buffers hold no mesh draws and no patches.
+- The processor sees the memory of a buffer without its cache. Reading much of it takes long: `rays` took 23 s on it and takes 3 s
+  on a copy.
 - Resources of a heap have memory of their own, also where a program lets them overlap.
 - An IOSurface whose rows are not a multiple of 64 bytes is copied for the GPU and back.

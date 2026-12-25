@@ -224,8 +224,9 @@ int main(void) {
                       index = [d newBufferWithLength:TRIANGLES * 6 options:0];
         id<MTLBuffer> rays = [d newBufferWithLength:RAYS * sizeof(struct R) options:0],
                       boxes = [d newBufferWithLength:BOXES * 24 options:0];
-        float(*t)[9] = points.contents;
-        struct R *r = rays.contents;
+        /* the processor's own copies: it reads the memory of the GPU's buffers without its cache */
+        static float t[TRIANGLES][9], box[BOXES][6];
+        static struct R r[RAYS];
         for (int i = 0; i < TRIANGLES; i++) {
             float m[3] = {rnd(-4, 4), rnd(-4, 4), rnd(-4, 4)};
             for (int k = 0; k < 9; k++)
@@ -241,6 +242,8 @@ int main(void) {
             r[i].least = i % 5 ? 0 : 0.5;
             r[i].most = i % 7 ? INFINITY : 1;
         }
+        memcpy(points.contents, t, sizeof(t));
+        memcpy(rays.contents, r, sizeof(r));
         MTLAccelerationStructureTriangleGeometryDescriptor *g[2];
         for (int i = 0; i < 2;
              i++) { /* the same triangles in two halves, the second in reverse order by an index */
@@ -321,12 +324,12 @@ int main(void) {
         }
 
         /* boxes, as balls */
-        float(*box)[6] = boxes.contents;
         for (int i = 0; i < BOXES; i++) {
             const float size = rnd(0.1, 0.8);
             for (int k = 0; k < 3; k++)
                 box[i][k] = rnd(-4, 4), box[i][3 + k] = box[i][k] + 2 * size;
         }
+        memcpy(boxes.contents, box, sizeof(box));
         MTLAccelerationStructureBoundingBoxGeometryDescriptor *bg =
             [MTLAccelerationStructureBoundingBoxGeometryDescriptor descriptor];
         bg.boundingBoxBuffer = boxes;
@@ -511,6 +514,7 @@ int main(void) {
         for (int i = 0; i < 4096; i++)
             r[i] =
                 (struct R){{(i % 64 + 0.5f) / 32 - 1, (i / 64 + 0.5f) / 32 - 1, -10}, 0, {0, 0, 1}, INFINITY};
+        memcpy(rays.contents, r, sizeof(r));
         h = trace(@"scene", scene, rays, plain, sd.instancedAccelerationStructures, nil, nil);
         for (int i = 0; h && i < 4096; i++) {
             const float *have = px[i / 64][i % 64];
@@ -560,6 +564,7 @@ int main(void) {
                                  MIN(MAX(y, 1e-3f), SIDE * 0.1f - 1e-3f), sinf(x) * cosf(y)};
             r[i] = (struct R){{3, 3, 20}, 0, {to[0] - 3, to[1] - 3, to[2] - 20}, INFINITY};
         }
+        memcpy(rays.contents, r, sizeof(r));
         h = trace(@"one", compact, rays, plain, nil, nil, c);
         wrong = hits = 0;
         for (int i = 0; h && i < RAYS; i++) {
