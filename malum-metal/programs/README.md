@@ -69,6 +69,7 @@ saying so, and a first version of both passed because both sides used the same o
 - A queue has three command buffers on their way at most; the next `-commit` waits for the first of them. The GPU does all
   of a program's work in one order, so more of them would hold up the program's other queues.
 - `-encodeWaitForEvent:` does nothing: the GPU runs command buffers in the order of their commits.
-- No ASTC with HDR values, no PVRTC, no sparse textures, no ray tracing, no tile shaders, no indirect command buffers.
+- No ASTC with HDR values, no PVRTC, no sparse textures, no ray tracing, no tile or mesh shaders, no indirect
+  command buffers, no parallel render encoders, no counter samples.
 - Resources of a heap have memory of their own, also where a program lets them overlap.
 - An IOSurface whose rows are not a multiple of 64 bytes is copied for the GPU and back.
