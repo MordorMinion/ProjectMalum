@@ -131,7 +131,9 @@ def build_device_tree(stock: bytes, board: Board, mem_size: int, tc_len: int, rd
     for node, prop in (("defaults", "has-xart"), ("defaults", "force-sep-nonce"), ("filesystems-props", "isc_size")):
         dt.nodes.get(f"/device-tree/{node}", {}).pop(prop, None)
     nv_spec = NVRAMBootSpec(format="chrp-v2", bank_size=0x4000, bank_count=1, common_end=0x2000)
-    dt.put(chosen, "nvram-proxy-data", empty_bank(nv_spec))
+    bank = empty_bank(nv_spec)
+    dt.put(chosen, "nvram-proxy-data", bank)
+    dt.put(chosen, "malum-nvram-bank", bank)  # macOS removes the one above; the kext's NVRAM controller starts from this
     dt.put(chosen, "nvram-bank-size", struct.pack("<I", 0x4000))
     dt.put(chosen, "nvram-bank-count", struct.pack("<I", 1))
     dt.put(chosen, "nvram-current-bank", struct.pack("<I", 0))

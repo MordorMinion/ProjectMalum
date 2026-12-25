@@ -95,9 +95,12 @@ extern "C" int malum_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
     static bool s_initialized = false;
     if (!s_initialized) {
         s_initialized = true;
+        malum::nvram::register_controller();
         malum::rk3588::start_drivers();
     }
-    return kpi_IOFindBSDRoot(rootName, rootNameSize, rootDev, flags);
+    const int status = kpi_IOFindBSDRoot(rootName, rootNameSize, rootDev, flags);
+    if (status == 0 && rootName && rootNameSize) malum::nvram::root_device_resolved(rootName);
+    return status;
 }
 #else
 /* The platform device already exists at bsd_init. Replace only the public

@@ -163,6 +163,10 @@ class DeviceTreeContents(unittest.TestCase):
         no_rd = DeviceTree(rk.build_device_tree(self.stock, rk.ORANGEPI_5_PLUS, rk.MEM_SIZE, TC_LEN, 0, bytes(256)))
         self.assertNotIn("boot-ramdmg-extents", no_rd.nodes["/device-tree/chosen"])
 
+    def test_nvram_bank_for_the_kext(self):
+        chosen = self.dt.nodes["/device-tree/chosen"]
+        self.assertEqual(chosen["malum-nvram-bank"].value, chosen["nvram-proxy-data"].value)
+
     def test_no_sep_or_xart(self):
         self.assertNotIn("has-xart", self.dt.nodes.get("/device-tree/defaults", {}))
         self.assertEqual(self.dt.get("/device-tree/product", "product-soc-name"), b"Rockchip RK3588\x00")
