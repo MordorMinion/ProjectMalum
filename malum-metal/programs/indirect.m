@@ -498,7 +498,7 @@ id malum_icb_backing(id icb) {
 }
 id malum_icb_make_backing(id object) {
     MalumIndirectCommandBuffer *icb = object;
-    @synchronized(icb) {
+    @synchronized(icb->_set) {
         if (!icb->_backing) {
             const NSUInteger bytes = icb.allocatedSize;
             id<MTLBuffer> buffer = [icb->_device newBufferWithLength:bytes options:0];

@@ -101,7 +101,10 @@ IOService *publish(bool gpu) noexcept {
     kpi_IORegistryEntry_setPropStr(service, "IOUserClientClass", "MalumAcceleratorClient");
     kpi_IORegistryEntry_setPropStr(service, "MetalPluginName", "MalumGpudMetal");
     kpi_IORegistryEntry_setPropStr(service, "MetalPluginClassName", "MalumV3DMTLDevice");
-    /* No IOGLBundleName: Apple's OpenGL-on-Metal renderers stop programs on GPUs they don't know. */
+    /* No IOGLBundleName, so OpenGL uses its software renderer. With AppleMetalOpenGLRenderer, which wants
+     * the name of a GPU maker that it knows in the device's -vendorName, contexts of OpenGL 4.1 come up on
+     * the Mali, but its functions reach Metal in an encoding of its own instead of LLVM bitcode, and
+     * nothing here reads that: every draw is refused. */
     kpi_IORegistryEntry_setPropStr(service, "model",
                                    gpu ? "Arm Mali-G610 (RK3588)" : "Malum CPU renderer (no GPU)");
     kpi_IORegistryEntry_setPropU64(service, "IOAccelRevision", 2ULL, 32u);

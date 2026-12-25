@@ -65,6 +65,8 @@ They run on the board, after the driver was installed or with `MALUM_PROGRAM_DRI
 | `tiles` | Tile functions between the draws of a pass, and a picture that is drawn again after a kernel has changed it |
 | `views` | Textures that show some levels or slices of another one, as another type, in another format, with other channels |
 | `names` | Argument buffers that the program or a kernel fills with addresses and resource numbers, without an encoder |
+| `vertices` | Vertex buffers whose stride comes with the draw, for vertices and instances; packed attributes |
+| `locks` | A program that holds locks on Metal's objects while another thread works with them |
 | `events` | Command buffers that wait for the processor and for each other, and an event that never comes; their times |
 | `regid` | Metal finds the device by its registry ID |
 | `cifilters` | 24 Core Image filters against the CPU's pictures: `MALUM_APP_METAL=0 cifilters ref FILE`, then `cifilters FILE` |
@@ -94,5 +96,8 @@ saying so, and a first version of both passed because both sides used the same o
   reflection. Indirect command buffers hold no mesh draws and no patches.
 - The processor sees the memory of a buffer without its cache. Reading much of it takes long: `rays` took 23 s on it and takes 3 s
   on a copy.
+- OpenGL draws with Apple's software renderer (malum-kext/accel_rk3588.cpp says why), Vulkan through MoltenVK on the GPU. Games
+  that have both, such as SuperTuxKart, should be set to Vulkan.
+- No vertex attributes in RGB9E5: this GPU reads them wrongly.
 - Resources of a heap have memory of their own, also where a program lets them overlap.
 - An IOSurface whose rows are not a multiple of 64 bytes is copied for the GPU and back.
