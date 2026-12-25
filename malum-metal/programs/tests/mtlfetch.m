@@ -142,6 +142,51 @@ static int restart(id<MTLDevice> d, id<MTLCommandQueue> q) {
     }
     return bad;
 }
+/* A fragment is in the middle of its pixel */
+static int middle(id<MTLDevice> d, id<MTLCommandQueue> q) {
+    NSError *e = nil;
+    id<MTLLibrary> l = [d
+        newLibraryWithSource:
+            @"#include <metal_stdlib>\nusing namespace metal; vertex float4 v(uint i[[vertex_id]]){ return "
+             "float4(i==1?3:-1,i==2?3:-1,0.25,1); } fragment float4 f(float4 p[[position]]){ return p; }"
+                     options:nil
+                       error:&e];
+    MTLRenderPipelineDescriptor *p = [MTLRenderPipelineDescriptor new];
+    p.vertexFunction = [l newFunctionWithName:@"v"];
+    p.fragmentFunction = [l newFunctionWithName:@"f"];
+    p.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA32Float;
+    id ps = [d newRenderPipelineStateWithDescriptor:p error:&e];
+    MTLTextureDescriptor *td =
+        [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA32Float
+                                                           width:32
+                                                          height:32
+                                                       mipmapped:NO];
+    td.usage = MTLTextureUsageRenderTarget;
+    id<MTLTexture> t = [d newTextureWithDescriptor:td];
+    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor new];
+    rp.colorAttachments[0].texture = t;
+    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLCommandBuffer> c = [q commandBuffer];
+    id<MTLRenderCommandEncoder> r = [c renderCommandEncoderWithDescriptor:rp];
+    if (ps)
+        [r setRenderPipelineState:ps], [r drawPrimitives:MTLPrimitiveTypeTriangle
+                                             vertexStart:0
+                                             vertexCount:3];
+    [r endEncoding];
+    [c commit];
+    [c waitUntilCompleted];
+    static float px[32][32][4];
+    [t getBytes:px bytesPerRow:sizeof(px[0]) fromRegion:MTLRegionMake2D(0, 0, 32, 32) mipmapLevel:0];
+    int wrong = 0;
+    for (int i = 0; i < 1024; i++) {
+        const float *have = px[i / 32][i % 32];
+        wrong += have[0] != i % 32 + 0.5f || have[1] != i / 32 + 0.5f || fabsf(have[2] - 0.25f) > 1e-6 ||
+                 have[3] != 1;
+    }
+    printf("%s the position of a fragment: %d wrong, the second pixel is at %g,%g\n", wrong ? "FAIL" : "ok  ",
+           wrong, px[0][1][0], px[0][1][1]);
+    return wrong;
+}
 int main(void) {
     @autoreleasepool {
         id<MTLDevice> d = MTLCreateSystemDefaultDevice();
@@ -254,6 +299,7 @@ int main(void) {
             }
         bad += front(d, q);
         bad += restart(d, q);
+        bad += middle(d, q);
         printf(bad ? "%d FAILED\n" : "all good\n", bad);
         return bad != 0;
     }

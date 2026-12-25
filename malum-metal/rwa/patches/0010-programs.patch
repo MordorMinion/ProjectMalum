@@ -17,6 +17,9 @@ Why: programs other than WindowServer draw with this library too (../../programs
   (../../programs/indirect.h). Pipelines and depth states in argument buffers are numbers the driver gives out.
 - Object and mesh functions as compute shaders, and the vertex shader that draws what they made (air_mesh.c; the buffer between
   them is described there).
+- Intersectors and intersection queries (air_ray.c), by going through a tree of boxes in a buffer whose layout is in nir_air.h.
+- [[position]] of a fragment is the middle of its pixel. Mesa's OpenGL adds the half that newer Mali GPUs leave out, and nothing
+  did here: whoever sampled a texture by it read half a pixel beside the place.
 - Any slice, face or plane is a render target, for depth too. A pass into several slices is drawn once for each of them, since
   panfrost draws into one at a time (air_layers.c).
 - Clip distances of an ordinary draw. Only a draw with a raster state of its own (culling, depth bias) was clipped by them.
@@ -248,7 +251,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  
  /* A multiply-add as the driver has one. The Adreno's ir3 has only the unfused fmad
   * (float_mul_add32 says so); handed an ffma it lowers it to a multiply and an add and fuses
-@@ -3494,6 +3489,14 @@
+@@ -3494,6 +3489,18 @@
        return imageblock_slice_write(c, in, &n);
  
     bool handled = false;
@@ -257,6 +260,10 @@ Why: programs other than WindowServer draw with this library too (../../programs
 +   if (handled)
 +      return true;
 +   if (!air_mesh_op(c, in, &n, &handled))
++      return false;
++   if (handled)
++      return true;
++   if (!air_ray_op(c, in, &n, &handled))
 +      return false;
 +   if (handled)
 +      return true;
@@ -772,7 +779,38 @@ Why: programs other than WindowServer draw with this library too (../../programs
     nir_def_replace(&intr->def, v);
     return true;
  }
-@@ -1657,6 +1668,7 @@
+@@ -1073,6 +1084,19 @@
+    return true;
+ }
+ 
++static bool
++center_frag_coord(nir_builder *b, nir_intrinsic_instr *intr, UNUSED void *data)
++{
++   if (intr->intrinsic != nir_intrinsic_load_frag_coord)
++      return false;
++   b->cursor = nir_after_instr(&intr->instr);
++   nir_def *corner = &intr->def;
++   nir_def *middle = nir_vec4(b, nir_fadd_imm(b, nir_channel(b, corner, 0), 0.5), nir_fadd_imm(b, nir_channel(b, corner, 1), 0.5),
++                              nir_channel(b, corner, 2), nir_channel(b, corner, 3));
++   nir_def_rewrite_uses_after(corner, middle);
++   return true;
++}
++
+ /* softpipe's buffers are dwords: nir_to_tgsi stores a byte or a half of a buffer as a whole
+  * word, which zeroed the three bytes after the last of a memcpy's tail (tools/air/memcpycheck.sh;
+  * a 30-byte struct of the camera's noise reduction is copied that way). So a narrow buffer access
+@@ -1320,6 +1344,10 @@
+       }
+    }
+    NIR_PASS(_, nir, nir_lower_system_values);
++   /* Project Malum: Metal's [[position]] is the middle of the pixel, and panfrost's its corner on every Mali since Bifrost */
++   if (nir->info.stage == MESA_SHADER_FRAGMENT && screen->caps.fs_coord_pixel_center_integer &&
++       !screen->caps.fs_coord_pixel_center_half_integer)
++      NIR_PASS(_, nir, nir_shader_intrinsics_pass, center_frag_coord, nir_metadata_control_flow, NULL);
+    /* An options struct of all-false and not NULL, which are not the same thing here and
+     * the difference is a trap. nir_lower_system_values *introduces*
+     * load_base_workgroup_id when it lowers SYSTEM_VALUE_WORKGROUP_ID, and the only
+@@ -1657,6 +1685,7 @@
        say(why, why_size, "out of memory making a device");
        return NULL;
     }
@@ -780,7 +818,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  #if defined(GALLIUM_V3D) || defined(GALLIUM_PANFROST)
     device->drm_fd = -1;
  #endif
-@@ -1716,9 +1728,9 @@
+@@ -1716,9 +1745,9 @@
        static const driOptionDescription panfrost_driconf[] = {
  #include "panfrost/driinfo_panfrost.h"
        };
@@ -793,7 +831,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        driParseOptionInfo(&device->option_info, panfrost_driconf, ARRAY_SIZE(panfrost_driconf));
        device->options_initialized = true;
        struct pipe_screen_config config = {
-@@ -1822,6 +1834,10 @@
+@@ -1822,6 +1851,10 @@
  void
  rwa_device_close(struct rwa_device *device)
  {
@@ -804,7 +842,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     if (!device)
        return;
     if (device->default_sampler)
-@@ -1889,10 +1905,13 @@
+@@ -1889,10 +1922,13 @@
      * GPU does, which is what a Metal buffer is, and it is what air_run asks for the
      * buffers it fills and reads back.
      */
@@ -822,7 +860,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     if (!buffer->res) {
        say(why, why_size, "the GPU driver would not allocate %zu bytes. After a few dozen "
                           "allocations in one boot this driver starts refusing outright "
-@@ -1923,12 +1942,99 @@
+@@ -1923,12 +1959,99 @@
     return buffer;
  }
  
@@ -922,7 +960,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  size_t
  rwa_buffer_size(struct rwa_buffer *buffer)
  {
-@@ -1947,7 +2053,8 @@
+@@ -1947,7 +2070,8 @@
      */
     argbuf_scrub(buffer->device, buffer, NULL, NULL);
     argbuf_forget_all(buffer);
@@ -932,7 +970,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     pipe_resource_reference(&buffer->res, NULL);
     free(buffer);
  }
-@@ -2137,8 +2244,66 @@
+@@ -2137,8 +2261,66 @@
      */
     { 250, "MTLPixelFormatDepth16Unorm",    PIPE_FORMAT_Z16_UNORM },
     { 252, "MTLPixelFormatDepth32Float",    PIPE_FORMAT_Z32_FLOAT },
@@ -999,7 +1037,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  };
  
  /* Whether a format carries each aspect, asked of Mesa's own description rather than of
-@@ -2272,18 +2437,11 @@
+@@ -2272,18 +2454,11 @@
        return "one of Metal's formats packed into a 32-bit word (RGB10A2, RG11B10, RGB9E5, "
               "BGR10A2), which this library serves by default and RWA_PACKED32=0 has taken "
               "out of the picture";
@@ -1020,7 +1058,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     if (f == 240 || f == 241)
        return "one of Metal's packed 4:2:2 video formats (GBGR422, BGRG422), where one block "
               "holds two texels and a region in texels is not a region in bytes";
-@@ -2389,6 +2547,11 @@
+@@ -2389,6 +2564,11 @@
                              "one plane of one image", layers, depth);
           return NULL;
        }
@@ -1032,7 +1070,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        if (import->row_bytes == 0) {
           say(why, why_size, "an IOSurface with no bytes a row: the import takes the pitch "
                              "from the caller and cannot guess it");
-@@ -2819,6 +2982,34 @@
+@@ -2819,6 +2999,34 @@
     return texture_of_shape(device, shape, &import, why, why_size);
  }
  
@@ -1067,7 +1105,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  /* A second texture over the first one's memory, read and drawn in another format of
   * the same size a texel (MTLTexture's -newTextureViewWithPixelFormat:): the window
   * server reads its BGRA8 layers through _sRGB views, and every one of them was nil. */
-@@ -2832,7 +3023,9 @@
+@@ -2832,7 +3040,9 @@
            mtl_format);
        return NULL;
     }
@@ -1078,7 +1116,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        say(why, why_size, "a view in %s of a texture whose texels are another size", fmt->name);
        return NULL;
     }
-@@ -2870,6 +3063,20 @@
+@@ -2870,6 +3080,20 @@
     free(texture);
  }
  
@@ -1099,7 +1137,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  /*
   * A region of a texture, as Gallium wants it, and everything that will not fit in one
   * refused.
-@@ -2904,6 +3111,15 @@
+@@ -2904,6 +3128,15 @@
     unsigned d = volume ? u_minify(res->depth0, level) : 1;
     unsigned s[3] = { size ? size[0] : w, size ? size[1] : h, size ? size[2] : d };
  
@@ -1115,7 +1153,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     if (layer >= texture->layers) {
        say(why, why_size, "slice %u of a texture with %u", layer, texture->layers);
        return false;
-@@ -2942,8 +3158,7 @@
+@@ -2942,8 +3175,7 @@
  caller_stride(const struct rwa_texture *texture, const struct pipe_box *box, size_t stride,
                size_t *out, char *why, size_t why_size)
  {
@@ -1125,7 +1163,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     if (stride == 0) {
        *out = least;
        return true;
-@@ -3024,7 +3239,7 @@
+@@ -3024,7 +3256,7 @@
      */
     texture->device->pipe->texture_subdata(texture->device->pipe, texture->res, level,
                                            PIPE_MAP_WRITE, &box, bytes, row,
@@ -1134,7 +1172,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     return 0;
  }
  
-@@ -3088,11 +3303,12 @@
+@@ -3088,11 +3320,12 @@
      * that a single memcpy would pass every test here and then tear on the phone, where
      * freedreno's pitch is aligned and softpipe's is not.
      */
@@ -1150,7 +1188,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
                  map + (size_t)z * xfer->layer_stride + (size_t)y * xfer->stride, texel_row);
  
     pipe->texture_unmap(pipe, xfer);
-@@ -3952,6 +4168,19 @@
+@@ -3952,6 +4185,19 @@
     /* Encoded, but not this member: Metal would have written a handle of zero there and
      * the GPU would read descriptor zero of the device, which is some other resource.
      */
@@ -1170,7 +1208,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     if (!sl || !sl->set) {
        say(why, why_size, "%s reads %s `%s` at id %u of the argument buffer at Metal "
                           "buffer index %u, and that id was never set on the encoder "
-@@ -4478,7 +4707,7 @@
+@@ -4478,7 +4724,7 @@
   * nothing outstanding at all, and then no fence means there was nothing to wait for.
   */
  /*
@@ -1179,7 +1217,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
   * for all the draws of a command buffer (rwa_finish) turns it off: waited for one by one, the window server's
   * hundreds of draws a frame were as many submissions, each a millisecond of the processor waiting for the GPU and of
   * the GPU waiting for the processor (27 October: 650 submissions a second, the GPU busy a third of the time).
-@@ -4517,6 +4746,8 @@
+@@ -4517,6 +4763,8 @@
     bool done = device->screen->fence_finish(device->screen, NULL, fence,
                                              device->software ? RWA_SOFTWARE_FENCE_TIMEOUT_NS : RWA_FENCE_TIMEOUT_NS);
     device->screen->fence_reference(device->screen, &fence, NULL);
@@ -1188,7 +1226,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     if (!done) {
        say(why, why_size, "the GPU did not finish the %s in time. Anything in "
                           "the buffers is what was put there, not what the shader "
-@@ -4532,6 +4763,109 @@
+@@ -4532,6 +4780,109 @@
     return 0;
  }
  
@@ -1298,7 +1336,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  /* What the shader calls a texture slot, in the words a Metal programmer wrote it in,
   * so that a refusal about a mismatch names both sides in one vocabulary.
   */
-@@ -4890,12 +5224,9 @@
+@@ -4890,12 +5241,9 @@
           struct rwa_buffer *b = mbuffer;
  
           if (!member) {
@@ -1314,7 +1352,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
              b = bindings->buffers[r->index];
              /* METAL'S OWN `offset:` on a buffer argument, which this contract used to
               * have nowhere to put: an application that packs several uniform blocks
-@@ -4937,8 +5268,8 @@
+@@ -4937,8 +5285,8 @@
           }
           /* (another level of an image is the texture bound at that image's slot) */
           unsigned src = r->alias ? r->alias_of : r->index;
@@ -1325,7 +1363,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
              break;      /* sampled from a slot left empty: null_view stands in (bind_stage) */
           if (!member && (src >= bindings->texture_count || !bindings->textures[src])) {
              say(why, why_size, "%s %s texture %u and %u texture%s bound", name,
-@@ -5056,6 +5387,8 @@
+@@ -5056,6 +5404,8 @@
           return -1;
        }
        uint32_t v = 0;
@@ -1334,7 +1372,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        memcpy(&v, (const uint8_t *)b->map + at, r->level_bytes);
        if (r->level_float) {
           float f;
-@@ -5153,7 +5486,13 @@
+@@ -5153,7 +5503,13 @@
           switch (r->kind) {
           case AIR_RESOURCE_DEVICE_BUFFER:
           case AIR_RESOURCE_CONSTANT_BUFFER:
@@ -1349,7 +1387,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
              /* and Metal's own offset on it, which check_bindings has already judged */
              if (direct_buffer_offset(r, bindings, table, table_count, name, &boffset, why,
                                       why_size) != 0)
-@@ -5239,6 +5578,10 @@
+@@ -5239,6 +5595,10 @@
                     name, r->index, boffset);
                 return -1;
              }
@@ -1360,7 +1398,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
              if (left)
                 pipe->buffer_subdata(pipe, copy, PIPE_MAP_WRITE, 0, (unsigned)left,
                                      (const char *)b->map + boffset);
-@@ -5251,8 +5594,10 @@
+@@ -5251,8 +5611,10 @@
                 pipe_resource_reference(&copy, NULL);   /* (cannot happen: one per slot) */
           }
           num_ssbo = MAX2(num_ssbo, r->index + 1);
@@ -1372,7 +1410,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
           break;
  
        case AIR_RESOURCE_CONSTANT_BUFFER: {
-@@ -5291,6 +5636,8 @@
+@@ -5291,6 +5653,8 @@
               * megabyte of uniforms, uploaded for every draw, was 60% of its processor time on Adreno 830) */
              size_t want = r->size && r->size <= left ? r->size : MIN2(left, RWA_UNSIZED_UPLOAD);
  
@@ -1381,7 +1419,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
              cb.user_buffer = (const char *)b->map + boffset;
              cb.buffer_offset = 0;
              cb.buffer_size = (unsigned)want;
-@@ -5519,58 +5866,76 @@
+@@ -5519,58 +5883,76 @@
                        const float *clear_depth, const unsigned *clear_stencil,
                        char *why, size_t why_size)
  {
@@ -1505,7 +1543,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     }
     pipe->set_framebuffer_state(pipe, &(struct pipe_framebuffer_state){ 0 });
     return 0;
-@@ -5608,8 +5973,19 @@
+@@ -5608,8 +5990,19 @@
            src->res->last_level + 1, dst_level, dst->res->last_level + 1);
        return -1;
     }
@@ -1526,7 +1564,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     /* a multisample source into a one-sample destination is a resolve, which only a blit does */
     if (util_format_get_blocksize(sf) == util_format_get_blocksize(df) &&
         MAX2(src->res->nr_samples, 1) == MAX2(dst->res->nr_samples, 1)) {
-@@ -5647,6 +6023,7 @@
+@@ -5647,6 +6040,7 @@
     u_box_1d((int)src_offset, (int)size, &box);
     src->device->pipe->resource_copy_region(src->device->pipe, dst->res, 0, (unsigned)dst_offset,
                                             0, 0, src->res, 0, &box);
@@ -1534,7 +1572,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     return 0;
  }
  
-@@ -5661,6 +6038,7 @@
+@@ -5661,6 +6055,7 @@
     uint32_t word = value * 0x01010101u;
     dst->device->pipe->clear_buffer(dst->device->pipe, dst->res, (unsigned)offset,
                                     (unsigned)size, &word, 1);
@@ -1542,7 +1580,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     return 0;
  }
  
-@@ -5675,14 +6053,23 @@
+@@ -5675,14 +6070,23 @@
     struct pipe_context *pipe = buffer->device->pipe;
     struct pipe_box box;
     unsigned depth = MAX2(size[2], 1u);
@@ -1567,10 +1605,25 @@ Why: programs other than WindowServer draw with this library too (../../programs
     if (to_texture) {
        pipe->texture_subdata(pipe, texture->res, level, PIPE_MAP_WRITE, &box,
                              (const char *)buffer->map + offset, (unsigned)bytes_per_row,
-@@ -5742,6 +6129,74 @@
+@@ -5742,6 +6146,89 @@
        compute->threadgroup_len[index] = bytes;
  }
  
++/* Project Malum: see air_metal.h */
++uint64_t
++rwa_buffer_address(struct rwa_buffer *buffer)
++{
++   struct pipe_context *pipe = buffer->device->pipe;
++   uint64_t address = 0;
++   uint32_t *where = (uint32_t *)&address;
++
++   if (!pipe->set_global_binding)
++      return 0;
++   pipe->set_global_binding(pipe, 0, 1, &buffer->res, &where);
++   pipe->set_global_binding(pipe, 0, 1, NULL, NULL);
++   return address;
++}
++
 +/* Project Malum: see air_metal.h */
 +void
 +rwa_compute_geometry(const struct rwa_compute *compute, struct rwa_geometry *geometry)
@@ -1642,7 +1695,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  int
  rwa_dispatch(struct rwa_compute *compute, const struct rwa_bindings *bindings,
               const unsigned groups[3], const unsigned group_size[3],
-@@ -5922,7 +6377,7 @@
+@@ -5922,7 +6409,7 @@
      * and call it a result. rwa_finish is for a caller that wants to wait again, or to
      * wait for work dispatched through another pipeline of the same device.
      */
@@ -1651,7 +1704,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     unbind_stage(device, MESA_SHADER_COMPUTE, &bound);
     return rc;
  }
-@@ -6076,8 +6531,8 @@
+@@ -6076,8 +6563,8 @@
   * larger of the two by far.
   */
  static void
@@ -1662,7 +1715,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  {
     unsigned min = UINT32_MAX, max = 0;
     for (unsigned i = 0; i < count; i++) {
-@@ -6091,12 +6546,14 @@
+@@ -6091,12 +6578,14 @@
           memcpy(&u, indices + (size_t)i * 4, sizeof(u));
           v = u;
        }
@@ -1678,7 +1731,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     *max_out = max;
  }
  
-@@ -7298,6 +7755,8 @@
+@@ -7298,6 +7787,8 @@
        d->vertex_attributes[i].function_constant =
           info_strdup(mem, s->vertex_attributes[i].function_constant);
     }
@@ -1687,7 +1740,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     d->argbuf_sets = s->num_argbuf_sets
        ? ralloc_memdup(mem, s->argbuf_sets, s->num_argbuf_sets * sizeof(*s->argbuf_sets)) : NULL;
     d->argbuf_values = s->num_argbuf_values
-@@ -7364,6 +7823,9 @@
+@@ -7364,6 +7855,9 @@
  
     struct rwa_render_shape shape;
  
@@ -1697,7 +1750,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     /* the fragment and (real) vertex texture slots and the samplers each stage declares
      * for itself, kept with the pipeline like rwa_compute's
      */
-@@ -8024,11 +8486,12 @@
+@@ -8024,11 +8518,12 @@
   * nothing above it moved) and rwa_render_info from 108 to 116 (8 bytes at offset 108).
   */
  static_assert(sizeof(struct rwa_color_blend) == 32 &&
@@ -1712,7 +1765,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
                "struct rwa_render_shape is not the shape metal_driver.m asserts: a field "
                "was added in the middle, or only one of the two copies was rebuilt");
  static_assert(sizeof(struct rwa_render_info) == 116 &&
-@@ -8577,7 +9040,6 @@
+@@ -8577,7 +9072,6 @@
        .fill_back = draw->fill_mode == 1 ? PIPE_POLYGON_MODE_LINE : PIPE_POLYGON_MODE_FILL,
        .depth_clip_near = !draw->depth_clamp, .depth_clip_far = !draw->depth_clamp,
        .depth_clamp = draw->depth_clamp != 0,
@@ -1720,7 +1773,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        .clip_plane_enable = BITFIELD_MASK(MIN2(render->vinfo.clip_distances, 8)),
     };
     if (draw->depth_bias != 0.0f || draw->depth_slope_scale != 0.0f) {
-@@ -8619,6 +9081,26 @@
+@@ -8619,6 +9113,26 @@
     return air_tess_vertices(render->vinfo.tess_domain, tess_level());
  }
  
@@ -1747,7 +1800,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  struct rwa_render *
  rwa_render_create(struct rwa_device *device,
                    const void *vertex_bitcode, size_t vertex_size,
-@@ -8783,6 +9265,7 @@
+@@ -8783,6 +9297,7 @@
     render->device = device;
     render->mem_ctx = ralloc_context(NULL);
     render->shape = *shape;
@@ -1755,7 +1808,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  
     struct rwa_render_info out = { 0 };
  
-@@ -8935,6 +9418,18 @@
+@@ -8935,6 +9450,18 @@
        buffer_reach(vs, render->vertex_reach);
        render->generated_vertex = false;
        out.generated_vertex_stage = 0;
@@ -1774,7 +1827,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     } else {
        /* A vertex descriptor with no vertex function is refused rather than ignored. The
         * generated stage draws this library's own quad out of this library's own buffer
-@@ -8967,6 +9462,10 @@
+@@ -8967,6 +9494,10 @@
        out.generated_vertex_stage = 1;
     }
  
@@ -1785,7 +1838,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     double t_link = cost_now_ms();
     if (!render->generated_vertex &&
         !link_varyings(vs, &render->vinfo, fs, &render->finfo, why, why_size))
-@@ -9073,18 +9572,22 @@
+@@ -9073,18 +9604,22 @@
      */
     render->rast_halfz = zs_format != 0;
     render->rast_multisample = samples > 1;
@@ -1810,7 +1863,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     if (!render->blend || !render->dsa || !render->rast) {
        say(why, why_size, "%s would not make the fixed render state", rwa_device_name(device));
        goto fail;
-@@ -9284,8 +9787,12 @@
+@@ -9284,8 +9819,12 @@
  attachment_shape_fits(const struct rwa_texture *t, unsigned samples, const char *what,
                        char *why, size_t why_size)
  {
@@ -1824,7 +1877,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        say(why, why_size, "%s is a %s and a pass of %u sample%s per pixel renders into a %s",
            what, texture_type_name(t->shape.type), samples, samples == 1 ? "" : "s",
            texture_type_name(want_type));
-@@ -9301,6 +9808,18 @@
+@@ -9301,6 +9840,18 @@
     return true;
  }
  
@@ -1843,7 +1896,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  /* Probes for a GPU whose draws leave their target as it was (the Pi 5, 2026-12-08: the logo's
   * quad placed, the pixel under it 00000000). RWA_PROBE, read once: bit 0 counts the samples
   * each of the first 256 draws passes (rwa_probe_last_samples: none, the draw made no
-@@ -9353,9 +9872,9 @@
+@@ -9353,9 +9904,9 @@
     return probe_white_cso;
  }
  
@@ -1856,7 +1909,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  {
     struct rwa_device *device = render->device;
     struct pipe_context *pipe = device->pipe;
-@@ -9415,6 +9934,8 @@
+@@ -9415,6 +9966,8 @@
      * the draw at the bottom reads one field and not a flag plus a field.
      */
     unsigned index_size = 0, index_start = 0;
@@ -1865,7 +1918,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     unsigned min_index = draw->vertex_start;
     unsigned max_index = draw->vertex_start + draw->vertex_count - 1;
     if (!draw->index_buffer) {
-@@ -9473,7 +9994,7 @@
+@@ -9473,7 +10026,7 @@
        }
        index_start = (unsigned)(draw->index_buffer_offset / index_size);
        index_range((const uint8_t *)rwa_buffer_map(draw->index_buffer) +
@@ -1874,7 +1927,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
                    &max_index);
        /* The generated vertex stage's own quad has four corners and this library owns the
         * buffer they are in, so an index past it is not the application's mistake to make
-@@ -9584,12 +10105,8 @@
+@@ -9584,12 +10137,8 @@
        /* (the level's size: a pass into level n of a pyramid is that level's pixels) */
        unsigned level = draw->color_level ? draw->color_level[i] : 0;
        unsigned layer = draw->color_layer ? draw->color_layer[i] : 0;
@@ -1888,7 +1941,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        /* Attachments of different sizes are a pass over the smallest (Metal's render area, and
         * Gallium's framebuffer as GL's intersection): QuartzCore's variable_blur_downsample_frag
         * draws level n of the blur pyramid with a full-size second attachment beside it, and
-@@ -9625,8 +10142,10 @@
+@@ -9625,8 +10174,10 @@
                              "could be drawn into", t->format_name);
           return -1;
        }
@@ -1901,7 +1954,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        /* a depth-only pass is the depth attachment's size; otherwise the smallest, as above */
        w = draw->color_count == 0 ? tw : MIN2(w, tw);
        h = draw->color_count == 0 ? th : MIN2(h, th);
-@@ -9657,19 +10176,7 @@
+@@ -9657,19 +10208,7 @@
      * field left at zero that happens to mean "one sample" is a thing to be found out by
      * the next driver rather than by this comment.
      */
@@ -1922,7 +1975,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     pipe->set_framebuffer_state(pipe, &fb);
  
     /* The viewport, and now its z as well. Gallium's window depth is
-@@ -9911,6 +10418,13 @@
+@@ -9911,6 +10450,13 @@
                                   &fetch_boxes[i]);
     }
  
@@ -1936,7 +1989,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     {
        /*
         * The one call both forms go through, which is Gallium's shape and not two of
-@@ -9919,9 +10433,10 @@
+@@ -9919,9 +10465,10 @@
         * buffer's base), and `index_bias` is the base vertex. Nothing below is
         * conditional except what the index buffer itself provides.
         *
@@ -1950,7 +2003,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
         *
         * take_index_buffer_ownership stays off as well: the reference belongs to the
         * caller's rwa_buffer, which outlives this draw and may be drawn with again.
-@@ -9929,6 +10444,8 @@
+@@ -9929,6 +10476,8 @@
        struct pipe_draw_info info = {
           .mode = prim, .index_bounds_valid = true,
           .index_size = (uint16_t)index_size,
@@ -1959,7 +2012,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
           .min_index = min_index, .max_index = max_index,
           .instance_count = instances,
           .start_instance = draw->base_instance,
-@@ -9974,6 +10491,10 @@
+@@ -9974,6 +10523,10 @@
           pipe->flush(pipe, NULL, 0);
     }
  
@@ -1970,7 +2023,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     /* Waited for here, on the same grounds as a dispatch: a picture that was never drawn
      * must not read as a result, and this is the call that can say which draw did not
      * come back (docs/air.md section 5). A link error between the stages, which ir3 only
-@@ -9996,6 +10517,29 @@
+@@ -9996,6 +10549,29 @@
     return rc;
  }
  
@@ -2002,7 +2055,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  
 --- a/src/compiler/air/air_metal.h
 +++ b/src/compiler/air/air_metal.h
-@@ -124,6 +124,15 @@
+@@ -124,6 +124,17 @@
  				     char *why, size_t why_size);
  void *rwa_buffer_map(struct rwa_buffer *buffer);
  size_t rwa_buffer_size(struct rwa_buffer *buffer);
@@ -2015,10 +2068,12 @@ Why: programs other than WindowServer draw with this library too (../../programs
 +struct rwa_buffer *rwa_buffer_from_memory(struct rwa_device *device, void *memory, size_t size, int read_only,
 +					  char *why, size_t why_size);
 +void rwa_buffer_sync(struct rwa_buffer *buffer);
++/* Project Malum: where shaders see the buffer, as long as it lives; 0 if the GPU driver does not say */
++uint64_t rwa_buffer_address(struct rwa_buffer *buffer);
  void rwa_buffer_destroy(struct rwa_buffer *buffer);
  
  /*
-@@ -189,6 +198,12 @@
+@@ -189,6 +200,12 @@
  				       char *why, size_t why_size);
  void rwa_texture_destroy(struct rwa_texture *texture);
  
@@ -2031,7 +2086,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  /*
   * The same texture, over memory somebody else allocated: an IOSurface of CoreAnimation's.
   *
-@@ -681,6 +696,36 @@
+@@ -681,6 +698,36 @@
  
  /* Wait for everything dispatched so far, with a real fence. 0, or -1 and a sentence. */
  int rwa_finish(struct rwa_device *device, char *why, size_t why_size);
@@ -2068,7 +2123,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  /* whether rwa_render_draw waits for each draw (default true; a driver that calls rwa_finish once a command buffer sets false) */
  void rwa_draw_wait(int wait);
  /* With RWA_PROBE's bit 0 set: the samples the last of the first 256 draws passed (all ones:
-@@ -963,9 +1008,28 @@
+@@ -963,9 +1010,28 @@
  	 */
  	struct rwa_color_blend color_blend[8];
  	unsigned color_blend_count;
@@ -2097,7 +2152,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
   * ONE THING ABOUT THE FOUR COUNTS BELOW, now that an argument buffer's members are
   * bindings of their own: they count the Gallium slots the stage READS, members included,
   * because that is what they have always meant and what a mismatch would be refused
-@@ -1481,10 +1545,20 @@
+@@ -1481,10 +1547,20 @@
  	unsigned fill_mode;
  	unsigned depth_clamp;
  	float depth_bias, depth_slope_scale, depth_bias_clamp;
@@ -2120,7 +2175,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
   * What one stage costs the phone's compiler, measured anywhere: the module translated (air_to_nir with the
 --- a/src/compiler/air/air_private.h
 +++ b/src/compiler/air/air_private.h
-@@ -38,6 +38,12 @@
+@@ -38,6 +38,14 @@
      * why argument buffers need no addresses here.
      */
     AIR_PTR_ARGBUF,
@@ -2130,10 +2185,20 @@ Why: programs other than WindowServer draw with this library too (../../programs
 +   AIR_PTR_HANDLE,
 +   /* a mesh function's mesh, an object function's mesh grid: only functions of air_mesh.c take them */
 +   AIR_PTR_MESH,
++   /* an intersection query (air_ray.c): .query */
++   AIR_PTR_RAY_QUERY,
  };
  
  /* the binding of Darwin 26's null texture (air.get_null_texture_*) and read sampler (air.get_read_sampler) */
-@@ -137,6 +143,7 @@
+@@ -54,6 +62,7 @@
+    nir_def *index;
+    const struct air_type *pointee;   /* for sizes, and for loads without a type */
+    struct nir_variable *var;         /* AIR_PTR_VARIABLE */
++   struct air_ray_query *query;      /* AIR_PTR_RAY_QUERY */
+ };
+ 
+ enum air_val_kind {
+@@ -137,6 +146,7 @@
      */
     bool value;
     uint64_t size;
@@ -2141,7 +2206,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  };
  
  struct air_argbuf {
-@@ -282,6 +289,12 @@
+@@ -282,6 +292,12 @@
      * load has chosen among the ones known then starts it once more, with the place known. */
     struct air_ptr_numeric *num;
  
@@ -2154,7 +2219,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     /* what the entry point's parameters are */
     unsigned num_params;
     struct air_val **params;
-@@ -317,6 +330,28 @@
+@@ -317,6 +333,31 @@
     bool link_init;
  };
  
@@ -2172,6 +2237,9 @@ Why: programs other than WindowServer draw with this library too (../../programs
 +bool air_mesh_input(struct air_ctx *c, const struct air_md *node, unsigned param, bool *handled);
 +bool air_mesh_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n, bool *handled);
 +nir_def *air_mesh_position(struct air_ctx *c, enum air_mesh_place place);
++struct air_val *air_val_agg(struct air_ctx *c, unsigned n);
++/* ... and of ray tracing (air_ray.c) */
++bool air_ray_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n, bool *handled);
 +
 +/* metadata nodes (air_to_nir.c) */
 +const char *md_str(const struct air_md *node, unsigned i);
@@ -2183,8 +2251,695 @@ Why: programs other than WindowServer draw with this library too (../../programs
  bool air_error(struct air_ctx *c, const char *fmt, ...) PRINTFLIKE(2, 3);
  
  /* value bookkeeping */
+--- /dev/null
++++ b/src/compiler/air/air_ray.c
+@@ -0,0 +1,675 @@
++/*
++ * Ray tracing on a GPU that has no hardware for it.
++ *
++ * SPDX-License-Identifier: MIT
++ *
++ * An acceleration structure is a buffer with a tree of boxes, which the driver builds (malum-metal/programs/accel.m of Project
++ * Malum; nir_air.h says what is where). It is bound like any buffer; its first words are its own address, and everything else
++ * is read by address, since the structure of a scene names those of its instances.
++ *
++ * An intersection_query is a set of variables and a function, `next`, that goes on through the tree until there is a candidate
++ * for the shader to decide on. An intersector is a query that decides for itself.
++ */
++#include "air_private.h"
++#include "compiler/nir/nir_builder.h"
++#include "compiler/nir/nir_builtin_builder.h"
++
++/* Of q->node: none, and the root, whose number is in the structure */
++#define NOTHING 0xffffffffu
++#define ROOT 0xfffffffeu
++enum { STACK_BYTES = 4 * RAY_STACK };
++enum { CULL_FRONT = 1, CULL_BACK = 2, CULL_TRIANGLES = 1, CULL_BOXES = 2, CULL_OPAQUE = 1, CULL_NON_OPAQUE = 2, FORCE_OPAQUE = 1,
++       FORCE_NON_OPAQUE = 2 };
++enum { TYPE_NONE, TYPE_TRIANGLE, TYPE_BOX };
++
++/* A hit: the candidate, or the one the query has settled on */
++struct hit {
++   nir_variable *type, *distance, *barycentric, *ids /* primitive, geometry, opaque, function */, *front;
++   nir_variable *instance /* number, the program's own number, functions */, *to_object[3], *to_world[3];
++};
++
++struct air_ray_query {
++   nir_function *next;
++   unsigned stack;                       /* where in private memory */
++   nir_variable *origin, *direction;     /* of the ray in the scene */
++   nir_variable *at, *along, *inverse;   /* and where it is now, in an instance maybe */
++   nir_variable *least, *mask, *winding, *cull, *cull_geometry, *cull_opacity, *force, *types, *any;
++   nir_variable *automatic;              /* nobody is asked about candidates */
++   nir_variable *top, *base;             /* addresses: the structure of the ray, and the one it is in */
++   nir_variable *node, *depth, *floor;   /* the next node, the stack, and where that of an instance begins */
++   nir_variable *leaf, *left;            /* primitives still to be looked at */
++   nir_variable *options;                /* of the instance */
++   nir_variable *done, *found;
++   struct hit candidate, committed;
++};
++
++static nir_variable *
++variable(struct air_ctx *c, const struct glsl_type *type, const char *name)
++{
++   return nir_variable_create(c->nir, nir_var_shader_temp, type, name);
++}
++static const struct glsl_type *
++uints(unsigned n)
++{
++   return glsl_vector_type(GLSL_TYPE_UINT, n);
++}
++static nir_def *
++get(nir_builder *b, nir_variable *v)
++{
++   return nir_load_var(b, v);
++}
++static void
++set(nir_builder *b, nir_variable *v, nir_def *value)
++{
++   nir_store_var(b, v, value, BITFIELD_MASK(value->num_components));
++}
++static void
++set_int(nir_builder *b, nir_variable *v, unsigned value)
++{
++   set(b, v, nir_imm_int(b, (int)value));
++}
++
++/* `comps` words of the structure at `address` (two words), from byte `at` on */
++static nir_def *
++words(nir_builder *b, unsigned comps, nir_def *address, nir_def *at)
++{
++   return nir_load_global(b, comps, 32, nir_iadd(b, nir_pack_64_2x32(b, address), nir_u2u64(b, at)), .align_mul = 4,
++                          .access = ACCESS_CAN_REORDER | ACCESS_NON_WRITEABLE);
++}
++static nir_def *
++head(nir_builder *b, unsigned comps, nir_def *address, unsigned word)
++{
++   return words(b, comps, address, nir_imm_int(b, word * 4));
++}
++
++/* A point (w 1) or a direction (w 0) through the three rows of a transform */
++static nir_def *
++through(nir_builder *b, nir_def *const row[3], nir_def *v, float w)
++{
++   nir_def *full = nir_vec4(b, nir_channel(b, v, 0), nir_channel(b, v, 1), nir_channel(b, v, 2), nir_imm_float(b, w));
++
++   return nir_vec3(b, nir_fdot4(b, row[0], full), nir_fdot4(b, row[1], full), nir_fdot4(b, row[2], full));
++}
++
++static void
++go(nir_builder *b, struct air_ray_query *q, nir_def *origin, nir_def *direction)
++{
++   set(b, q->at, origin);
++   set(b, q->along, direction);
++   /* a direction of no length on an axis stays between the two planes of a box or outside of them for good: a large number does
++    * that, where infinity times nothing would not */
++   nir_def *tiny = nir_flt_imm(b, nir_fabs(b, direction), 1e-30);
++   set(b, q->inverse, nir_bcsel(b, tiny, nir_imm_vec3(b, 1e30, 1e30, 1e30), nir_frcp(b, direction)));
++}
++
++static nir_def *
++identity(nir_builder *b, unsigned row)
++{
++   return nir_imm_vec4(b, row == 0, row == 1, row == 2, 0);
++}
++static void
++no_instance(nir_builder *b, struct hit *hit)
++{
++   set(b, hit->instance, nir_imm_ivec3(b, 0, 0, 0));
++   for (unsigned i = 0; i < 3; i++) {
++      set(b, hit->to_object[i], identity(b, i));
++      set(b, hit->to_world[i], identity(b, i));
++   }
++}
++
++static void
++commit(nir_builder *b, struct air_ray_query *q, unsigned type, nir_def *distance)
++{
++   struct hit *to = &q->committed, *from = &q->candidate;
++
++   set_int(b, to->type, type);
++   set(b, to->distance, distance);
++   set(b, to->barycentric, get(b, from->barycentric));
++   set(b, to->ids, get(b, from->ids));
++   set(b, to->front, get(b, from->front));
++   set(b, to->instance, get(b, from->instance));
++   for (unsigned i = 0; i < 3; i++) {
++      set(b, to->to_object[i], get(b, from->to_object[i]));
++      set(b, to->to_world[i], get(b, from->to_world[i]));
++   }
++   set(b, q->done, nir_ior(b, get(b, q->done), get(b, q->any)));
++}
++
++/* Where the ray goes in and out of a box */
++static void
++box(nir_builder *b, struct air_ray_query *q, nir_def *low, nir_def *high, nir_def **in, nir_def **out)
++{
++   nir_def *at = get(b, q->at), *inverse = get(b, q->inverse);
++   nir_def *one = nir_fmul(b, nir_fsub(b, low, at), inverse), *two = nir_fmul(b, nir_fsub(b, high, at), inverse);
++   nir_def *near = nir_fmin(b, one, two), *far = nir_fmax(b, one, two);
++
++   *in = nir_fmax(b, nir_fmax(b, nir_channel(b, near, 0), nir_channel(b, near, 1)),
++                  nir_fmax(b, nir_channel(b, near, 2), get(b, q->least)));
++   /* a little further than calculated: rounding must not lose what lies in the box's own side */
++   *out = nir_fmin(b, nir_fmul_imm(b, nir_fmin(b, nir_fmin(b, nir_channel(b, far, 0), nir_channel(b, far, 1)),
++                                               nir_channel(b, far, 2)), 1.0000004),
++                   get(b, q->committed.distance));
++}
++
++/* Goes into instance `n` if the ray's mask lets it */
++static void
++enter(nir_builder *b, struct air_ray_query *q, nir_def *n)
++{
++   nir_def *top = get(b, q->top);
++   nir_def *at = nir_iadd(b, head(b, 1, top, RAY_PRIMITIVES), nir_imul_imm(b, n, 4 * RAY_INSTANCE_WORDS));
++#define PART(comps, word) words(b, comps, top, nir_iadd_imm(b, at, 4 * (word)))
++   nir_def *structure = PART(4, RAY_INSTANCE_ADDRESS); /* the address, mask and options */
++   nir_def *there = nir_ior(b, nir_channel(b, structure, 0), nir_channel(b, structure, 1));
++   nir_def *seen = nir_iand(b, nir_channel(b, structure, 2), get(b, q->mask));
++
++   nir_push_if(b, nir_iand(b, nir_ine_imm(b, there, 0), nir_ine_imm(b, seen, 0)));
++   nir_def *row[3];
++   for (unsigned i = 0; i < 3; i++) {
++      row[i] = PART(4, RAY_INSTANCE_TO_OBJECT + 4 * i);
++      set(b, q->candidate.to_object[i], row[i]);
++      set(b, q->candidate.to_world[i], PART(4, RAY_INSTANCE_TO_WORLD + 4 * i));
++   }
++   set(b, q->candidate.instance, PART(3, RAY_INSTANCE_IDS));
++#undef PART
++   set(b, q->options, nir_channel(b, structure, 3));
++   go(b, q, through(b, row, get(b, q->origin), 1), through(b, row, get(b, q->direction), 0));
++   set(b, q->base, nir_trim_vector(b, structure, 2));
++   set_int(b, q->node, ROOT);
++   set(b, q->floor, get(b, q->depth));
++   nir_pop_if(b, NULL);
++}
++
++/* Triangle a, a + ab, a + ac: *distance along the ray, *weights of the second and third corner; the result says whether it is
++ * hit at all. After Woop, Benthin and Wald, "Watertight Ray/Triangle Intersection": two triangles with an edge in common leave
++ * no gap between them. */
++static nir_def *
++triangle(nir_builder *b, struct air_ray_query *q, nir_def *const corner[3], nir_def **distance, nir_def **weights, nir_def **facing)
++{
++   nir_def *along = get(b, q->along), *at = get(b, q->at), *size = nir_fabs(b, along);
++   nir_def *x = nir_channel(b, size, 0), *y = nir_channel(b, size, 1), *z = nir_channel(b, size, 2);
++   /* the axis the ray mostly goes along becomes z */
++   nir_def *is_x = nir_iand(b, nir_fge(b, x, y), nir_fge(b, x, z)), *is_y = nir_fge(b, y, z);
++   nir_def *turned[4];
++   nir_def *const from[4] = { along, nir_fsub(b, corner[0], at), nir_fsub(b, corner[1], at), nir_fsub(b, corner[2], at) };
++   for (unsigned i = 0; i < 4; i++)
++      turned[i] = nir_bcsel(b, is_x, nir_vec3(b, nir_channel(b, from[i], 1), nir_channel(b, from[i], 2), nir_channel(b, from[i], 0)),
++                            nir_bcsel(b, is_y, nir_vec3(b, nir_channel(b, from[i], 2), nir_channel(b, from[i], 0), nir_channel(b, from[i], 1)),
++                                      from[i]));
++   nir_def *scale = nir_frcp(b, nir_channel(b, turned[0], 2));
++   nir_def *shear_x = nir_fmul(b, nir_channel(b, turned[0], 0), scale), *shear_y = nir_fmul(b, nir_channel(b, turned[0], 1), scale);
++   /* an edge that two triangles share has to give one of them exactly the negative of what it gives the other, or a ray along
++    * it misses both: no contraction, which rounds a product here and not there */
++   const uint32_t before = b->fp_math_ctrl;
++   b->fp_math_ctrl = nir_fp_exact;
++   nir_def *px[3], *py[3], *pz[3];
++   for (unsigned i = 0; i < 3; i++) {
++      nir_def *deep = nir_channel(b, turned[1 + i], 2);
++      px[i] = nir_fsub(b, nir_channel(b, turned[1 + i], 0), nir_fmul(b, shear_x, deep));
++      py[i] = nir_fsub(b, nir_channel(b, turned[1 + i], 1), nir_fmul(b, shear_y, deep));
++      pz[i] = nir_fmul(b, scale, deep);
++   }
++   nir_def *edge[3], *inside = nir_imm_false(b), *outside = nir_imm_false(b);
++   for (unsigned i = 0; i < 3; i++) {
++      const unsigned j = (i + 1) % 3, k = (i + 2) % 3;
++      edge[i] = nir_fsub(b, nir_fmul(b, px[k], py[j]), nir_fmul(b, py[k], px[j]));
++      inside = nir_ior(b, inside, nir_flt_imm(b, edge[i], 0));
++      outside = nir_ior(b, outside, nir_fgt_imm(b, edge[i], 0));
++   }
++   b->fp_math_ctrl = before;
++   nir_def *area = nir_fadd(b, nir_fadd(b, edge[0], edge[1]), edge[2]), *whole = nir_frcp(b, area);
++   *distance = nir_fmul(b, whole, nir_fadd(b, nir_fadd(b, nir_fmul(b, edge[0], pz[0]), nir_fmul(b, edge[1], pz[1])), nir_fmul(b, edge[2], pz[2])));
++   *weights = nir_vec2(b, nir_fmul(b, edge[1], whole), nir_fmul(b, edge[2], whole));
++   *facing = nir_fdot3(b, along, nir_cross3(b, nir_fsub(b, corner[1], corner[0]), nir_fsub(b, corner[2], corner[0])));
++   return nir_iand(b, nir_inot(b, nir_iand(b, inside, outside)), nir_fneu_imm(b, area, 0));
++}
++
++/* Looks at primitive `n` of the structure the ray is in; leaves the function's loop when the shader has to be asked */
++static void
++primitive(nir_builder *b, struct air_ray_query *q, nir_def *n)
++{
++   nir_def *base = get(b, q->base);
++   nir_def *at = nir_iadd(b, head(b, 1, base, RAY_PRIMITIVES), nir_imul_imm(b, n, 4 * RAY_PRIMITIVE_WORDS));
++   nir_def *part[3];
++   for (unsigned i = 0; i < 3; i++)
++      part[i] = words(b, 4, base, nir_iadd_imm(b, at, 16 * i));
++   nir_def *info = nir_channel(b, part[1], 3), *options = get(b, q->options), *force = get(b, q->force);
++   nir_def *opaque = nir_test_mask(b, info, RAY_OPAQUE), *is_box = nir_test_mask(b, info, RAY_BOX);
++   opaque = nir_iand(b, nir_ior(b, opaque, nir_test_mask(b, options, 4)), nir_inot(b, nir_test_mask(b, options, 8)));
++   opaque = nir_iand(b, nir_ior(b, opaque, nir_ieq_imm(b, force, FORCE_OPAQUE)), nir_ine_imm(b, force, FORCE_NON_OPAQUE));
++   nir_def *geometry = get(b, q->cull_geometry), *types = get(b, q->types);
++   nir_def *kind_wanted = nir_bcsel(b, is_box, nir_iand(b, nir_inot(b, nir_test_mask(b, geometry, CULL_BOXES)), nir_test_mask(b, types, 2)),
++                                    nir_iand(b, nir_inot(b, nir_test_mask(b, geometry, CULL_TRIANGLES)), nir_test_mask(b, types, 1)));
++   nir_def *unwanted = nir_ieq(b, get(b, q->cull_opacity), nir_bcsel(b, opaque, nir_imm_int(b, CULL_OPAQUE), nir_imm_int(b, CULL_NON_OPAQUE)));
++
++   nir_push_if(b, nir_iand(b, kind_wanted, nir_inot(b, unwanted)));
++   {
++      nir_def *corner[3];
++      for (unsigned i = 0; i < 3; i++)
++         corner[i] = nir_trim_vector(b, part[i], 3);
++      struct hit *c = &q->candidate;
++      set(b, c->ids, nir_vec4(b, nir_channel(b, part[0], 3), nir_iand_imm(b, info, RAY_GEOMETRY), nir_b2i32(b, opaque), nir_channel(b, part[2], 3)));
++
++      nir_push_if(b, is_box);
++      {
++         nir_def *in, *out;
++         box(b, q, corner[0], corner[1], &in, &out);
++         nir_push_if(b, nir_iand(b, nir_fge(b, out, in), nir_inot(b, get(b, q->automatic))));
++         set_int(b, c->type, TYPE_BOX);
++         set(b, c->distance, in);
++         set(b, q->found, nir_imm_true(b));
++         nir_jump(b, nir_jump_break);
++         nir_pop_if(b, NULL);
++      }
++      nir_push_else(b, NULL);
++      {
++         nir_def *distance, *weights, *facing;
++         nir_def *hit = triangle(b, q, corner, &distance, &weights, &facing);
++         /* the front is where the corners go around clockwise, or the other way if the ray or the instance says so */
++         nir_def *turned = nir_ixor(b, nir_ine_imm(b, get(b, q->winding), 0), nir_test_mask(b, options, 2));
++         nir_def *front = nir_ixor(b, nir_flt_imm(b, facing, 0), turned);
++         nir_def *cull = get(b, q->cull);
++         nir_def *culled = nir_iand(b, nir_ieq(b, cull, nir_bcsel(b, front, nir_imm_int(b, CULL_FRONT), nir_imm_int(b, CULL_BACK))),
++                                    nir_inot(b, nir_test_mask(b, options, 1)));
++         hit = nir_iand(b, nir_iand(b, hit, nir_inot(b, culled)),
++                        nir_iand(b, nir_fge(b, distance, get(b, q->least)), nir_flt(b, distance, get(b, q->committed.distance))));
++         nir_push_if(b, hit);
++         set_int(b, c->type, TYPE_TRIANGLE);
++         set(b, c->distance, distance);
++         set(b, c->barycentric, weights);
++         set(b, c->front, front);
++         nir_push_if(b, nir_ior(b, opaque, get(b, q->automatic)));
++         commit(b, q, TYPE_TRIANGLE, distance);
++         nir_push_else(b, NULL);
++         set(b, q->found, nir_imm_true(b));
++         nir_jump(b, nir_jump_break);
++         nir_pop_if(b, NULL);
++         nir_pop_if(b, NULL);
++      }
++      nir_pop_if(b, NULL);
++   }
++   nir_pop_if(b, NULL);
++}
++
++/* Opens node `node`: on to the nearer of its two boxes that the ray meets, the other one for later */
++static void
++descend(nir_builder *b, struct air_ray_query *q, nir_def *node)
++{
++   nir_def *base = get(b, q->base);
++   nir_def *at = nir_iadd(b, head(b, 1, base, RAY_NODES), nir_imul_imm(b, node, 4 * RAY_NODE_WORDS));
++   nir_def *part[4], *in[2], *out[2], *hit[2], *child[2];
++   for (unsigned i = 0; i < 4; i++)
++      part[i] = words(b, 4, base, nir_iadd_imm(b, at, 16 * i));
++   for (unsigned i = 0; i < 2; i++) {
++      box(b, q, nir_trim_vector(b, part[2 * i], 3), nir_trim_vector(b, part[2 * i + 1], 3), &in[i], &out[i]);
++      hit[i] = nir_fge(b, out[i], in[i]);
++      child[i] = nir_channel(b, part[2 * i], 3);
++   }
++   nir_def *both = nir_iand(b, hit[0], hit[1]), *second = nir_flt(b, in[1], in[0]);
++   nir_push_if(b, both);
++   {
++      nir_def *depth = get(b, q->depth);
++      nir_store_scratch(b, nir_bcsel(b, second, child[0], child[1]), nir_iadd_imm(b, nir_ishl_imm(b, depth, 2), q->stack),
++                        .align_mul = 4, .write_mask = 1);
++      set(b, q->depth, nir_iadd_imm(b, depth, 1));
++      set(b, q->node, nir_bcsel(b, second, child[1], child[0]));
++   }
++   nir_push_else(b, NULL);
++   set(b, q->node, nir_bcsel(b, hit[0], child[0], nir_bcsel(b, hit[1], child[1], nir_imm_int(b, (int)NOTHING))));
++   nir_pop_if(b, NULL);
++}
++
++/* The function: `found` afterwards says whether there is a candidate */
++static void
++write_next(struct air_ctx *c, struct air_ray_query *q)
++{
++   q->next = nir_function_create(c->nir, "next_intersection");
++   q->next->should_inline = true;
++   nir_builder builder = nir_builder_at(nir_after_impl(nir_function_impl_create(q->next))), *b = &builder;
++
++   set(b, q->found, nir_imm_false(b));
++   nir_push_loop(b);
++   {
++      nir_break_if(b, get(b, q->done));
++
++      nir_def *left = get(b, q->left), *node = get(b, q->node);
++      nir_push_if(b, nir_ine_imm(b, left, 0));
++      {
++         nir_def *n = get(b, q->leaf), *top = get(b, q->top);
++         set(b, q->left, nir_iadd_imm(b, left, -1));
++         set(b, q->leaf, nir_iadd_imm(b, n, 1));
++         nir_push_if(b, nir_iand(b, nir_ieq_imm(b, get(b, q->floor), NOTHING), nir_ieq_imm(b, head(b, 1, top, RAY_KIND), RAY_SCENE)));
++         enter(b, q, n);
++         nir_push_else(b, NULL);
++         primitive(b, q, n);
++         nir_pop_if(b, NULL);
++      }
++      nir_push_else(b, NULL);
++      nir_push_if(b, nir_ieq_imm(b, node, NOTHING));
++      {
++         nir_def *depth = get(b, q->depth);
++         nir_push_if(b, nir_ieq(b, depth, get(b, q->floor)));
++         /* back out of the instance; a leaf of a scene has only one */
++         go(b, q, get(b, q->origin), get(b, q->direction));
++         set(b, q->base, get(b, q->top));
++         set_int(b, q->floor, NOTHING);
++         set_int(b, q->options, 0);
++         nir_push_else(b, NULL);
++         nir_push_if(b, nir_ieq_imm(b, depth, 0));
++         set(b, q->done, nir_imm_true(b));
++         nir_push_else(b, NULL);
++         depth = nir_iadd_imm(b, depth, -1);
++         set(b, q->depth, depth);
++         set(b, q->node, nir_load_scratch(b, 1, 32, nir_iadd_imm(b, nir_ishl_imm(b, depth, 2), q->stack), .align_mul = 4));
++         nir_pop_if(b, NULL);
++         nir_pop_if(b, NULL);
++      }
++      nir_push_else(b, NULL);
++      nir_push_if(b, nir_ieq_imm(b, node, ROOT));
++      set(b, q->node, head(b, 1, get(b, q->base), RAY_ROOT));
++      nir_push_else(b, NULL);
++      nir_push_if(b, nir_test_mask(b, node, RAY_LEAF));
++      set(b, q->leaf, nir_iand_imm(b, node, RAY_LEAF_FIRST));
++      set(b, q->left, nir_iadd_imm(b, nir_iand_imm(b, nir_ushr_imm(b, node, RAY_LEAF_COUNT_SHIFT), 7), 1));
++      set_int(b, q->node, NOTHING);
++      nir_push_else(b, NULL);
++      descend(b, q, node);
++      nir_pop_if(b, NULL);
++      nir_pop_if(b, NULL);
++      nir_pop_if(b, NULL);
++      nir_pop_if(b, NULL);
++   }
++   nir_pop_loop(b, NULL);
++}
++
++static struct air_ray_query *
++new_query(struct air_ctx *c)
++{
++   struct air_ray_query *q = rzalloc(c->mem_ctx, struct air_ray_query);
++   const struct glsl_type *one = uints(1), *flag = glsl_bool_type(), *vec3 = glsl_vec_type(3);
++
++   c->scratch_size = ALIGN_POT(c->scratch_size, 4);
++   q->stack = c->scratch_size;
++   c->scratch_size += STACK_BYTES;
++   q->origin = variable(c, vec3, "ray_origin"), q->direction = variable(c, vec3, "ray_direction");
++   q->at = variable(c, vec3, "ray_at"), q->along = variable(c, vec3, "ray_along"), q->inverse = variable(c, vec3, "ray_inverse");
++   q->least = variable(c, glsl_float_type(), "ray_least");
++   nir_variable **const single[] = { &q->mask, &q->winding, &q->cull, &q->cull_geometry, &q->cull_opacity, &q->force, &q->types,
++                                     &q->node, &q->depth, &q->floor, &q->leaf, &q->left, &q->options };
++   for (unsigned i = 0; i < ARRAY_SIZE(single); i++)
++      *single[i] = variable(c, one, "ray_state");
++   q->any = variable(c, flag, "ray_any"), q->automatic = variable(c, flag, "ray_automatic");
++   q->done = variable(c, flag, "ray_done"), q->found = variable(c, flag, "ray_found");
++   q->top = variable(c, uints(2), "ray_top"), q->base = variable(c, uints(2), "ray_base");
++   for (unsigned i = 0; i < 2; i++) {
++      struct hit *h = i ? &q->committed : &q->candidate;
++      h->type = variable(c, one, "hit_type"), h->distance = variable(c, glsl_float_type(), "hit_distance");
++      h->barycentric = variable(c, glsl_vec_type(2), "hit_barycentric");
++      h->ids = variable(c, uints(4), "hit_ids"), h->front = variable(c, flag, "hit_front");
++      h->instance = variable(c, uints(3), "hit_instance");
++      for (unsigned k = 0; k < 3; k++) {
++         h->to_object[k] = variable(c, glsl_vec4_type(), "hit_to_object");
++         h->to_world[k] = variable(c, glsl_vec4_type(), "hit_to_world");
++      }
++   }
++   write_next(c, q);
++   return q;
++}
++
++/* The operands that a reset and an intersect have in common: from the ray on, with one mask if there are instances, and from
++ * the winding on */
++static bool
++start(struct air_ctx *c, struct air_ray_query *q, const struct air_inst *in, unsigned ray, bool instances, unsigned rules, bool automatic)
++{
++   nir_builder *b = &c->b;
++   nir_def *v[4], *rule[11];
++   struct air_val *structure = air_get(c, in->operands[ray + 4]);
++
++   for (unsigned i = 0; i < 4; i++)
++      if (!(v[i] = air_get_ssa(c, in->operands[ray + i])))
++         return false;
++   /* winding, the three kinds of culling, opacity, kinds of geometry, three about curves, [identity transforms,] any hit */
++   const unsigned count = instances ? 11 : 10;
++   for (unsigned i = 0; i < count; i++)
++      if (!(rule[i] = air_get_ssa(c, in->operands[rules + i])))
++         return false;
++   if (!structure)
++      return false;
++
++   nir_def *address;
++   if (structure->kind == AIR_VAL_PTR && structure->ptr.class == AIR_PTR_SSBO)
++      address = nir_load_ssbo(b, 2, 32, nir_imm_int(b, structure->ptr.binding), structure->ptr.offset ? structure->ptr.offset : nir_imm_int(b, 0),
++                              .align_mul = 4, .access = ACCESS_CAN_REORDER);
++   else if (structure->kind == AIR_VAL_PTR && structure->ptr.class == AIR_PTR_NONE)
++      address = nir_imm_ivec2(b, 0, 0);
++   else
++      return air_error(c, "intrinsic: a ray through an acceleration structure that is no buffer");
++
++   set(b, q->origin, v[0]);
++   set(b, q->direction, v[1]);
++   go(b, q, v[0], v[1]);
++   set(b, q->least, v[2]);
++   set(b, q->committed.distance, v[3]);
++   nir_def *mask = instances ? air_get_ssa(c, in->operands[ray + 5]) : nir_imm_int(b, -1);
++   if (!mask)
++      return false;
++   set(b, q->mask, mask);
++   nir_variable *const states[] = { q->winding, q->cull, q->cull_geometry, q->cull_opacity, q->force, q->types };
++   for (unsigned i = 0; i < ARRAY_SIZE(states); i++)
++      set(b, states[i], rule[i]);
++   set(b, q->any, rule[count - 1]);
++   set(b, q->automatic, nir_imm_bool(b, automatic));
++   set(b, q->top, address);
++   set(b, q->base, address);
++   set_int(b, q->node, ROOT); /* for `next` to read, which does not come to that without a structure */
++   set_int(b, q->depth, 0);
++   set_int(b, q->floor, NOTHING);
++   set_int(b, q->left, 0);
++   set_int(b, q->leaf, 0);
++   set_int(b, q->options, 0);
++   set(b, q->done, nir_ieq_imm(b, nir_ior(b, nir_channel(b, address, 0), nir_channel(b, address, 1)), 0));
++   for (unsigned i = 0; i < 2; i++) {
++      struct hit *h = i ? &q->committed : &q->candidate;
++      set_int(b, h->type, TYPE_NONE);
++      set(b, h->barycentric, nir_imm_vec2(b, 0, 0));
++      set(b, h->ids, nir_imm_ivec4(b, 0, 0, 0, 0));
++      set(b, h->front, nir_imm_false(b));
++      no_instance(b, h);
++   }
++   set(b, q->candidate.distance, v[3]);
++   return true;
++}
++
++/* A transform as Metal has it: four columns of three */
++static struct air_val *
++columns(struct air_ctx *c, nir_variable *const row[3])
++{
++   nir_builder *b = &c->b;
++   struct air_val *v = air_val_agg(c, 4);
++   nir_def *r[3] = { get(b, row[0]), get(b, row[1]), get(b, row[2]) };
++
++   for (unsigned i = 0; i < 4; i++)
++      v->elems[i] = air_val_ssa(c, nir_vec3(b, nir_channel(b, r[0], i), nir_channel(b, r[1], i), nir_channel(b, r[2], i)));
++   return v;
++}
++
++static bool
++tagged(const struct air_name *n, const char *tag)
++{
++   for (unsigned i = 1; i < n->num; i++)
++      if (!strcmp(n->part[i], tag))
++         return true;
++   return false;
++}
++
++/* air.intersect.<tags>: a query that takes what it finds */
++static bool
++intersect(struct air_ctx *c, const struct air_inst *in, const struct air_name *n)
++{
++   nir_builder *b = &c->b;
++   const bool instances = tagged(n, "instancing");
++   const unsigned table = 6 + instances;
++
++   for (unsigned i = 1; i < n->num; i++)
++      if (strcmp(n->part[i], "instancing") && strcmp(n->part[i], "triangle_data") && strcmp(n->part[i], "world_space_data") &&
++          strcmp(n->part[i], "extended_limits"))
++         return air_error(c, "intrinsic: air.intersect with %s", n->part[i]);
++   if (in->num_operands < table + 3 + 10 + instances)
++      return air_error(c, "intrinsic: air.intersect with %u operands", in->num_operands);
++   struct air_ray_query *q = new_query(c);
++   if (!start(c, q, in, 1, instances, table + 3, true))
++      return false;
++   struct air_val *functions = air_get(c, in->operands[table]);
++   if (!functions || functions->kind != AIR_VAL_PTR || functions->ptr.class != AIR_PTR_NONE)
++      return air_error(c, "intrinsic: air.intersect with an intersection function table");
++   nir_call(b, q->next);
++
++   struct hit *h = &q->committed;
++   const struct air_type *type = in->base.type;
++   struct air_val *result = air_val_agg(c, type->num_members);
++   nir_def *ids = get(b, h->ids), *instance = get(b, h->instance);
++   unsigned at = 0;
++#define ADD(def) result->elems[at++] = air_val_ssa(c, def)
++   if (type->num_members != 5 + 2 * instances + 2 * tagged(n, "triangle_data") + 8 * tagged(n, "world_space_data"))
++      return air_error(c, "intrinsic: air.intersect with a result of %u parts", type->num_members);
++   ADD(get(b, h->type));
++   ADD(get(b, h->distance));
++   ADD(nir_channel(b, ids, 0));
++   ADD(nir_channel(b, ids, 1));
++   result->elems[at++] = air_val_ptr(c, (struct air_ptr){ .class = AIR_PTR_NONE }); /* no data of primitives */
++   if (instances) {
++      ADD(nir_channel(b, instance, 0));
++      ADD(nir_channel(b, instance, 1));
++   }
++   if (tagged(n, "triangle_data")) {
++      ADD(get(b, h->barycentric));
++      ADD(get(b, h->front));
++   }
++   if (tagged(n, "world_space_data")) {
++      for (unsigned i = 0; i < 2; i++) {
++         struct air_val *m = columns(c, i ? h->to_world : h->to_object);
++         for (unsigned k = 0; k < 4; k++)
++            result->elems[at++] = m->elems[k];
++      }
++   }
++#undef ADD
++   air_set(c, &in->base, result);
++   return true;
++}
++
++/* The value a query's function <name>_intersection_query gives, NULL if it is none of these */
++static struct air_val *
++answer(struct air_ctx *c, struct air_ray_query *q, const char *name)
++{
++   nir_builder *b = &c->b;
++   const bool committed = strstr(name, "_committed_") != NULL;
++   struct hit *h = committed ? &q->committed : &q->candidate;
++   const char *what = strstr(name, committed ? "_committed_" : "_candidate_");
++
++   if (!strcmp(name, "get_world_space_ray_origin"))
++      return air_val_ssa(c, get(b, q->origin));
++   if (!strcmp(name, "get_world_space_ray_direction"))
++      return air_val_ssa(c, get(b, q->direction));
++   if (!strcmp(name, "get_ray_min_distance"))
++      return air_val_ssa(c, get(b, q->least));
++   if (!what)
++      return NULL;
++   what += strlen("_committed_");
++
++   const struct { const char *what; nir_variable *variable; int channel; } parts[] = {
++      { "intersection_type", h->type, -1 },
++      { "distance", h->distance, -1 },
++      { "triangle_distance", h->distance, -1 },
++      { "triangle_barycentric_coord", h->barycentric, -1 },
++      { "primitive_id", h->ids, 0 },
++      { "geometry_id", h->ids, 1 },
++      { "instance_id", h->instance, 0 },
++      { "user_instance_id", h->instance, 1 },
++      { "triangle_front_facing", h->front, -1 },
++   };
++   for (unsigned i = 0; i < ARRAY_SIZE(parts); i++)
++      if (!strcmp(what, parts[i].what)) {
++         nir_def *v = get(b, parts[i].variable);
++         return air_val_ssa(c, parts[i].channel < 0 ? v : nir_channel(b, v, parts[i].channel));
++      }
++   if (!strcmp(what, "non_opaque_bounding_box"))
++      return air_val_ssa(c, nir_iand(b, nir_ieq_imm(b, get(b, h->type), TYPE_BOX), nir_ieq_imm(b, nir_channel(b, get(b, h->ids), 2), 0)));
++   if (!strcmp(what, "world_to_object_transform"))
++      return columns(c, h->to_object);
++   if (!strcmp(what, "object_to_world_transform"))
++      return columns(c, h->to_world);
++   if (!strcmp(what, "ray_origin") || !strcmp(what, "ray_direction")) {
++      nir_def *row[3] = { get(b, h->to_object[0]), get(b, h->to_object[1]), get(b, h->to_object[2]) };
++      const bool origin = !strcmp(what, "ray_origin");
++      return air_val_ssa(c, through(b, row, get(b, origin ? q->origin : q->direction), origin));
++   }
++   return NULL;
++}
++
++/* air.intersect and air.<name>_intersection_query. `handled`: it was one; false: it was and failed. */
++bool
++air_ray_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n, bool *handled)
++{
++   static const char suffix[] = "_intersection_query";
++   nir_builder *b = &c->b;
++   char name[96];
++   size_t length = strlen(n->part[0]);
++
++   *handled = true;
++   if (!strcmp(n->part[0], "intersect"))
++      return intersect(c, in, n);
++   if (!strcmp(n->part[0], "get_null_intersection_function_table") || !strcmp(n->part[0], "get_null_primitive_acceleration_structure") ||
++       !strcmp(n->part[0], "get_null_instance_acceleration_structure")) {
++      air_set(c, &in->base, air_val_ptr(c, (struct air_ptr){ .class = AIR_PTR_NONE }));
++      return true;
++   }
++   if (length < sizeof(suffix) || strcmp(n->part[0] + length - (sizeof(suffix) - 1), suffix)) {
++      *handled = false;
++      return true;
++   }
++   length -= sizeof(suffix) - 1;
++   memcpy(name, n->part[0], length);
++   name[length] = 0;
++
++   if (!strcmp(name, "allocate")) {
++      struct air_val *v = air_val_ptr(c, (struct air_ptr){ .class = AIR_PTR_RAY_QUERY });
++      v->ptr.query = new_query(c);
++      air_set(c, &in->base, v);
++      return true;
++   }
++   struct air_val *v = in->num_operands > 1 ? air_get(c, in->operands[1]) : NULL;
++   if (!v || v->kind != AIR_VAL_PTR || v->ptr.class != AIR_PTR_RAY_QUERY)
++      return c->error[0] ? false : air_error(c, "intrinsic: air.%s of a query this translator has lost sight of", n->part[0]);
++   struct air_ray_query *q = v->ptr.query;
++
++   if (!strcmp(name, "deallocate"))
++      return true;
++   if (!strcmp(name, "reset")) {
++      const bool instances = tagged(n, "instancing");
++      return start(c, q, in, 2, instances, 7 + instances, false);
++   }
++   if (!strcmp(name, "next")) {
++      nir_call(b, q->next);
++      air_set(c, &in->base, air_val_ssa(c, get(b, q->found)));
++      return true;
++   }
++   if (!strcmp(name, "abort")) {
++      set(b, q->done, nir_imm_true(b));
++      return true;
++   }
++   if (!strcmp(name, "commit_triangle_intersection")) {
++      commit(b, q, TYPE_TRIANGLE, get(b, q->candidate.distance));
++      return true;
++   }
++   if (!strcmp(name, "commit_bounding_box_intersection")) {
++      nir_def *distance = in->num_operands > 2 ? air_get_ssa(c, in->operands[2]) : NULL;
++      if (!distance)
++         return false;
++      commit(b, q, TYPE_BOX, distance);
++      return true;
++   }
++   struct air_val *value = answer(c, q, name);
++   if (!value)
++      return air_error(c, "intrinsic: air.%s", n->part[0]);
++   air_set(c, &in->base, value);
++   return true;
++}
 --- a/src/compiler/air/air_to_nir.c
 +++ b/src/compiler/air/air_to_nir.c
+@@ -317,7 +317,7 @@
+           nir_src_as_uint(nir_src_for_ssa(b->offset));
+ }
+ 
+-static struct air_val *
++struct air_val *
+ air_val_agg(struct air_ctx *c, unsigned n)
+ {
+    struct air_val *v = rzalloc(c->mem_ctx, struct air_val);
 @@ -1154,7 +1154,7 @@
  
  /* -- metadata helpers --------------------------------------------------- */
@@ -2324,8 +3079,13 @@ Why: programs other than WindowServer draw with this library too (../../programs
     case AIR_SV_AMPLIFICATION_ID:
     case AIR_SV_VIEWPORT_INDEX:
        return nir_imm_int(&c->b, 0);
-@@ -2318,7 +2330,28 @@
-       bool is_buffer = md_key(desc, "air.buffer") >= 0;
+@@ -2315,10 +2327,32 @@
+          return air_error(c, "interface: member %s of the argument buffer %s is itself an "
+                              "argument buffer", mname, ab->name ? ab->name : "unnamed");
+ 
+-      bool is_buffer = md_key(desc, "air.buffer") >= 0;
++      bool is_buffer = md_key(desc, "air.buffer") >= 0 || md_key(desc, "air.primitive_acceleration_structure") >= 0 ||
++                       md_key(desc, "air.instance_acceleration_structure") >= 0;
        bool is_texture = md_key(desc, "air.texture") >= 0;
        bool is_sampler = md_key(desc, "air.sampler") >= 0;
 -      if (is_buffer + is_texture + is_sampler != 1) {
@@ -2354,7 +3114,16 @@ Why: programs other than WindowServer draw with this library too (../../programs
           const char *what = descriptor_kind_key(desc);
           return air_error(c, "interface: member %s of the argument buffer %s is %s, and "
                               "this frontend binds a buffer, a texture or a sampler",
-@@ -2418,7 +2451,10 @@
+@@ -2396,6 +2430,8 @@
+           * address space 0" -- which is the better of the two ways to be
+           * wrong.
+           */
++         if (mt->kind == AIR_TYPE_STRUCT && mt->num_members == 1 && md_key(desc, "air.buffer") < 0)
++            mt = mt->members[0]; /* (an acceleration structure, in a struct of Metal's) */
+          if (mt->kind != AIR_TYPE_POINTER || (mt->addrspace != 1 && mt->addrspace != 2))
+             return air_error(c, "interface: the buffer member %s of the argument buffer "
+                                 "%s is not a device or constant pointer in the module's "
+@@ -2418,7 +2454,10 @@
                                  "module's struct type", is_sampler ? "sampler" : "texture",
                               mname, ab->name ? ab->name : "unnamed");
           addrspace = mt->members[0]->addrspace;
@@ -2366,7 +3135,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
                           : write ? AIR_RESOURCE_IMAGE : AIR_RESOURCE_TEXTURE;
        }
  
-@@ -2660,6 +2696,7 @@
+@@ -2660,6 +2699,7 @@
              return;   /* add_resource has said why */
           r->argbuf_set = ab->metal_index;
           r->argbuf_id = m->metal_id;
@@ -2374,7 +3143,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        }
     }
  }
-@@ -2759,6 +2796,16 @@
+@@ -2759,6 +2799,16 @@
                     "declares no member there", (unsigned)off, abname);
        return NULL;
     }
@@ -2391,7 +3160,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     if (m->value) {
        air_error(c, "instruction: a pointer loaded from the value member %s of the argument "
                     "buffer %s", m->name ? m->name : "unnamed", abname);
-@@ -3536,6 +3583,14 @@
+@@ -3536,6 +3586,14 @@
        return true;
     }
  
@@ -2406,7 +3175,23 @@ Why: programs other than WindowServer draw with this library too (../../programs
     /* resources */
     if (md_key(node, "air.buffer") >= 0) {
        uint64_t as = 0, index = 0, size = 0;
-@@ -6293,6 +6348,60 @@
+@@ -3570,6 +3628,15 @@
+       return true;
+    }
+ 
++   /* Project Malum: an acceleration structure is a buffer (air_ray.c) */
++   if (md_key(node, "air.primitive_acceleration_structure") >= 0 || md_key(node, "air.instance_acceleration_structure") >= 0) {
++      uint64_t index = 0;
++      md_key_int(node, "air.location_index", &index);
++      add_resource(c, AIR_RESOURCE_DEVICE_BUFFER, index, 0, true, false, param, node);
++      c->params[param] = air_val_ptr(c, (struct air_ptr){ .class = AIR_PTR_SSBO, .binding = index });
++      return true;
++   }
++
+    /* A VISIBLE FUNCTION TABLE (CoreImage's ubershader): a buffer of the pipeline's function handles,
+     * eight bytes each, the low word one more than the function's place among the functions the
+     * pipeline links (nir_air.h, air_shader_info.function_tables) -- read where the shader takes a
+@@ -6293,6 +6360,60 @@
  }
  
  static bool
@@ -2467,7 +3252,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  air_call_function(struct air_ctx *c, const struct air_inst *in, const struct air_function *f,
                    const char *name)
  {
-@@ -6311,6 +6420,8 @@
+@@ -6311,6 +6432,8 @@
     }
  
     const struct air_type *rt = f->fn_type->elem;   /* FUNCTION: the return type */
@@ -2476,7 +3261,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     bool has_ret = rt && rt->kind != AIR_TYPE_VOID;
     bool ret_struct = has_ret && (rt->kind == AIR_TYPE_STRUCT || ret_array_of_numbers(rt));
  
-@@ -8194,6 +8305,14 @@
+@@ -8194,6 +8317,14 @@
        }
     }
  
@@ -2491,7 +3276,16 @@ Why: programs other than WindowServer draw with this library too (../../programs
     /* the inputs */
     const struct air_md *in_node = (!wrap && entry->num_ops > 2) ? entry->ops[2] : NULL;
     for (unsigned i = 0; i < (in_node ? in_node->num_ops : 0) && !c.error[0]; i++)
-@@ -8517,6 +8636,8 @@
+@@ -8336,7 +8467,7 @@
+     * a pointer parameter leaves behind, then delete everything but the entry
+     * point, which every consumer of this NIR assumes.
+     */
+-   if (_mesa_hash_table_num_entries(c.fns)) {
++   if (exec_list_length(&c.nir->functions) > 1) { /* (those of air_ray.c are not in c.fns) */
+       /* A callee that returns from inside a loop or an if comes out of nir_lower_goto_ifs with
+        * a return jump there, which nir_inline_function_impl asserts on: RenderBox's uber_fragment,
+        * primitive_color_fragment and five more of its library (glass16's MercuryPoster, SwiftUI) */
+@@ -8517,6 +8648,8 @@
           for (unsigned i = 0; i < info->num_notes; i++)
              info->notes[i] = ralloc_strdup(mem_ctx, info->notes[i]);
        }
@@ -2520,7 +3314,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  /* A post-tessellation vertex function's subdivision: the patch is drawn as an N x N grid of
   * quads (N^2 triangles for a triangle patch), N a kernel input at this .base that a runtime
   * folds in when it compiles, and [[position_in_patch]] is the grid point the vertex index
-@@ -201,7 +205,34 @@
+@@ -201,7 +205,57 @@
     AIR_TESS_QUAD,
  };
  
@@ -2548,6 +3342,29 @@ Why: programs other than WindowServer draw with this library too (../../programs
 +   struct air_mesh_data data[32];
 +};
 +
++/* Project Malum: an acceleration structure (air_ray.c). The head, in 32-bit words: its own address (two), what it is, the root,
++ * where the nodes and the primitives are (in bytes from the head on), and how many primitives there are.
++ *
++ * A node is two boxes, each low x y z, the child, high x y z and an unused word. A child is another node's number, or
++ * RAY_LEAF with a number of primitives less one and the first of them, or all ones: none.
++ *
++ * A primitive is three points with a word after each: its number, its geometry with RAY_OPAQUE and RAY_BOX, and the place of
++ * its geometry's intersection function; of a box, the first two points are its corners.
++ *
++ * Primitives of a scene are instances: the two transforms (three rows of four each), the address of a structure (two), mask,
++ * options (Metal's), number, the program's own number, and the place of its intersection functions. */
++enum { RAY_ADDRESS, RAY_KIND = 2, RAY_ROOT, RAY_NODES, RAY_PRIMITIVES, RAY_COUNT, RAY_HEAD_WORDS = 16,
++       RAY_NODE_WORDS = 16, RAY_PRIMITIVE_WORDS = 12, RAY_INSTANCE_WORDS = 32 };
++enum { RAY_OBJECT = 1, RAY_SCENE = 2 }; /* what a structure is */
++enum { RAY_INSTANCE_TO_OBJECT, RAY_INSTANCE_TO_WORLD = 12, RAY_INSTANCE_ADDRESS = 24, RAY_INSTANCE_IDS = 28 };
++#define RAY_LEAF 0x80000000u
++#define RAY_LEAF_COUNT_SHIFT 28
++#define RAY_LEAF_FIRST 0x0fffffffu
++#define RAY_OPAQUE 0x80000000u
++#define RAY_BOX 0x40000000u
++#define RAY_GEOMETRY 0x3fffffffu
++#define RAY_STACK 64 /* nodes put aside: the depths of a scene and of an object together */
++
  struct air_shader_info {
 +   enum air_geometry_stage geometry;
 +   struct air_mesh_layout mesh;   /* of a mesh function */
@@ -2555,7 +3372,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     mesa_shader_stage stage;     /* MESA_SHADER_NONE for an air.visible function */
     const char *entry_point;
     unsigned num_resources;
-@@ -385,4 +416,12 @@
+@@ -385,4 +439,12 @@
  }
  #endif
  
@@ -2570,13 +3387,14 @@ Why: programs other than WindowServer draw with this library too (../../programs
  #endif /* NIR_AIR_H */
 --- a/src/compiler/air/meson.build
 +++ b/src/compiler/air/meson.build
-@@ -8,7 +8,10 @@
+@@ -8,7 +8,11 @@
  files_libair = files(
    'air_bitcode.c',
    'air_bitcode.h',
 +  'air_commands.c',
    'air_layout.c',
 +  'air_mesh.c',
++  'air_ray.c',
 +  'air_layers.c',
    'air_metallib.c',
    'air_module.c',

@@ -14,6 +14,7 @@ kernel lets each program open the GPU through the accelerator's service, which m
 | `heap.m`, `heap.h` | Heaps, which only keep count, and fences |
 | `indirect.m`, `indirect.h` | Indirect command buffers: the commands as words in a buffer that the processor or a shader writes |
 | `mesh.m`, `mesh.h` | The buffer between object function, mesh function and draw |
+| `accel.m`, `accel_tree.c` | Acceleration structures: what the descriptors say, and the tree of boxes over it. The shaders' side is `air_ray.c` in [0010](../rwa/patches/0010-programs.patch). |
 | `tests/` | Programs that check drawing on the board, see below |
 
 ## Install
@@ -51,7 +52,7 @@ They run on the board, after the driver was installed or with `MALUM_PROGRAM_DRI
 | `mtlpong` | Textures drawn into and read again within a command buffer; two threads that draw |
 | `planes` | The planes of video pictures and JPEGs as textures |
 | `mtlheap` | Two million triangles in a picture |
-| `mtlfetch` | Shaders that read the framebuffer, front faces, strips with restarts |
+| `mtlfetch` | Shaders that read the framebuffer, front faces, strips with restarts, the position of a fragment |
 | `blocks` | BC, EAC, ETC2 and ASTC textures, every level of them, against other decoders: `blocks FILE`, with a file that `blocks_reference.py FILE` writes |
 | `inflight` | Command buffers that overlap with each other and with the program's own work: order, results, and what they cost |
 | `visible` | Visibility results: samples that pass the depth test, counted for a program |
@@ -60,6 +61,7 @@ They run on the board, after the driver was installed or with `MALUM_PROGRAM_DRI
 | `icb` | Indirect command buffers encoded by the processor and by a kernel: draws, dispatches, ranges, reset, copies |
 | `mesh` | Object and mesh functions: grids, payloads, points, lines, culling, clip distances, slices, a draw in several parts |
 | `slices` | Drawing into slices, cube faces, 3D planes and levels, colour and depth, and into several slices in one pass |
+| `rays` | Intersectors and queries against a calculation on the processor: triangles, boxes, instances, masks, culling, compaction, gaps |
 | `regid` | Metal finds the device by its registry ID |
 | `cifilters` | 24 Core Image filters against the CPU's pictures: `MALUM_APP_METAL=0 cifilters ref FILE`, then `cifilters FILE` |
 | `cikernel` | A Core Image kernel made of source text |
@@ -75,7 +77,9 @@ saying so, and a first version of both passed because both sides used the same o
 - A queue has three command buffers on their way at most; the next `-commit` waits for the first of them. The GPU does all
   of a program's work in one order, so more of them would hold up the program's other queues.
 - `-encodeWaitForEvent:` does nothing: the GPU runs command buffers in the order of their commits.
-- No ASTC with HDR values, no PVRTC, no sparse textures, no ray tracing, no tile shaders, no counter samples.
+- No ASTC with HDR values, no PVRTC, no sparse textures, no tile shaders, no counter samples.
+- Rays are traced by ordinary shader code, five million a second in a small test, and structures are built by the processor when
+  the command buffer runs. No intersection function tables, curves, motion, data of primitives or instances of instances.
 - Object and mesh functions run as kernels, since the GPU has no stages for them. The driver waits for an object function
   before it goes on, to learn how much its mesh functions will make. They take no function tables, and pipelines have no
   reflection. Indirect command buffers hold no mesh draws and no patches.
