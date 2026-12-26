@@ -307,6 +307,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
      "__ZN32AppleUSBHostControllerDMACommand11withServiceEPFbP12IODMACommandNS0_9Segment64EPvjEPFbP8OSObjectS2_jbE"
      "P22AppleUSBHostControllerNS0_14MappingOptionsES3_"),
     ("kpi_AppleUSBHostControllerDMACommand_synchronize", "__ZN32AppleUSBHostControllerDMACommand11synchronizeEj"),
+    ("kpi_AppleUSBRequest_getTransactionList", "__ZNK15AppleUSBRequest18getTransactionListEv"),
     ("kpi_vtable_IOBufferMemoryDescriptor", "__ZTV24IOBufferMemoryDescriptor"),
     ("kpi_vtable_AppleUSBHostDMABufferMemoryDescriptor", "__ZTV37AppleUSBHostDMABufferMemoryDescriptor"),
     ("kpi_ml_static_ptovirt", "_ml_static_ptovirt"),

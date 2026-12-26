@@ -2,6 +2,7 @@
 
 It needs an arm64 Linux kernel, whose path is in MALUM_LINUX_IMAGE (any distribution's: it only has to map the registers)."""
 
+import array
 import os
 import shutil
 import socket
@@ -9,6 +10,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+import wave
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,7 +45,7 @@ class Usb2OnQemu(unittest.TestCase):
     def tearDownClass(cls):
         cls.dir.cleanup()
 
-    def run_with(self, *devices, act="", limit=100):
+    def run_with(self, *devices, act="", limit=100, more=()):
         """The guest's output. `act`: what QEMU's monitor is told when the guest waits for the user."""
         with tempfile.TemporaryDirectory() as tmp:
             disk = Path(tmp) / "disk"
@@ -54,7 +56,7 @@ class Usb2OnQemu(unittest.TestCase):
                     "-kernel", KERNEL, "-initrd", f"{self.dir.name}/initrd",
                     "-append", "console=ttyAMA0 mem=768M rdinit=/init iomem=relaxed quiet",
                     "-device", "ich9-usb-ehci1,id=fast", "-device", "pci-ohci,masterbus=fast.0,firstport=0,num-ports=3",
-                    "-drive", f"if=none,id=disk,format=raw,file={disk}"]
+                    "-drive", f"if=none,id=disk,format=raw,file={disk}", *more]
             for device in devices:
                 args += ["-device", device]
             with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as qemu:
@@ -91,6 +93,21 @@ class Usb2OnQemu(unittest.TestCase):
 
     def test_mouse_behind_a_hub(self):
         self.run_with("usb-hub,bus=fast.0,port=1", "usb-mouse,bus=fast.0,port=1.3", act="mouse_move 20 10")
+
+    def test_sound(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            text = self.run_with("usb-audio,bus=fast.0,port=1,audiodev=ear",
+                                 more=("-audiodev", f"wav,id=ear,path={tmp}/wav,out.frequency=48000"))
+            with wave.open(f"{tmp}/wav") as heard:
+                self.assertEqual((heard.getframerate(), heard.getnchannels(), heard.getsampwidth()), (48000, 2, 2))
+                samples = array.array("h", heard.readframes(heard.getnframes()))
+        self.assertIn("at OHCI", text)
+        # The two sides count in opposite directions. QEMU's clock is not the guest's: it drops or repeats some now and then.
+        steps = [(b - a) & 0xffff for a, b in zip(samples[::2], samples[2::2])]
+        right = sum(step == 1 for step in steps)
+        opposite = sum(abs(a + b + 1) <= 1 for a, b in zip(samples[::2], samples[1::2]) if a or b)
+        self.assertGreater(right, 4 * 48000 * 0.8)
+        self.assertGreater(opposite, right * 0.99)
 
 
 if __name__ == "__main__":

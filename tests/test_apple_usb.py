@@ -171,6 +171,25 @@ class TestAppleUsbPatches(unittest.TestCase):
         with self.assertRaises(ValueError):
             patches.enc_b(0, 1 << 28)
 
+    def test_call_is_placed_once_and_again(self) -> None:
+        start, rx = patches.VIRT_BASE + 0x100, patches.VIRT_BASE + 0x8000
+        patch = patches.CallPatch("f", patches.LDR_W3_X20_124, "hook")
+        syms = {"f": start, "g": start + 0x40}
+        ref = bytearray(0x1000)
+        struct.pack_into("<I", ref, 0x120, patch.old)
+        struct.pack_into("<I", ref, 0x140, patch.old)  # in the next function
+        kc = bytearray(ref)
+        for hook in (rx + 0x10, rx + 0x20):  # a second build replaces the first one's call
+            patches.place_call(kc, ref, syms, patch, hook, rx, rx + 0x1000)
+            word = patches.u32(kc, start + 0x20)
+            self.assertEqual(word >> 26, 0x25)
+            self.assertEqual(patches.b_target(start + 0x20, word & ~patches.BL), hook)
+            self.assertEqual((kc[:0x120], kc[0x124:]), (ref[:0x120], ref[0x124:]))
+        with self.assertRaises(RuntimeError):  # something else is there
+            patches.place_call(bytearray(0x1000), ref, syms, patch, rx, rx, rx + 0x1000)
+        with self.assertRaises(RuntimeError):  # not found
+            patches.place_call(kc, bytes(0x1000), syms, patch, rx, rx, rx + 0x1000)
+
     def test_got_slots(self) -> None:
         kc = bytearray(0x4000)
         entry_hdr, got_addr = 0x1000, patches.VIRT_BASE + 0x3000

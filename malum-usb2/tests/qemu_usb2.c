@@ -242,6 +242,65 @@ static void keys(struct device *d, uint8_t endpoint, uint16_t packet, uint8_t in
     hcd_close(pipe);
 }
 
+/* Four seconds for a loudspeaker with 48000 samples a second, left and right with 16 bits: a packet for each frame. The left side
+ * counts up, the right side down, and QEMU writes what it hears into a file. */
+enum { SOUND_PACKET = 192, SOUND_PACKETS = 4000, SOUND_QUEUE = 24 };
+static struct sound {
+    unsigned good, bad, missed;
+} sound;
+static void heard(void *context, enum hcd_status status, uint32_t length) {
+    (void)context;
+    if (status == HCD_OK && length == SOUND_PACKET)
+        sound.good++;
+    else if (status == HCD_MISSED)
+        sound.missed++;
+    else
+        sound.bad++;
+}
+static void speaker(struct device *d, uint8_t interface, uint8_t endpoint, uint16_t packet) {
+    uint8_t off = 0, volume[2] = {0x00, 0x10}; /* as much as there is */
+    check(control(d->control, 0x01, 11, 1, interface, NULL, 0) == 0, "sound: alternate setting");
+    check(control(d->control, 0x21, 1, 0x100, 0x200, &off, 1) == 1, "sound: not mute");
+    for (uint16_t side = 1; side < 3; side++)
+        control(d->control, 0x21, 1, (uint16_t)(0x200 | side), 0x200, volume, 2);
+    struct hcd_pipe *pipe = open_pipe(d, endpoint, HCD_ISOCHRONOUS, packet, 1);
+    check(pipe != NULL, "sound: pipe");
+    if (!pipe) return;
+    static int16_t samples[SOUND_QUEUE * 2][SOUND_PACKET / 2];
+    uint64_t frame = hcd_frame(d->hcd) + 4;
+    const double begin = seconds();
+    for (unsigned n = 0; n < SOUND_PACKETS;) {
+        while (n < SOUND_PACKETS && pipe->count < SOUND_QUEUE) {
+            int16_t *to = samples[n % (SOUND_QUEUE * 2)];
+            for (unsigned i = 0; i < SOUND_PACKET / 4u; i++)
+                to[2 * i] = (int16_t)(n * 48u + i), to[2 * i + 1] = (int16_t)~(n * 48u + i);
+            if (!hcd_packet(pipe, frame, 0, to, SOUND_PACKET, heard, NULL)) break;
+            frame++, n++;
+        }
+        hcd_delay_us(1000);
+        hcd_poll(d->hcd);
+    }
+    while (pipe->count)
+        hcd_delay_us(1000), hcd_poll(d->hcd);
+    printf("     %u packets in %.2f s: %u good, %u missed, %u bad\n", SOUND_PACKETS, seconds() - begin,
+           sound.good, sound.missed, sound.bad);
+    check(sound.good > SOUND_PACKETS * 9u / 10u && !sound.bad && sound.good + sound.missed == SOUND_PACKETS,
+          "sound: packets");
+    /* taken back in the middle, and once more */
+    for (unsigned round = 0; round < 2; round++) {
+        frame = hcd_frame(d->hcd) + 4;
+        for (unsigned i = 0; i < 10; i++)
+            hcd_packet(pipe, frame + i, 0, samples[0], SOUND_PACKET, heard, NULL);
+        const unsigned before = sound.good + sound.missed;
+        if (!round) hcd_cancel(pipe);
+        for (unsigned t = 0; t < 40; t++)
+            hcd_delay_us(1000), hcd_poll(d->hcd);
+        check(sound.good + sound.missed - before == (round ? 10 : 0),
+              round ? "sound: goes on after that" : "sound: taken back");
+    }
+    hcd_close(pipe);
+}
+
 static void look_at(struct device *d, int depth) {
     uint8_t b[256] = {0};
     d->address = 0;
@@ -271,8 +330,14 @@ static void look_at(struct device *d, int depth) {
     check(control(d->control, 0x00, 9, b[5], 0, NULL, 0) == 0, "configured, after the stall");
     uint8_t class = 0, in = 0, out = 0, interval = 0;
     uint16_t size = 0;
+    uint8_t now = 0;
     for (int i = 0; i + 1 < n && b[i]; i += b[i]) {
         if (b[i + 1] == 4 && !class) class = b[i + 5];
+        if (b[i + 1] == 4) now = b[i + 2];
+        if (b[i + 1] == 5 && class == 1 && (b[i + 3] & 3u) == 1 && !(b[i + 2] & 0x80u)) {
+            speaker(d, now, b[i + 2], (uint16_t)(b[i + 4] | b[i + 5] << 8));
+            break;
+        }
         if (b[i + 1] == 5) {
             if (b[i + 2] & 0x80u ? in : out) continue;
             *(b[i + 2] & 0x80u ? &in : &out) = b[i + 2];

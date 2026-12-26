@@ -1,5 +1,6 @@
 /* OHCI 1.0a. A pipe is an endpoint descriptor in the list of control, of bulk or of interrupt ones, a transfer up to sixteen
- * transfer descriptors. The queue always ends with one more that is empty and becomes the first of the next transfer.
+ * transfer descriptors. The queue always ends with one more that is empty and becomes the first of the next transfer. In an
+ * isochronous pipe each descriptor is a packet and has the number of its frame.
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent */
 #include "hcd.h"
@@ -36,24 +37,21 @@ enum { CTL_STATE = 3u << 6, CTL_ROUTING = 1u << 8 };
 enum { CMD_RESET = 1u << 0, CMD_CONTROL = 1u << 1, CMD_BULK = 1u << 2, CMD_OWNER = 1u << 3 };
 enum { INT_DONE = 1u << 1, INT_OWNER = 1u << 30, INT_MASTER = 1u << 31 };
 
-enum { ED_LOW = 1u << 13, ED_SKIP = 1u << 14, ED_HALTED = 1u << 0, ED_TOGGLE = 1u << 1 };
+enum { ED_LOW = 1u << 13, ED_TIMED = 1u << 15, ED_SKIP = 1u << 14, ED_HALTED = 1u << 0, ED_TOGGLE = 1u << 1 };
 enum { TD_ROUND = 1u << 18, TD_NO_INTERRUPT = 7u << 21, TD_UNTOUCHED = 15u << 28 };
 #define PIECE 4096u /* of a descriptor: at most two pages, wherever it begins */
 #define PIECES 16u  /* the largest buffer */
-#define RING (PIECES + 1u)
-#define BLOCK 1024u /* an endpoint descriptor and that ring */
+#define ITEM 64u
 
 struct ed {
     volatile uint32_t info, tail, head, next;
 };
 struct td {
     volatile uint32_t info, from, next, end;
+    volatile uint16_t packet[8];   /* of an isochronous one: where it begins, then how it ended */
     uint32_t start, size, retired; /* ours: the controller has given it back */
-    uint32_t pad;
 };
-_Static_assert(32u + RING * sizeof(struct td) <= BLOCK &&
-                   RING <= sizeof((struct hcd_pipe *)0)->item / sizeof(void *),
-               "room");
+_Static_assert(sizeof(struct td) <= ITEM && PIECES <= HCD_FRAMES, "room");
 struct hcca {
     volatile uint32_t table[32];
     volatile uint16_t frame, pad;
@@ -62,6 +60,12 @@ struct hcca {
 
 static volatile uint32_t *regs(const struct hcd *hcd) {
     return (volatile uint32_t *)hcd->regs;
+}
+static bool timed(const struct hcd_pipe *pipe) {
+    return pipe->config.type == HCD_ISOCHRONOUS;
+}
+static uint32_t block_bytes(const struct hcd_pipe *pipe) {
+    return (1u + pipe->items) * ITEM;
 }
 static struct ed *ed_of(const struct hcd_pipe *pipe) {
     return pipe->head;
@@ -88,23 +92,27 @@ static void describe(struct hcd_pipe *pipe) {
                         (c->type == HCD_CONTROL ? 0u
                          : c->in                ? 2u << 11
                                                 : 1u << 11) |
-                        (c->speed == HCD_LOW ? ED_LOW : 0u) | (uint32_t)c->max_packet << 16;
+                        (c->speed == HCD_LOW ? ED_LOW : 0u) | (timed(pipe) ? ED_TIMED : 0u) |
+                        (uint32_t)c->max_packet << 16;
 }
 
 static bool open(struct hcd_pipe *pipe) {
     struct hcd *hcd = pipe->hcd;
-    uint8_t *block = hcd_alloc(hcd->memory, BLOCK);
+    pipe->items = (timed(pipe) ? HCD_FRAMES : PIECES) + 1u;
+    uint8_t *block = hcd_alloc(hcd->memory, block_bytes(pipe));
     if (!block) return false;
     pipe->head = block;
-    pipe->items = RING;
-    for (uint32_t i = 0; i < RING; i++) {
-        struct td *td = pipe->item[i] = block + 32 + 32u * i;
+    for (uint32_t i = 0; i < pipe->items; i++) {
+        struct td *td = pipe->item[i] = block + ITEM * (1u + i);
         td->retired = 1;
     }
     pipe->first = 0;
     if (pipe->config.type == HCD_INTERRUPT)
         hcd_place(hcd, pipe, pipe->config.interval ? pipe->config.interval : 1u);
     struct ed *ed = ed_of(pipe), *list = before(pipe);
+    /* The isochronous ones are to be the last of the list that all frames end with (level 0). */
+    while (timed(pipe) && list->next)
+        list = va_of(hcd, list->next & ~15u);
     describe(pipe);
     ed->head = ed->tail = pa(hcd, pipe->item[0]);
     ed->next = list->next;
@@ -137,7 +145,7 @@ static void finish(struct hcd *hcd) {
 }
 
 static struct td *nth(const struct hcd_pipe *pipe, uint32_t n) {
-    return pipe->item[(pipe->first + n) % RING];
+    return pipe->item[(pipe->first + n) % pipe->items];
 }
 
 /* The controller leaves the pipe alone from the next frame on. */
@@ -156,9 +164,9 @@ static void pause_pipe(struct hcd_pipe *pipe) {
 static void empty(struct hcd_pipe *pipe, bool toggle) {
     struct ed *ed = ed_of(pipe);
     const uint32_t keep = toggle ? 0u : ed->head & ED_TOGGLE;
-    for (uint32_t i = 0; i < RING; i++)
+    for (uint32_t i = 0; i < pipe->items; i++)
         ((struct td *)pipe->item[i])->retired = 1;
-    pipe->first = (pipe->first + pipe->chunk_items) % RING;
+    pipe->first = (pipe->first + pipe->chunk_items) % pipe->items;
     pipe->chunk_items = 0;
     ed->tail = pa(pipe->hcd, pipe->item[pipe->first]);
     hcd_barrier();
@@ -179,7 +187,7 @@ static void close(struct hcd_pipe *pipe) {
     if (pipe->config.type == HCD_INTERRUPT)
         for (uint32_t f = pipe->phase; f < 32u; f += 1u << pipe->level)
             hcd->load[f]--;
-    hcd_free(hcd->memory, pipe->head, BLOCK);
+    hcd_free(hcd->memory, pipe->head, block_bytes(pipe));
 }
 
 static void start(struct hcd_pipe *pipe, enum hcd_stage stage, uint32_t size) {
@@ -246,7 +254,7 @@ static bool poll(struct hcd_pipe *pipe, enum hcd_status *status, uint32_t *lengt
         }
         break; /* a short one at the end */
     }
-    pipe->first = (pipe->first + pipe->chunk_items) % RING;
+    pipe->first = (pipe->first + pipe->chunk_items) % pipe->items;
     pipe->chunk_items = 0;
     *length = sum;
     return true;
@@ -275,11 +283,51 @@ static void update(struct hcd_pipe *pipe) {
     hcd_barrier();
 }
 
+static void packet(struct hcd_pipe *pipe, const struct hcd_packet *p) {
+    struct hcd *hcd = pipe->hcd;
+    struct td *td = nth(pipe, pipe->chunk_items);
+    const uint32_t start = pipe->buffer_pa + hcd_packet_offset(pipe, p); /* begins a page */
+    const uint32_t now = regs(hcd)[FRAME_NUMBER], ahead = ((uint32_t)p->frame - now) & 0x7ffu;
+    td->retired = 0;
+    td->info = ((now + ahead) & 0xffffu) | TD_UNTOUCHED;
+    td->from = start & ~4095u;
+    td->packet[0] = (uint16_t)(0xe000u | (start & 4095u));
+    td->end = start + p->length - 1u;
+    td->next = pa(hcd, nth(pipe, pipe->chunk_items + 1u));
+    pipe->chunk_items++;
+    hcd_barrier();
+    ed_of(pipe)->tail = td->next;
+    hcd_barrier();
+}
+
+static bool packet_over(struct hcd_pipe *pipe, const struct hcd_packet *p, enum hcd_status *status,
+                        uint32_t *length) {
+    const struct td *td = nth(pipe, 0);
+    if (!td->retired) return false;
+    const uint32_t code = td->info >> 28, own = td->packet[0] >> 12;
+    pipe->first = (pipe->first + 1u) % pipe->items;
+    pipe->chunk_items--;
+    /* 8: its frame was over before the controller came to it. 9: shorter than asked for, as usual. */
+    *status = code == 8 || own >= 14 ? HCD_MISSED
+              : own == 0 || own == 9 ? HCD_OK
+              : own == 8             ? HCD_BABBLE
+                                     : HCD_ERROR;
+    *length = *status != HCD_OK ? 0u : pipe->config.in ? td->packet[0] & 0x7ffu : p->length;
+    return true;
+}
+
+static void packets_stop(struct hcd_pipe *pipe) {
+    pause_pipe(pipe);
+    empty(pipe, false);
+    ed_of(pipe)->info &= ~(uint32_t)ED_SKIP;
+}
+
 static uint32_t frame(struct hcd *hcd) {
     return regs(hcd)[FRAME_NUMBER];
 }
 
-static const struct hcd_ops kOps = {open, close, start, stop, poll, clear, update, finish, frame};
+static const struct hcd_ops kOps = {open,   close, start, stop,   poll,        clear,       update,
+                                    finish, frame, NULL,  packet, packet_over, packets_stop};
 
 bool ohci_start(struct hcd *hcd, volatile uint8_t *at, struct hcd_memory *memory) {
     memset(hcd, 0, sizeof *hcd);

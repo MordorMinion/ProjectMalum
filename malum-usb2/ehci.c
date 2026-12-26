@@ -1,5 +1,6 @@
 /* EHCI 1.0. Control and bulk pipes are in a ring that the controller goes round all the time (asynchronous), interrupt pipes in
- * lists that begin at a table of frames (periodic). A pipe is a queue head, a transfer up to four descriptors.
+ * lists that begin at a table of frames (periodic). A pipe is a queue head, a transfer up to four descriptors. An isochronous
+ * pipe has a descriptor for each frame instead, in front of that frame's list.
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent */
 #include "hcd.h"
@@ -18,7 +19,7 @@ enum {
 };
 enum { STS_ADVANCE = 1u << 5, STS_HALTED = 1u << 12, STS_ALL = 0x3fu };
 
-enum { LINK_END = 1u, LINK_QH = 2u };
+enum { LINK_END = 1u, LINK_TIMED = 0u, LINK_QH = 2u, LINK_SPLIT = 4u };
 enum {
     QTD_PING = 1u << 0,
     QTD_MISSED = 1u << 2,
@@ -42,6 +43,30 @@ struct qh {
     struct qtd overlay;
 };
 
+/* A frame of an isochronous pipe at high speed: up to eight packets. Slower ones behind a hub have one, which goes to the hub in
+ * parts of 188 bytes, or comes from it so. Each in 128 bytes, with a note at the end. */
+struct timed {
+    volatile uint32_t next, packet[8], buffer[7], high[7];
+};
+struct split {
+    volatile uint32_t next, endpoint, masks, state, buffer[2], back, high[2];
+};
+struct frame_item {
+    union {
+        volatile uint32_t next;
+        struct timed timed;
+        struct split split;
+    };
+    uint32_t frame, linked;
+};
+#define FRAME_ITEM 128u
+_Static_assert(sizeof(struct frame_item) <= FRAME_ITEM, "room");
+enum { TIMED_ACTIVE = 1u << 31, TIMED_BABBLE = 1u << 29, TIMED_ERRORS = 5u << 28 };
+enum { SPLIT_ACTIVE = 1u << 7, SPLIT_BABBLE = 1u << 4, SPLIT_MISSED = 1u << 2, SPLIT_ERRORS = 0x68u };
+
+static bool timed(const struct hcd_pipe *pipe) {
+    return pipe->config.type == HCD_ISOCHRONOUS;
+}
 static struct qh *head_of(const struct hcd_pipe *pipe) {
     return pipe->head;
 }
@@ -127,6 +152,12 @@ static void describe(struct hcd_pipe *pipe) {
 
 static bool open(struct hcd_pipe *pipe) {
     struct hcd *hcd = pipe->hcd;
+    if (timed(pipe)) {
+        uint8_t *items = pipe->head = hcd_alloc(hcd->memory, FRAME_ITEM * HCD_FRAMES);
+        for (uint32_t i = 0; items && i < HCD_FRAMES; i++)
+            pipe->item[i] = items + FRAME_ITEM * i;
+        return items != NULL;
+    }
     /* the queue head and four descriptors, each in 64 bytes of its own */
     uint8_t *block = hcd_alloc(hcd->memory, 512);
     if (!block) return false;
@@ -146,6 +177,10 @@ static bool open(struct hcd_pipe *pipe) {
 }
 
 static void close(struct hcd_pipe *pipe) {
+    if (timed(pipe)) { /* its packets were taken back before */
+        hcd_free(pipe->hcd->memory, pipe->head, FRAME_ITEM * HCD_FRAMES);
+        return;
+    }
     unlink_pipe(pipe);
     hcd_free(pipe->hcd->memory, pipe->head, 512);
 }
@@ -236,6 +271,7 @@ static uint32_t stop(struct hcd_pipe *pipe) {
 
 static void clear(struct hcd_pipe *pipe, bool toggle) {
     struct qh *qh = head_of(pipe);
+    if (timed(pipe)) return;
     unlink_pipe(pipe);
     const uint32_t keep = toggle ? 0u : qh->overlay.token & QTD_TOGGLE;
     idle(qh);
@@ -243,15 +279,119 @@ static void clear(struct hcd_pipe *pipe, bool toggle) {
 }
 
 static void update(struct hcd_pipe *pipe) {
+    if (timed(pipe)) return;
     unlink_pipe(pipe);
     describe(pipe);
+}
+
+static uint32_t eighth(struct hcd *hcd) {
+    return hcd->op[FRINDEX] & 0x3fffu;
+}
+
+/* ---- isochronous ---- */
+
+static volatile uint32_t *list_of(const struct hcd *hcd, uint32_t frame) {
+    return (volatile uint32_t *)hcd->periodic + frame % 1024u;
+}
+
+/* Its frame is over, or two frames pass before it is used again. All kinds of descriptors begin with their link. */
+static void take_out(struct hcd_pipe *pipe, struct frame_item *item) {
+    struct hcd *hcd = pipe->hcd;
+    if (!item->linked) return;
+    volatile uint32_t *link = list_of(hcd, item->frame);
+    while ((*link & ~31u) != pa(hcd, item))
+        link = (volatile uint32_t *)(hcd->memory->va + ((*link & ~31u) - hcd->memory->pa));
+    *link = item->next;
+    item->linked = 0;
+    hcd_barrier();
+}
+
+static void packet(struct hcd_pipe *pipe, const struct hcd_packet *p) {
+    struct hcd *hcd = pipe->hcd;
+    const struct hcd_config *c = &pipe->config;
+    struct frame_item *item = pipe->item[p->frame % HCD_FRAMES];
+    const uint32_t at = pipe->buffer_pa + hcd_packet_offset(pipe, p), frame = (uint32_t)p->frame;
+    const bool fresh = !item->linked || item->frame != frame;
+    if (fresh) take_out(pipe, item);
+    if (c->speed == HCD_HIGH) {
+        struct timed *t = &item->timed;
+        const uint32_t base = pipe->buffer_pa + (uint32_t)(p->frame % HCD_FRAMES) * pipe->frame_bytes;
+        if (fresh) {
+            for (uint32_t i = 0; i < 8u; i++)
+                t->packet[i] = 0;
+            for (uint32_t i = 0; i < 7u; i++)
+                t->buffer[i] = base + 4096u * i, t->high[i] = 0;
+            t->buffer[0] |= c->address | (uint32_t)c->endpoint << 8;
+            t->buffer[1] |= c->max_packet | (c->in ? 1u << 11 : 0u);
+            t->buffer[2] |= c->mult ? c->mult : 1u;
+        }
+        hcd_barrier();
+        t->packet[p->part] =
+            TIMED_ACTIVE | p->length << 16 | ((at >> 12) - (base >> 12)) << 12 | (at & 4095u);
+    } else {
+        struct split *s = &item->split;
+        const uint32_t parts = p->length > 188u ? (p->length + 187u) / 188u : 1u;
+        /* OUT: a part in each of the frame's eighths from the first on. IN: asked for in the first, and the answer is fetched from
+         * the third on, for as long as it can take. */
+        const uint32_t most = (c->max_packet + 187u) / 188u;
+        s->endpoint = c->address | (uint32_t)c->endpoint << 8 | (uint32_t)c->hub << 16 |
+                      (uint32_t)c->hub_port << 24 | (c->in ? 1u << 31 : 0u);
+        s->masks = c->in ? 1u | (((1u << (most + 2u)) - 1u) << 2 & 0xffu) << 8 : (1u << parts) - 1u;
+        s->buffer[0] = at;
+        s->buffer[1] = (at & ~4095u) + 4096u;
+        s->buffer[1] |= c->in ? 0u : parts | (parts > 1u ? 1u << 3 : 0u);
+        s->back = LINK_END;
+        s->high[0] = s->high[1] = 0;
+        s->state = SPLIT_ACTIVE | p->length << 16;
+    }
+    hcd_barrier();
+    if (!fresh) return;
+    item->frame = frame;
+    item->next = *list_of(hcd, frame);
+    item->linked = 1;
+    hcd_barrier();
+    *list_of(hcd, frame) = pa(hcd, item) | (c->speed == HCD_HIGH ? LINK_TIMED : LINK_SPLIT);
+    hcd_barrier();
+}
+
+static bool packet_over(struct hcd_pipe *pipe, const struct hcd_packet *p, enum hcd_status *status,
+                        uint32_t *length) {
+    const struct frame_item *item = pipe->item[p->frame % HCD_FRAMES];
+    const bool high = pipe->config.speed == HCD_HIGH, in = pipe->config.in;
+    const uint32_t state = high ? item->timed.packet[p->part] : item->split.state;
+    if (state & (high ? (uint32_t)TIMED_ACTIVE : (uint32_t)SPLIT_ACTIVE)) {
+        /* the controller did not come to it, or stopped in the middle of a split one */
+        *status = HCD_MISSED;
+        return hcd_frame(pipe->hcd) > p->frame + 1u;
+    }
+    hcd_barrier();
+    if (high) {
+        *status = state & TIMED_BABBLE ? HCD_BABBLE : state & (uint32_t)TIMED_ERRORS ? HCD_ERROR : HCD_OK;
+        *length = in ? state >> 16 & 0xfffu : p->length;
+    } else {
+        const uint32_t left = state >> 16 & 0x3ffu;
+        *status = state & SPLIT_BABBLE   ? HCD_BABBLE
+                  : state & SPLIT_MISSED ? HCD_MISSED
+                  : state & SPLIT_ERRORS ? HCD_ERROR
+                                         : HCD_OK;
+        *length = in ? (left < p->length ? p->length - left : 0u) : p->length;
+    }
+    if (*status != HCD_OK && !in) *length = 0;
+    return true;
+}
+
+static void packets_stop(struct hcd_pipe *pipe) {
+    for (uint32_t i = 0; i < HCD_FRAMES; i++)
+        take_out(pipe, pipe->item[i]);
+    hcd_delay_us(2000);
 }
 
 static uint32_t frame(struct hcd *hcd) {
     return hcd->op[FRINDEX] >> 3;
 }
 
-static const struct hcd_ops kOps = {open, close, start, stop, poll, clear, update, NULL, frame};
+static const struct hcd_ops kOps = {open, close, start,  stop,   poll,        clear,       update,
+                                    NULL, frame, eighth, packet, packet_over, packets_stop};
 
 /* A queue head that does nothing but lead to the next one */
 static struct qh *make_node(struct hcd *hcd) {

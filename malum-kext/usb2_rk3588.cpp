@@ -6,6 +6,10 @@
 #include "usb2_uapi.h"
 #include "vma2_kpi.hpp"
 
+extern "C" void *kpi_AppleUSBRequest_getTransactionList(const void *request);
+
+#define MALUM_HOOK __attribute__((section(".text.malum_hooks"), used))
+
 namespace malum::usb2 {
 
 namespace {
@@ -118,7 +122,54 @@ IOReturn new_client4(void *self, task_t task, void *security, uint32_t type,
     return new_client5(self, task, security, type, nullptr, handler);
 }
 
+/* IOUSBHostIsochronousTransaction of Apple's IOUSBHost.framework */
+struct __attribute__((packed)) Transaction {
+    int32_t status;
+    uint32_t requested, offset, received;
+    uint64_t time;
+    uint32_t options;
+};
+static_assert(sizeof(Transaction) == 28u);
+
 } // namespace
+
+/* AppleUSBUserHCIRequest::finish() is about to copy what an IN transfer has brought from the buffer in between, `bytes`, to
+ * that of the one who asked. Returns how much of it, for all but isochronous transfers. Of those update() does not count the
+ * bytes, so that programs got nothing; they are copied here, only what came of each packet. The list may be in memory of the
+ * program: each entry is read once. */
+extern "C" MALUM_HOOK uint32_t malum_usb2_copy_back(const uint8_t *request, IOMemoryDescriptor *memory,
+                                                    const uint8_t *bytes) {
+    uint32_t packets, counted;
+    mem_copy(&packets, request + 120u, sizeof(packets));
+    mem_copy(&counted, request + 124u, sizeof(counted));
+    if (packets == 0u) return counted;
+    const auto *list = static_cast<const uint8_t *>(kpi_AppleUSBRequest_getTransactionList(request));
+    const uint64_t length = kpi_IOMemoryDescriptor_getLength(memory);
+    for (uint32_t i = 0u; list && i < packets; ++i) {
+        Transaction t;
+        mem_copy(&t, list + uint64_t{i} * sizeof(t), sizeof(t));
+        if (t.received != 0u && uint64_t{t.offset} + t.received <= length)
+            (void)kpi_IOMemoryDescriptor_writeBytes(memory, t.offset, bytes + t.offset, t.received);
+    }
+    return counted;
+}
+
+/* In place of `ldr w3, [x20, #124]`, between the arguments of a call: x2 and x17 have to stay, x21 is the memory */
+__asm__(".pushsection .text.malum_hooks,\"ax\"\n"
+        ".p2align 2\n"
+        ".globl malum_usb2_copy_back_call\n"
+        "malum_usb2_copy_back_call:\n"
+        "  stp x29, x30, [sp, #-32]!\n"
+        "  mov x29, sp\n"
+        "  stp x2, x17, [sp, #16]\n"
+        "  mov x0, x20\n"
+        "  mov x1, x21\n"
+        "  bl malum_usb2_copy_back\n"
+        "  mov w3, w0\n"
+        "  ldp x2, x17, [sp, #16]\n"
+        "  ldp x29, x30, [sp], #32\n"
+        "  ret\n"
+        ".popsection\n");
 
 bool start(uint64_t pool) noexcept {
     if (pool % 0x4000u != 0u || pool == 0u || pool + USB2_POOL_BYTES > 0xf0000000ULL) {

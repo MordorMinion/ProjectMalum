@@ -15,7 +15,8 @@ the result into [bringup-log.md](bringup-log.md).
 - [ ] Each USB 3 port (blue): keyboard, mouse, a stick (copy a large file there and back), sound.
 - [ ] Each USB 2 port (black or white, a driver of its own, see [malum-usb2](../../malum-usb2/README.md)): first a stick directly in
       the port, then a keyboard and a mouse directly, then a hub with those at it. `/var/log/malum_usb2d.log` says what it saw,
-      as "port 1: reset, 480 Mbit/s". No sound and no cameras there yet.
+      as "port 1: reset, 480 Mbit/s". Then a USB headset or sound card
+      (play and record; macOS asks for the microphone) and a webcam (Photo Booth), directly and at the hub.
 - [ ] The USB-C port.
 
 **Other**

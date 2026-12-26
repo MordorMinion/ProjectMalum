@@ -1,7 +1,9 @@
-/* In place of hcd.c, ehci.c, ohci.c and port.c: a port with a hub, and at that a disk in memory (480 Mbit/s) and a keyboard
- * (1.5 Mbit/s). malum_usb2d built with this shows Apple's USB stack devices that do not exist, to test all but the hardware.
- * The keyboard presses and releases the shift key once a second. The second port stays empty. SIGUSR1 pulls the hub out and plugs
- * it in again.
+/* In place of hcd.c, ehci.c, ohci.c and port.c: a port with a hub, and at that a disk in memory (480 Mbit/s), a keyboard
+ * (1.5 Mbit/s), a headset (12 Mbit/s) and a source of data like a camera (480 Mbit/s). malum_usb2d built with this shows
+ * Apple's USB stack devices that do not exist, to test all but the hardware. The second port stays empty.
+ * The keyboard presses and releases the shift key once a second. SIGUSR1 pulls the hub out and plugs it in again. The headset
+ * writes what is played to /tmp/usb2.pcm (48000 samples a second, two sides, 16 bits), and its microphone hears a tone of
+ * 1000 Hz (headset.c). What the source sends tells its place in time (source.m).
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent */
 #include <signal.h>
@@ -13,7 +15,7 @@
 #include "../port.h"
 
 enum { STALL = -1, WAIT = -2 };
-enum { HUB, DISK, KEYBOARD, NONE };
+enum { HUB, DISK, KEYBOARD, HEADSET, SOURCE, NONE };
 
 struct pretended {
     bool there, enabled; /* its port */
@@ -23,7 +25,8 @@ struct pretended {
     uint32_t left;
     uint8_t scratch[64], next_address;
 };
-static struct pretended device[NONE] = {{.speed = HCD_HIGH}, {.speed = HCD_HIGH}, {.speed = HCD_LOW}};
+static struct pretended device[NONE] = {
+    {.speed = HCD_HIGH}, {.speed = HCD_HIGH}, {.speed = HCD_LOW}, {.speed = HCD_FULL}, {.speed = HCD_HIGH}};
 static struct hcd_pipe *pipes;
 static uint8_t *blocks;
 #define BLOCKS 65536u /* 32 MiB */
@@ -44,6 +47,8 @@ static const uint8_t kDevice[NONE][18] = {
     {18, 1, 0, 2, 9, 0, 1, 64, 0x09, 0x12, 1, 0, 0, 1, 0, 1, 0, 1},
     {18, 1, 0, 2, 0, 0, 0, 64, 0x09, 0x12, 2, 0, 0, 1, 1, 2, 3, 1},
     {18, 1, 0x10, 1, 0, 0, 0, 8, 0x09, 0x12, 3, 0, 0, 1, 1, 4, 0, 1},
+    {18, 1, 0x10, 1, 0, 0, 0, 64, 0x09, 0x12, 4, 0, 0, 1, 1, 5, 0, 1},
+    {18, 1, 0, 2, 0, 0, 0, 64, 0x09, 0x12, 5, 0, 0, 1, 1, 6, 0, 1},
 };
 static const uint8_t kHub[] = {9, 2, 25, 0, 1, 1, 0, 0xe0, 0, 9, 4, 0, 0,
                                1, 9, 0,  0, 0, 7, 5, 0x81, 3, 1, 0, 9};
@@ -56,18 +61,52 @@ static const uint8_t kReport[] = {5,    1, 9,    6, 0xa1, 1,    5,    7, 0x19, 0
 static const uint8_t kKeyboard[] = {9, 2, 34, 0,    1, 1, 0,    0xa0, 50, 9, 4, 0,    0,
                                     1, 3, 1,  1,    0, 9, 0x21, 0x11, 1,  0, 1, 0x22, sizeof kReport,
                                     0, 7, 5,  0x81, 3, 8, 0,    10};
+/* USB audio 1.0: from the host to a loudspeaker with mute and volume, and from a microphone to the host */
+static const uint8_t
+    kHeadset
+        [] =
+            {
+                9,  2,    184, 0, 3,  1,  0,    0x80, 50, /* configuration */
+                9,  4,    0,   0, 0,  1,  1,    0,    0,  /* control */
+                10, 0x24, 1,   0, 1,  62, 0,    2,    1,  2, 12,   0x24, 2, 1,   1, 1, 0,  2,
+                3,  0,    0,   0,                                     /* terminal 1: what is played */
+                10, 0x24, 6,   2, 1,  1,  3,    0,    0,  0,          /* unit 2: mute, volume */
+                9,  0x24, 3,   3, 1,  3,  0,    2,    0,              /* terminal 3: a loudspeaker */
+                12, 0x24, 2,   4, 1,  2,  0,    1,    0,  0, 0,    0, /* terminal 4: a microphone */
+                9,  0x24, 3,   5, 1,  1,  0,    4,    0,              /* terminal 5: what is recorded */
+                9,  4,    1,   0, 0,  1,  2,    0,    0,              /* nothing is played */
+                9,  4,    1,   1, 1,  1,  2,    0,    0,  7, 0x24, 1,    1, 1,   1, 0, 11, 0x24,
+                2,  1,    2,   2, 16, 1,  0x80, 0xbb, 0,  9, 5,    1,    9, 192, 0, 1, 0,  0,
+                7,  0x25, 1,   0, 0,  0,  0,    9,    4,  2, 0,    0,    1, 2,   0, 0, /* nothing is recorded */
+                9,  4,    2,   1, 1,  1,  2,    0,    0,  7, 0x24, 1,    5, 1,   1, 0, 11, 0x24,
+                2,  1,    1,   2, 16, 1,  0x80, 0xbb, 0,  9, 5,    0x82, 5, 98,  0, 1, 0,  0,
+                7,  0x25, 1,   0, 0,  0,  0,
+};
+/* As cameras do it: nothing at first, then 3 packets of 1024 bytes in each eighth of a frame. It is of no class. */
+static const uint8_t kSource[] = {9, 2, 34, 0, 1, 1, 0,    0x80, 50, 9, 4, 0, 0,    0, 0xff, 0,    0,
+                                  0, 9, 4,  0, 1, 1, 0xff, 0,    0,  0, 7, 5, 0x81, 5, 0,    0x14, 1};
 static const struct {
     const uint8_t *data;
     uint8_t size;
-} kConfiguration[NONE] = {{kHub, sizeof kHub}, {kDisk, sizeof kDisk}, {kKeyboard, sizeof kKeyboard}};
-static const uint8_t kHubDescriptor[] = {9, 0x29, 2, 0xe0, 0, 50, 0, 0, 0xff};
+} kConfiguration[NONE] = {{kHub, sizeof kHub},
+                          {kDisk, sizeof kDisk},
+                          {kKeyboard, sizeof kKeyboard},
+                          {kHeadset, sizeof kHeadset},
+                          {kSource, sizeof kSource}};
+static const uint8_t kHubDescriptor[] = {9, 0x29, 4, 0xe0, 0, 50, 0, 0, 0xff};
 
 /* 0, or STALL */
 static int request(unsigned n) {
     struct pretended *d = &device[n];
     const uint8_t *s = d->setup;
     const unsigned value = s[2] | s[3] << 8, index = s[4] | s[5] << 8;
-    static const char *const kText[] = {"", "Malum", "Pretended Disk", "0123456789AB", "Pretended Keyboard"};
+    static const char *const kText[] = {"",
+                                        "Malum",
+                                        "Pretended Disk",
+                                        "0123456789AB",
+                                        "Pretended Keyboard",
+                                        "Pretended Headset",
+                                        "Pretended Source"};
     d->answer = d->scratch;
     d->left = 0;
     memset(d->scratch, 0, sizeof d->scratch);
@@ -80,7 +119,7 @@ static int request(unsigned n) {
             d->answer = kConfiguration[n].data, d->left = kConfiguration[n].size;
         else if (s[3] == 0x22 && n == KEYBOARD)
             d->answer = kReport, d->left = sizeof kReport;
-        else if (s[3] == 3 && s[2] < 5) {
+        else if (s[3] == 3 && s[2] < 7) {
             const char *text = kText[s[2]];
             uint32_t size = 2;
             if (!s[2]) d->scratch[2] = 9, d->scratch[3] = 4, size = 4;
@@ -111,6 +150,16 @@ static int request(unsigned n) {
     case 0x210b:
     case 0x2109:
         return n == KEYBOARD ? 0 : STALL;
+    case 0x2101: /* headset: mute and volume, now, least, most, step */
+        return n == HEADSET ? 0 : STALL;
+    case 0xa181:
+    case 0xa182:
+    case 0xa183:
+    case 0xa184:
+        if (n != HEADSET) return STALL;
+        d->left = s[3] == 1 ? 1 : 2;
+        d->scratch[1] = s[3] == 1 ? 0 : s[1] == 0x82 ? 0xc0 : s[1] == 0x84 ? 1 : 0;
+        return 0;
     case 0xa006:
         d->answer = kHubDescriptor, d->left = sizeof kHubDescriptor;
         return n == HUB ? 0 : STALL;
@@ -118,20 +167,22 @@ static int request(unsigned n) {
         d->left = 4;
         return n == HUB ? 0 : STALL;
     case 0xa300: /* a port's state */
-        if (n != HUB || !index || index > 2) return STALL;
+        if (n != HUB || !index || index >= NONE) return STALL;
         d->scratch[0] = 1u | (device[index].enabled ? 2u : 0u);
-        d->scratch[1] = 1u | (device[index].speed == HCD_LOW ? 2u : 4u);
+        d->scratch[1] = 1u | (device[index].speed == HCD_LOW    ? 2u
+                              : device[index].speed == HCD_HIGH ? 4u
+                                                                : 0u);
         d->scratch[2] = device[index].changes;
         d->left = 4;
         return 0;
     case 0x2303:
-        if (n != HUB || !index || index > 2) return STALL;
+        if (n != HUB || !index || index >= NONE) return STALL;
         if (value == 8 && !device[index].there) device[index].there = true, device[index].changes |= 1;
         if (value == 4)
             device[index].enabled = true, device[index].address = 0, device[index].changes |= 0x10;
         return 0;
     case 0x2301:
-        if (n != HUB || !index || index > 2) return STALL;
+        if (n != HUB || !index || index >= NONE) return STALL;
         if (value >= 16) device[index].changes &= (uint8_t)~(1u << (value - 16));
         if (value == 1) device[index].enabled = false;
         return 0;
@@ -253,7 +304,8 @@ static int act(struct hcd_pipe *p) {
         }
     }
     if (n == HUB) {
-        const uint8_t bits = (uint8_t)((device[1].changes ? 2 : 0) | (device[2].changes ? 4 : 0));
+        const uint8_t bits = (uint8_t)((device[1].changes ? 2 : 0) | (device[2].changes ? 4 : 0) |
+                                       (device[3].changes ? 8 : 0) | (device[4].changes ? 16 : 0));
         if (!bits) return WAIT;
         p->data[0] = bits;
         return 1;
@@ -275,9 +327,69 @@ static int act(struct hcd_pipe *p) {
     return disk_command(p->data, p->length);
 }
 
+/* ---- the headset's packets: each for its frame ---- */
+uint32_t hcd_packet_interval(const struct hcd_pipe *pipe) {
+    return 1u << (pipe->config.interval ? pipe->config.interval - 1 : 0);
+}
+bool hcd_packet(struct hcd_pipe *pipe, uint64_t frame, uint8_t part, void *data, uint32_t length,
+                hcd_done call, void *context) {
+    const uint64_t now = hcd_frame(pipe->hcd);
+    if (pipe->count == HCD_PACKETS || frame > now + HCD_FRAMES - 2u) return false;
+    pipe->packets[(pipe->oldest + pipe->count++) % HCD_PACKETS] =
+        (struct hcd_packet){data, length, frame, part, frame <= now, call, context};
+    return pipe->active = true;
+}
+static void packets(struct hcd_pipe *p) {
+    static FILE *file;
+    static uint64_t expected[2];
+    static unsigned count[2], late[2], gaps[2];
+    static uint32_t sample;
+    static const int16_t kTone[48] = {
+        0,      1566,   3106,   4592,   6000,   7305,  8485,  9520,  10392,  11087,  11591,  11897,
+        12000,  11897,  11591,  11087,  10392,  9520,  8485,  7305,  6000,   4592,   3106,   1566,
+        0,      -1566,  -3106,  -4592,  -6000,  -7305, -8485, -9520, -10392, -11087, -11591, -11897,
+        -12000, -11897, -11591, -11087, -10392, -9520, -8485, -7305, -6000,  -4592,  -3106,  -1566};
+    const unsigned in = p->config.in;
+    while (p->count && (p->packets[p->oldest].late || p->packets[p->oldest].frame < hcd_frame(p->hcd))) {
+        const struct hcd_packet q = p->packets[p->oldest];
+        uint32_t length = q.length;
+        if (p->config.speed == HCD_HIGH) {
+            const uint64_t place = q.frame * 8u + q.part;
+            const uint32_t have = 3072u - (uint32_t)(place % 100u) * 8u;
+            if (length > have) length = have;
+            for (uint32_t i = 0; !q.late && i < length / 8u; i++)
+                ((uint64_t *)(void *)q.data)[i] = place + ((uint64_t)i << 48);
+            p->oldest = (p->oldest + 1u) % HCD_PACKETS;
+            p->active = --p->count != 0;
+            q.call(q.context, q.late ? HCD_MISSED : HCD_OK, q.late ? 0 : length);
+            continue;
+        }
+        if (!q.late && in) {
+            length = q.length < 96 ? q.length : 96;
+            for (uint32_t i = 0; i < length / 2u; i++)
+                ((int16_t *)(void *)q.data)[i] = kTone[sample++ % 48u];
+        } else if (!q.late) {
+            if (!file) file = fopen("/tmp/usb2.pcm", "wb");
+            if (file) fwrite(q.data, 1, length, file);
+        }
+        late[in] += q.late;
+        gaps[in] += expected[in] && q.frame != expected[in];
+        expected[in] = q.frame + 1u;
+        if (++count[in] % 1000u == 0) {
+            printf("pretend: headset %s %u packets, %u late, %u gaps\n", in ? "sent" : "got", count[in],
+                   late[in], gaps[in]);
+            if (file) fflush(file);
+        }
+        p->oldest = (p->oldest + 1u) % HCD_PACKETS;
+        p->active = --p->count != 0;
+        q.call(q.context, q.late ? HCD_MISSED : HCD_OK, q.late ? 0 : length);
+    }
+}
+
 struct hcd_pipe *hcd_open(struct hcd *hcd, const struct hcd_config *config) {
-    if (config->type == HCD_ISOCHRONOUS || !config->max_packet) return NULL;
+    if (!config->max_packet) return NULL;
     struct hcd_pipe *p = calloc(1, sizeof *p);
+    if (config->type == HCD_ISOCHRONOUS) p->packets = calloc(HCD_PACKETS, sizeof *p->packets);
     p->hcd = hcd, p->config = *config, p->next = pipes;
     return hcd->pipes = pipes = p;
 }
@@ -288,6 +400,7 @@ void hcd_close(struct hcd_pipe *pipe) {
             break;
         }
     pipe->hcd->pipes = pipes;
+    free(pipe->packets);
     free(pipe);
 }
 void hcd_submit(struct hcd_pipe *p, enum hcd_stage stage, void *data, uint32_t length, hcd_done call,
@@ -297,6 +410,7 @@ void hcd_submit(struct hcd_pipe *p, enum hcd_stage stage, void *data, uint32_t l
 }
 uint32_t hcd_cancel(struct hcd_pipe *p) {
     p->active = false;
+    p->count = p->oldest = 0;
     return 0;
 }
 void hcd_clear(struct hcd_pipe *pipe, bool toggle) {
@@ -311,6 +425,10 @@ unsigned hcd_poll(struct hcd *hcd) {
         next = p->next;
         if (!p->active) continue;
         active++;
+        if (p->packets) {
+            packets(p);
+            continue;
+        }
         const int n = act(p);
         if (n == WAIT) continue;
         p->active = false;
@@ -318,9 +436,14 @@ unsigned hcd_poll(struct hcd *hcd) {
     }
     return active;
 }
-uint64_t hcd_frame(struct hcd *hcd) {
+uint64_t hcd_eighth(struct hcd *hcd) {
+    struct timespec t;
     (void)hcd;
-    return now_ms();
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 8000u + (uint64_t)t.tv_nsec / 125000u;
+}
+uint64_t hcd_frame(struct hcd *hcd) {
+    return hcd_eighth(hcd) / 8u;
 }
 bool hcd_memory_init(struct hcd_memory *memory, void *va, uint32_t pa, uint32_t size) {
     (void)memory, (void)va, (void)pa, (void)size;

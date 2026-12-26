@@ -3,7 +3,8 @@
  * are plugged into the port itself (port.c). Nothing here knows macOS: malum_usb2d.m does, tests/ runs it on QEMU's
  * controllers.
  *
- * Everything runs on one thread. A pipe has one transfer at a time. The data goes through a buffer of the pipe, as programs'
+ * Everything runs on one thread. A pipe has one transfer at a time, an isochronous one a queue of packets, each for its own time.
+ * The data goes through a buffer of the pipe, as programs'
  * memory is out of the controllers' reach.
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent */
@@ -40,7 +41,7 @@ static inline void hcd_barrier(void) {
 enum hcd_speed { HCD_FULL, HCD_LOW, HCD_HIGH };                          /* as EHCI numbers them */
 enum hcd_type { HCD_CONTROL, HCD_ISOCHRONOUS, HCD_BULK, HCD_INTERRUPT }; /* as descriptors number them */
 enum hcd_stage { HCD_SETUP, HCD_OUT, HCD_IN, HCD_STATUS_OUT, HCD_STATUS_IN };
-enum hcd_status { HCD_OK, HCD_STALL, HCD_ERROR, HCD_BABBLE };
+enum hcd_status { HCD_OK, HCD_STALL, HCD_ERROR, HCD_BABBLE, HCD_MISSED /* a packet whose time was over */ };
 
 struct hcd_config {
     uint8_t address, endpoint, type, speed;
@@ -55,6 +56,19 @@ struct hcd;
 struct hcd_pipe;
 typedef void (*hcd_done)(void *context, enum hcd_status status, uint32_t length);
 
+/* One of an isochronous pipe: for a frame, and at high speed one of its eight parts */
+struct hcd_packet {
+    uint8_t *data;
+    uint32_t length;
+    uint64_t frame;
+    uint8_t part;
+    bool late;
+    hcd_done call;
+    void *context;
+};
+#define HCD_FRAMES 32u /* how far ahead packets can be queued */
+#define HCD_PACKETS (8u * HCD_FRAMES)
+
 struct hcd_ops {
     bool (*open)(struct hcd_pipe *pipe);
     void (*close)(struct hcd_pipe *pipe);
@@ -68,6 +82,13 @@ struct hcd_ops {
     void (*update)(struct hcd_pipe *pipe);             /* its config has changed */
     void (*finish)(struct hcd *hcd);                   /* before pipes are polled; may be null */
     uint32_t (*frame)(struct hcd *hcd);                /* its counter: 11 bits or more */
+    uint32_t (*eighth)(struct hcd *hcd);               /* that in eighths; may be null */
+    /* Isochronous pipes. The packet's data is in the pipe's buffer, at packet_offset(). */
+    void (*packet)(struct hcd_pipe *pipe, const struct hcd_packet *packet);
+    /* Is that packet, the oldest, over? */
+    bool (*packet_over)(struct hcd_pipe *pipe, const struct hcd_packet *packet, enum hcd_status *status,
+                        uint32_t *length);
+    void (*packets_stop)(struct hcd_pipe *pipe);
 };
 
 struct hcd_pipe {
@@ -84,9 +105,12 @@ struct hcd_pipe {
     /* the controller's part */
     uint8_t *buffer;
     uint32_t buffer_pa, buffer_size;
-    void *head, *item[17];
+    void *head, *item[HCD_FRAMES + 1u];
     uint32_t items, first, level, phase, chunk_items;
     bool linked;
+    /* isochronous: the queue, and how many bytes of the buffer a packet and a frame have */
+    struct hcd_packet *packets;
+    uint32_t oldest, count, packet_bytes, frame_bytes;
 };
 
 struct hcd {
@@ -113,15 +137,27 @@ void hcd_submit(struct hcd_pipe *pipe, enum hcd_stage stage, void *data, uint32_
                 void *context);
 /* Without a call. Returns the length that was done. */
 uint32_t hcd_cancel(struct hcd_pipe *pipe);
+/* A packet of an isochronous pipe, in the order of their times. They end in that order, by hcd_poll(). False: the queue is
+ * full, or the time is more than HCD_FRAMES - 2 ahead. */
+bool hcd_packet(struct hcd_pipe *pipe, uint64_t frame, uint8_t part, void *data, uint32_t length,
+                hcd_done call, void *context);
+/* How many frames, or at high speed eighths of one, are from one packet to the next */
+uint32_t hcd_packet_interval(const struct hcd_pipe *pipe);
 void hcd_clear(struct hcd_pipe *pipe, bool toggle);
 void hcd_update(struct hcd_pipe *pipe, const struct hcd_config *config);
 /* Looks after all transfers. Returns how many are under way. */
 unsigned hcd_poll(struct hcd *hcd);
 /* Milliseconds since the start; call it at least once a second */
 uint64_t hcd_frame(struct hcd *hcd);
+/* The same in eighths, which only EHCI counts */
+uint64_t hcd_eighth(struct hcd *hcd);
 
 /* What ehci.c and ohci.c share: where in the tree of 63 lists a pipe belongs that is due every `frames`. The least busy phase. */
 void hcd_place(struct hcd *hcd, struct hcd_pipe *pipe, uint32_t frames);
+/* Where a packet is in its pipe's buffer: that of a frame has room for all eight parts */
+static inline uint32_t hcd_packet_offset(const struct hcd_pipe *pipe, const struct hcd_packet *packet) {
+    return (uint32_t)(packet->frame % HCD_FRAMES) * pipe->frame_bytes + packet->part * pipe->packet_bytes;
+}
 static inline uint32_t hcd_node(uint32_t level,
                                 uint32_t phase) { /* level 5: every 32nd frame ... 0: every frame */
     return (1u << level) - 1u + phase;

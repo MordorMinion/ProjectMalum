@@ -22,6 +22,9 @@ STR_X1_X19_80 = 0xF9002A61  # setSpecification: fOutSeg = outSegFunc
 LDR_X9_X0_80 = 0xF9402809  # prepare: reads fOutSeg
 LDR_W8_X19_168 = 0xB940AA68  # resolveLegacyInterrupts: reads IOPCIDevice::space
 LDR_X19_X0_96, LDR_W24_X0_32, TBZ_W24_8 = 0xF9403013, 0xB9402018, 0x36400018
+BL = 1 << 31  # the bit that makes a `bl` of a `b`
+LDR_W3_X20_124 = 0xB9407E83  # AppleUSBUserHCIRequest::finish: the number of bytes that it copies
+MOV_W22_28, STR_W22_X19_120 = 0x52800396, 0xB9007A76
 LDR_X0_X0_96, LDRB_W8_X19_56, LDR_X8_X20_144 = 0xF9403000, 0x3940E268, 0xF9404A88
 PERFORM_OPERATION = "__ZN18IOMemoryDescriptor16performOperationEjyy"
 # performOperation's kIOMemoryIncoherentIOFlush/Store path: `cmp w1, #2; b.ne; dsb sy; mov w0, #0`.
@@ -112,14 +115,24 @@ class WordPatch:
 
 
 @dataclass(frozen=True)
+class CallPatch:
+    function: str
+    old: int  # becomes a call; occurs once in the function
+    hook: str  # kext symbol
+
+
+@dataclass(frozen=True)
 class Board:
     branches: tuple[BranchPatch, ...]
     gots: tuple[GotPatch, ...]
     words: tuple[WordPatch, ...] = ()
+    calls: tuple[CallPatch, ...] = ()
 
 
 RP1 = Board(BRANCH_PATCHES, GOT_PATCHES)
 
+USER_FINISH = "__ZN22AppleUSBUserHCIRequest6finishEi"
+USER_UPDATE = "__ZN22AppleUSBUserHCIRequest6updateEPK18IOUSBHostCIMessage"
 ALLOCATE_COMMAND = "__ZN23AppleUSBXHCIRequestPool18allocateDMACommandEv"
 XHCI_START = "__ZN12AppleUSBXHCI5startEP9IOService"
 REQUEST_PREPARE = "__ZN19AppleUSBXHCIRequest7prepareEv"
@@ -168,6 +181,9 @@ RK3588 = Board(
         WordPatch(ISOCHRONOUS_PREPARE, *_target_word(11, 2)),
         WordPatch(SPARSE_PREPARE, *_target_word(11, 1)),
     ),
+    # Controllers whose driver is a program (malum-usb2) use a buffer in between, and finish() copies as many bytes back as
+    # update() has counted, which does not count those of isochronous transfers: the hook copies them (usb2_rk3588.cpp).
+    calls=(CallPatch(USER_FINISH, LDR_W3_X20_124, "malum_usb2_copy_back_call"),),
 )
 
 
@@ -322,6 +338,29 @@ def check_command_layout(kc: bytes, syms: dict[str, int]) -> None:
         raise RuntimeError("AppleUSBXHCIRequestPool's or AppleUSBHostControllerDMACommand's layout is not the expected one")
 
 
+def check_user_request_layout(kc: bytes, syms: dict[str, int]) -> None:
+    """malum_usb2_copy_back() reads the number of packets that are over at +120 of AppleUSBUserHCIRequest, and a list of
+    IOUSBHostIsochronousTransaction with 28 bytes each: so does update()."""
+    words = [u32(kc, syms[USER_UPDATE] + i) for i in range(0, 0x800, 4)]
+    if MOV_W22_28 not in words or STR_W22_X19_120 not in words:
+        raise RuntimeError("AppleUSBUserHCIRequest's layout is not the expected one")
+
+
+def place_call(kc: bytearray, ref: bytes, syms: dict[str, int], p: CallPatch, hook: int, rx_lo: int, rx_hi: int) -> str:
+    start = syms[p.function]
+    # Found in the unmodified kernelcache, so that it can be applied again.
+    sites = [va for va in range(start, function_end(syms, start), 4) if u32(ref, va) == p.old]
+    if len(sites) != 1:
+        raise RuntimeError(f"{p.function}: expected one {p.old:#010x}, found {len(sites)}")
+    site = sites[0]
+    cur = u32(kc, site)
+    prior = b_target(site, cur & ~BL) if cur & BL else None
+    if cur != p.old and not (prior is not None and rx_lo <= prior < rx_hi):
+        raise RuntimeError(f"unexpected instruction {cur:#010x} at {site:#x}")
+    struct.pack_into("<I", kc, site - VIRT_BASE, enc_b(site, hook) | BL)
+    return f"bl {site:#x} -> {p.hook}"
+
+
 def apply(kc: bytearray, ref: bytes, syms: dict[str, int], set_spec: int, kext_syms: dict[str, int],
           rx_lo: int, rx_hi: int, board: Board = RP1) -> list[str]:
     """Patch kc in place. ref is the unmodified reference kernelcache, used for the layout check."""
@@ -331,6 +370,7 @@ def apply(kc: bytearray, ref: bytes, syms: dict[str, int], set_spec: int, kext_s
     if board.words:
         check_descriptor_layout(ref, syms["__ZN24IOBufferMemoryDescriptor4freeEv"])
         check_command_layout(ref, syms)
+        check_user_request_layout(ref, syms)
     log: list[str] = []
 
     for p in board.branches:
@@ -365,5 +405,7 @@ def apply(kc: bytearray, ref: bytes, syms: dict[str, int], set_spec: int, kext_s
                 raise RuntimeError(f"unexpected instructions at {va:#x}")
             struct.pack_into(form, kc, va - VIRT_BASE, *p.new)
             log.append(f"{p.new[-1]:#010x} at {va:#x}")
+    for p in board.calls:
+        log.append(place_call(kc, ref, syms, p, kext_syms[p.hook], rx_lo, rx_hi))
     log.extend(widen_barriers(kc, syms))
     return log

@@ -76,15 +76,29 @@ static void go_on(struct hcd_pipe *pipe) {
 }
 
 struct hcd_pipe *hcd_open(struct hcd *hcd, const struct hcd_config *config) {
-    if (config->max_packet == 0 || config->type == HCD_ISOCHRONOUS) return NULL;
+    const bool timed = config->type == HCD_ISOCHRONOUS;
+    if (config->max_packet == 0) return NULL;
     struct hcd_pipe *pipe = calloc(1, sizeof *pipe);
     if (!pipe) return NULL;
     pipe->hcd = hcd;
     pipe->config = *config;
     pipe->buffer_size = config->type == HCD_BULK ? 65536u : 4096u;
+    if (timed) {
+        const bool high = config->speed == HCD_HIGH;
+        pipe->packet_bytes =
+            (config->max_packet * (uint32_t)(high && config->mult ? config->mult : 1) + 7u) & ~7u;
+        pipe->frame_bytes = (pipe->packet_bytes * (high ? 8u : 1u) + 4095u) & ~4095u;
+        pipe->buffer_size = pipe->frame_bytes * HCD_FRAMES;
+        pipe->packets = calloc(HCD_PACKETS, sizeof *pipe->packets);
+        if (!pipe->packets) {
+            free(pipe);
+            return NULL;
+        }
+    }
     pipe->buffer = hcd_alloc(hcd->memory, pipe->buffer_size);
     if (!pipe->buffer || !hcd->ops->open(pipe)) {
         hcd_free(hcd->memory, pipe->buffer, pipe->buffer_size);
+        free(pipe->packets);
         free(pipe);
         return NULL;
     }
@@ -105,6 +119,7 @@ void hcd_close(struct hcd_pipe *pipe) {
             break;
         }
     hcd_free(hcd->memory, pipe->buffer, pipe->buffer_size);
+    free(pipe->packets);
     free(pipe);
 }
 
@@ -120,8 +135,55 @@ void hcd_submit(struct hcd_pipe *pipe, enum hcd_stage stage, void *data, uint32_
     go_on(pipe);
 }
 
+uint32_t hcd_packet_interval(const struct hcd_pipe *pipe) {
+    const uint8_t n = pipe->config.interval;
+    return 1u << (n == 0 ? 0 : n > 16 ? 15 : n - 1);
+}
+
+bool hcd_packet(struct hcd_pipe *pipe, uint64_t frame, uint8_t part, void *data, uint32_t length,
+                hcd_done call, void *context) {
+    const uint64_t now = hcd_frame(pipe->hcd);
+    if (pipe->count == HCD_PACKETS || frame > now + HCD_FRAMES - 2u) return false;
+    struct hcd_packet *p = &pipe->packets[(pipe->oldest + pipe->count) % HCD_PACKETS];
+    *p = (struct hcd_packet){.data = data,
+                             .length = length < pipe->packet_bytes ? length : pipe->packet_bytes,
+                             .frame = frame,
+                             .part = part,
+                             .late = frame <= now, /* the controller may have read the present frame's list */
+                             .call = call,
+                             .context = context};
+    pipe->count++;
+    pipe->active = true;
+    if (p->late) return true;
+    if (!pipe->config.in) to_controller(pipe->buffer + hcd_packet_offset(pipe, p), data, p->length);
+    pipe->hcd->ops->packet(pipe, p);
+    return true;
+}
+
+static void poll_packets(struct hcd_pipe *pipe) {
+    /* a packet's end makes the program queue another one, which can be late already: not for ever */
+    for (unsigned n = 0; pipe->count && n < 2u * HCD_PACKETS; n++) {
+        const struct hcd_packet p = pipe->packets[pipe->oldest];
+        enum hcd_status status = HCD_MISSED;
+        uint32_t length = 0;
+        if (!p.late && !pipe->hcd->ops->packet_over(pipe, &p, &status, &length)) return;
+        if (length > p.length) length = p.length;
+        if (pipe->config.in && length)
+            from_controller(p.data, pipe->buffer + hcd_packet_offset(pipe, &p), length);
+        pipe->oldest = (pipe->oldest + 1u) % HCD_PACKETS;
+        pipe->active = --pipe->count != 0;
+        p.call(p.context, status, length);
+    }
+}
+
 uint32_t hcd_cancel(struct hcd_pipe *pipe) {
     if (!pipe->active) return 0;
+    if (pipe->packets) {
+        pipe->hcd->ops->packets_stop(pipe);
+        pipe->count = pipe->oldest = 0;
+        pipe->active = false;
+        return 0;
+    }
     const uint32_t part = pipe->hcd->ops->stop(pipe);
     if (part && pipe->stage == HCD_IN) from_controller(pipe->data + pipe->done, pipe->buffer, part);
     pipe->active = false;
@@ -147,6 +209,10 @@ unsigned hcd_poll(struct hcd *hcd) {
         enum hcd_status status = HCD_OK;
         uint32_t length = 0;
         active++;
+        if (pipe->packets) {
+            poll_packets(pipe);
+            continue;
+        }
         if (!hcd->ops->poll(pipe, &status, &length)) continue;
         if (length > pipe->chunk) length = pipe->chunk;
         if (length && pipe->stage == HCD_IN) from_controller(pipe->data + pipe->done, pipe->buffer, length);
@@ -180,4 +246,11 @@ uint64_t hcd_frame(struct hcd *hcd) {
     const uint64_t now = hcd->ops->frame(hcd) & 0x7ffu;
     hcd->frame += (now - hcd->frame) & 0x7ffu;
     return hcd->frame;
+}
+
+uint64_t hcd_eighth(struct hcd *hcd) {
+    if (!hcd->ops->eighth) return hcd_frame(hcd) * 8u;
+    const uint32_t now = hcd->ops->eighth(hcd); /* read once: it goes on */
+    hcd->frame += (now / 8u - hcd->frame) & 0x7ffu;
+    return hcd->frame * 8u + now % 8u;
 }

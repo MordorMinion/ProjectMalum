@@ -18,7 +18,9 @@
 #include "usb2_uapi.h"
 
 static bool verbose;
-#define LOG(...) (printf("%.4f ", (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9), printf(__VA_ARGS__), putchar('\n'))
+#define LOG(...)                                                                                             \
+    (printf("%.4f ", (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9), printf(__VA_ARGS__),            \
+     putchar('\n'))
 #define TALK(...) (verbose ? (void)LOG(__VA_ARGS__) : (void)0)
 
 void hcd_delay_us(uint32_t us) {
@@ -50,6 +52,11 @@ void hcd_delay_us(uint32_t us) {
     struct hcd_pipe *pipe;
     const IOUSBHostCIMessage *current; /* what is on the way */
     uint8_t setup[8];
+    /* Isochronous: the next message that is not queued yet, the time of the last one that is, in frames or eighths, and how the
+     * controller's frames are numbered for macOS, which knows those of EHCI only. */
+    const IOUSBHostCIMessage *ahead;
+    uint64_t last;
+    int64_t shift;
 }
 - (void)pump;
 - (void)finished:(enum hcd_status)status length:(uint32_t)length;
@@ -64,7 +71,9 @@ void hcd_delay_us(uint32_t us) {
     dispatch_queue_t queue;
     dispatch_source_t timer;
     uint64_t lookAt;
+    unsigned looks;
     NSMutableDictionary<NSNumber *, Device *> *devices;
+    NSMutableArray<Endpoint *> *timed; /* the isochronous ones */
 }
 - (void)soon;
 @end
@@ -77,12 +86,83 @@ static void finished(void *context, enum hcd_status status, uint32_t length) {
 
 @implementation Endpoint
 
+/* The oldest message that is not done. A queue is a ring, whose last message leads to the first: that is done by being looked at.
+ * nil: there is none, or the endpoint is to rest. */
+- (const IOUSBHostCIMessage *)oldest {
+    for (int links = 0; links < 4; links++) {
+        const IOUSBHostCIMessage *m = state.currentTransferMessage;
+        if (state.endpointState != IOUSBHostCIEndpointStateActive || !m ||
+            !(m->control & IOUSBHostCIMessageControlValid))
+            return NULL;
+        if ((m->control & IOUSBHostCIMessageControlType) != IOUSBHostCIMessageTypeLink) return m;
+        NSError *e = nil; /* no answer is wanted, so that it says it has sent none */
+        [state enqueueTransferCompletionForMessage:m
+                                            status:IOUSBHostCIMessageStatusSuccess
+                                    transferLength:0
+                                             error:&e];
+        if (state.currentTransferMessage == m) {
+            LOG("port %u: stands at a link: %s", bus->number, e.localizedDescription.UTF8String);
+            return NULL;
+        }
+    }
+    return NULL;
+}
+
+/* The present frame, as macOS counts them */
+- (uint64_t)frame {
+    return hcd_frame(pipe->hcd) + (uint64_t)shift;
+}
+
+/* Queue what has come for an isochronous pipe. macOS says for which frame each message is, by its last eight bits; at high speed
+ * there are several in a frame then, one after the other. The messages are looked at ahead of the state machine, which only
+ * knows the oldest. */
+- (void)pumpPackets {
+    if (state.endpointState != IOUSBHostCIEndpointStateActive) return;
+    if (!ahead) ahead = [self oldest];
+    const bool high = pipe->config.speed == HCD_HIGH;
+    const uint32_t step = hcd_packet_interval(pipe), parts = high ? 8 : 1;
+    while (ahead && ahead->control & IOUSBHostCIMessageControlValid) {
+        const uint32_t type = ahead->control & IOUSBHostCIMessageControlType;
+        if (type == IOUSBHostCIMessageTypeLink) {
+            ahead = (const IOUSBHostCIMessage *)(uintptr_t)ahead->data1;
+            continue;
+        }
+        if (type != IOUSBHostCIMessageTypeIsochronousTransfer) {
+            LOG("port %u: transfer of type %u at an isochronous endpoint", bus->number, type);
+            return;
+        }
+        const uint64_t now = [self frame];
+        uint64_t when = last + step;
+        if (ahead->control & IOUSBHostCIIsochronousTransferControlASAP) {
+            if (when / parts < now + 2) when = (now + 2) * parts;
+        } else {
+            const uint8_t wanted =
+                (uint8_t)((ahead->control & IOUSBHostCIIsochronousTransferControlFrameNumber) >>
+                          IOUSBHostCIIsochronousTransferControlFrameNumberPhase);
+            const uint64_t frame = now + (uint64_t)(int64_t)(int8_t)(uint8_t)(wanted - (uint8_t)now);
+            if (when / parts != frame) when = frame * parts;
+        }
+        if (!hcd_packet(pipe, when / parts - (uint64_t)shift, (uint8_t)(when % parts),
+                        (void *)(uintptr_t)ahead->data1,
+                        ahead->data0 & IOUSBHostCIIsochronousTransferData0Length, finished,
+                        (__bridge void *)self))
+            return; /* later: [Bus look] comes by again */
+        last = when;
+        ahead++;
+    }
+}
+
 /* Start the next transfer, if there is one and nothing is on its way. */
 - (void)pump {
-    const IOUSBHostCIMessage *m = state.currentTransferMessage;
-    if (current || !pipe || state.endpointState != IOUSBHostCIEndpointStateActive || !m ||
-        !(m->control & IOUSBHostCIMessageControlValid))
+    if (pipe && pipe->config.type == HCD_ISOCHRONOUS) {
+        const bool idle = !pipe->active;
+        [self pumpPackets];
+        if (idle && pipe->active) [bus soon];
         return;
+    }
+    if (current || !pipe) return;
+    const IOUSBHostCIMessage *m = [self oldest];
+    if (!m) return;
     const uint32_t type = m->control & IOUSBHostCIMessageControlType;
     const uint32_t length = m->data0 & IOUSBHostCINormalTransferData0Length;
     void *data = (void *)(uintptr_t)m->data1;
@@ -123,7 +203,8 @@ static void finished(void *context, enum hcd_status status, uint32_t length) {
 }
 
 - (void)finished:(enum hcd_status)status length:(uint32_t)length {
-    const IOUSBHostCIMessage *m = current;
+    const IOUSBHostCIMessage *m = pipe->config.type == HCD_ISOCHRONOUS ? [self oldest] : current;
+    if (!m) return; /* it was told to rest meanwhile */
     const uint32_t type = m->control & IOUSBHostCIMessageControlType;
     /* The speed of a device behind a hub is only in the hub's answer about the port: nobody else tells this program. */
     if (status == HCD_OK && type == IOUSBHostCIMessageTypeNormalTransfer && length >= 4 && setup[0] == 0xa3 &&
@@ -136,6 +217,7 @@ static void finished(void *context, enum hcd_status status, uint32_t length) {
         [HCD_STALL] = IOUSBHostCIMessageStatusStallError,
         [HCD_ERROR] = IOUSBHostCIMessageStatusTransactionError,
         [HCD_BABBLE] = IOUSBHostCIMessageStatusOverrunError,
+        [HCD_MISSED] = IOUSBHostCIMessageStatusMissedServiceError,
     };
     if (status != HCD_OK)
         TALK("port %u: device %lu endpoint 0x%lx: %s after %u bytes", bus->number, state.deviceAddress,
@@ -160,6 +242,12 @@ static void finished(void *context, enum hcd_status status, uint32_t length) {
 /* Nothing is on its way afterwards. `tell`: the kernel wants to know how far the last one came. */
 - (void)quiet:(BOOL)tell {
     const IOUSBHostCIMessage *m = current;
+    if (pipe &&
+        pipe->config.type == HCD_ISOCHRONOUS) { /* what was not over goes again, for its time or as missed */
+        (void)hcd_cancel(pipe);
+        ahead = NULL;
+        return;
+    }
     if (!m) return;
     const uint32_t length = hcd_cancel(pipe);
     current = NULL;
@@ -175,6 +263,7 @@ static void finished(void *context, enum hcd_status status, uint32_t length) {
 
 - (void)remove {
     [self quiet:NO];
+    [bus->timed removeObject:self];
     hcd_close(pipe);
     pipe = NULL;
 }
@@ -212,15 +301,38 @@ static uint32_t commandType(const IOUSBHostCIMessage *m) {
         return;
     }
     [s respondToCommand:m status:IOUSBHostCIMessageStatusSuccess error:&e];
+    if (commandType(m) == IOUSBHostCIMessageTypeControllerStart) [self tellFrame];
 }
 
-/* The number of the present frame, and when it began */
+/* A frame's number and when it began. macOS works out from two of these how long a frame is, and gives the controller up when that
+ * is off by more than 1 %. So it is measured where the count changes, within some microseconds. */
 - (void)frame:(uint64_t *)frame at:(uint64_t *)stamp {
     static mach_timebase_info_data_t base;
     if (!base.denom) mach_timebase_info(&base);
-    const uint32_t eighths = port.ehci.op[3] & 7u;
-    *frame = hcd_frame(&port.ehci);
-    *stamp = mach_absolute_time() - (uint64_t)eighths * 125000u * base.denom / base.numer;
+    const uint64_t eighth = 125000u * (uint64_t)base.denom / base.numer;
+    uint64_t count = 0, now = 0, before;
+    for (int attempt = 0; attempt < 20; attempt++) {
+        const uint64_t first = hcd_eighth(&port.ehci), begin = mach_absolute_time();
+        do {
+            before = mach_absolute_time();
+            count = hcd_eighth(&port.ehci);
+            now = mach_absolute_time();
+        } while (count == first && now - begin < 4 * eighth);
+        if (now - before < eighth / 20 && count == first + 1) break; /* else something came between */
+    }
+    *frame = count / 8;
+    *stamp = now - count % 8 * eighth;
+}
+
+/* The sound driver asks for the time of the frames before it has queued anything, and macOS then only knows what it was told. */
+- (void)tellFrame {
+    IOUSBHostCIControllerStateMachine *s = interface.controllerStateMachine;
+    if (s.controllerState != IOUSBHostCIControllerStateActive) return;
+    uint64_t frame, stamp;
+    NSError *e = nil;
+    [self frame:&frame at:&stamp];
+    if (![s enqueueUpdatedFrame:frame timestamp:stamp error:&e])
+        LOG("port %u: frame refused: %s", number, e.localizedDescription.UTF8String);
 }
 
 static IOUSBHostCIDeviceSpeed speedOf(enum hcd_speed speed) {
@@ -452,7 +564,11 @@ static struct hcd_config configOf(Device *d, uint8_t endpoint, const uint8_t *de
         p->pipe = hcd_open(port_hcd(&port), &c);
         TALK("port %u: device %u endpoint 0x%02x: type %u, %u bytes, interval %u%s", number, c.address,
              endpoint, c.type, c.max_packet, c.interval, p->pipe ? "" : ": not supported");
-        if (p->pipe) d->endpoints[@(endpoint)] = p;
+        if (p->pipe) {
+            d->endpoints[@(endpoint)] = p;
+            p->shift = (int64_t)(hcd_frame(&port.ehci) - hcd_frame(p->pipe->hcd));
+            if (c.type == HCD_ISOCHRONOUS) [timed addObject:p];
+        }
         [s respondToCommand:m
                      status:p->pipe ? IOUSBHostCIMessageStatusSuccess : IOUSBHostCIMessageStatusNoResources
                       error:&e];
@@ -484,6 +600,7 @@ static struct hcd_config configOf(Device *d, uint8_t endpoint, const uint8_t *de
         hcd_clear(p->pipe, m->data1 & IOUSBHostCIEndpointResetCommandData1ClearState);
         break;
     default: /* the next transfer is somewhere else: its state machine sees to that */
+        p->ahead = NULL;
         break;
     }
     [p->state respondToCommand:m status:IOUSBHostCIMessageStatusSuccess error:&e];
@@ -522,10 +639,13 @@ static struct hcd_config configOf(Device *d, uint8_t endpoint, const uint8_t *de
 
 - (void)look {
     const unsigned active = hcd_poll(&port.ehci) + (port.slow ? hcd_poll(&port.ohci) : 0);
+    for (Endpoint *p in timed)
+        [p pumpPackets]; /* a packet may have been too far ahead before */
     const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     if (now >= lookAt) {
         lookAt = now + 100 * NSEC_PER_MSEC;
         (void)hcd_frame(&port.ehci); /* it counts to 2048 only */
+        if (++looks % 10 == 0 && devices.count) [self tellFrame];
         NSError *e = nil;
         IOUSBHostCIPortStateMachine *s = [interface getPortStateMachineForPort:1 error:&e];
         if (s.powered) {
@@ -545,7 +665,9 @@ static struct hcd_config configOf(Device *d, uint8_t endpoint, const uint8_t *de
             const struct hcd_config *c = &p->config;
             const uint8_t n = c->interval ? c->interval : 1;
             const uint64_t eighths = c->speed == HCD_HIGH ? 1u << ((n > 16 ? 16 : n) - 1) : 8u * n;
-            const uint64_t wait = c->type != HCD_INTERRUPT ? 100 * NSEC_PER_USEC : eighths * 62500u;
+            const uint64_t wait = c->type == HCD_ISOCHRONOUS ? NSEC_PER_MSEC
+                                  : c->type != HCD_INTERRUPT ? 100 * NSEC_PER_USEC
+                                                             : eighths * 62500u;
             if (p->active && wait < next) next = wait > 100 * NSEC_PER_USEC ? wait : 100 * NSEC_PER_USEC;
         }
     [self after:next];
@@ -558,6 +680,7 @@ static struct hcd_config configOf(Device *d, uint8_t endpoint, const uint8_t *de
                       size:(uint32_t)size {
     if (!hcd_memory_init(&memory, va, pa, size) || !port_start(&port, ehci, ohci, 0, &memory)) return NO;
     devices = [NSMutableDictionary new];
+    timed = [NSMutableArray new];
     queue = dispatch_queue_create("usb2", dispatch_queue_attr_make_with_qos_class(
                                               DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
     const IOUSBHostCIMessage capabilities[] = {
@@ -571,27 +694,32 @@ static struct hcd_config configOf(Device *d, uint8_t endpoint, const uint8_t *de
                     1u << IOUSBHostCIPortCapabilitiesMessageControlPortNumberPhase, /* type A */
          .data0 = 500u / 8u},
     };
+    NSData *described = [NSData dataWithBytes:capabilities length:sizeof capabilities];
     timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, DISPATCH_TIMER_STRICT, queue);
     __unsafe_unretained Bus *me = self; /* they all live as long as the program */
     dispatch_source_set_event_handler(timer, ^{
       [me look];
     });
-    NSError *e = nil;
-    interface = [[IOUSBHostControllerInterface alloc]
-        initWithCapabilities:[NSData dataWithBytes:capabilities length:sizeof capabilities]
-        queue:queue
-        interruptRateHz:0
-        error:&e
-        commandHandler:^(IOUSBHostControllerInterface *_, IOUSBHostCIMessage m) {
-          [me command:m];
-        }
-        doorbellHandler:^(IOUSBHostControllerInterface *_, IOUSBHostCIDoorbell *bells, uint32_t count) {
-          for (uint32_t i = 0; i < count; i++)
-              [me doorbell:bells[i]];
-        }
-        interestHandler:interest];
+    __block NSError *failure = nil;
+    /* On the queue itself: the first command comes at once, and has to wait until `interface` is known. */
+    dispatch_sync(queue, ^{
+      NSError *e = nil;
+      me->interface = [[IOUSBHostControllerInterface alloc] initWithCapabilities:described
+          queue:queue
+          interruptRateHz:0
+          error:&e
+          commandHandler:^(IOUSBHostControllerInterface *_, IOUSBHostCIMessage m) {
+            [me command:m];
+          }
+          doorbellHandler:^(IOUSBHostControllerInterface *_, IOUSBHostCIDoorbell *bells, uint32_t count) {
+            for (uint32_t i = 0; i < count; i++)
+                [me doorbell:bells[i]];
+          }
+          interestHandler:interest];
+      failure = e;
+    });
     if (!interface) {
-        LOG("port %u: macOS takes no controller: %s", number, e.localizedDescription.UTF8String);
+        LOG("port %u: macOS takes no controller: %s", number, failure.localizedDescription.UTF8String);
         return NO;
     }
     dispatch_resume(timer);
