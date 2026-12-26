@@ -14,7 +14,7 @@ Pictures per second, 26 December 2026, the same 16 GB board with a heatsink and 
 | SuperTuxKart 1.5, its benchmark, Vulkan | 1280x720 | 105 | 75 | 71 % |
 | SuperTuxKart 1.5, its benchmark, OpenGL | 1280x720 | 91 | 40 | 44 % |
 | vkQuake 1.37.0, demos 1 to 3 of the free Quake 1.06, Vulkan | 1280x720 | 125, 125, 121 | 100, 103, 99 | 81 % |
-| the same with four samples a pixel | 1280x720 | 123, 122, 121 | 43, 46, 44 | 36 % |
+| the same, demo 1, without its ambient occlusion (`r_ssao 0`) | 1280x720 | 391 | 113 | 29 % |
 | Luanti, standing at the start of one world, view range 200 | 1024x600 | 202 | 119 | 59 % |
 
 The day before, with 786 MHz in Linux and 750 MHz in macOS, these were 173, 60.2, 87.9, 78.5 and 205 for Linux and 112, 44.0,
@@ -35,8 +35,9 @@ What was not:
 - Luanti is 5.18.1 in macOS and 5.15.2 in Debian. OpenArena's engine is ioquake3 2d3151f, compiled on the board, and Debian's
   snapshot of 19 July 2026.
 - vkQuake is compiled on the board for macOS and Debian's package in Linux, both 1.37.0. The one for macOS asks for three pictures of
-  its window instead of two (below), and its Vulkan is MoltenVK 1.4.2 on this port's Metal. That Linux really draws four samples
-  is taken from the setting, and was not visible in the scene that was looked at.
+  its window instead of two (below), and its Vulkan is MoltenVK 1.4.2 on this port's Metal. Multisampling is off on
+  both: in Linux the game says "AA disabled" whatever `vid_fsaa` is, so there is nothing to compare it with. (An earlier version of
+  this page did.)
 - One run for most numbers; two to four for Doom 3 on both and OpenArena's first renderer in macOS. The runs of one game differ by
   2 to 4 %. macOS needs about five minutes after a start before they do.
 - dhewm3 lets no picture begin before its next sixtieth of a second, a timedemo included: 57.7 for Linux in any window. Both
@@ -53,9 +54,11 @@ What was not:
 - **SuperTuxKart with OpenGL**: more than half of the time of its main thread is `dynamic_cast`, with which the game looks at each
   object of the track for each picture: about 25 ms of it. In Linux a whole picture takes 13, so GCC's C++ library must be much
   quicker at that than Apple's. The driver is idle nine tenths of the time. The game's Vulkan renderer does not do that.
-- **vkQuake** is held up by the GPU, too. With four samples a pixel it needs more than twice the time in macOS and nearly the same
-  in Linux, so this port's way of multisampling is at fault. With two pictures for its window it had exactly 30 a second: one is on
-  the screen, and `-[CAMetalLayer nextDrawable]` waits until the screen gives it back.
+- **vkQuake** never has more than about 115 pictures a second in macOS, however little it draws, where Linux has 400 to 500. With two
+  pictures for its window it had exactly 30: one is on the screen, and `-[CAMetalLayer nextDrawable]` waits until it is given back.
+  OpenArena (121) and Luanti (119) may be held at the same line, twice the screen's 60 Hz.
+- With four samples it has 45. Multisampling alone costs 6 %; together with ambient occlusion and sorted transparency, which break up
+  the pass, all samples go to memory and back several times.
 - **SuperTuxKart with Vulkan** waits for its pictures. Its main thread needs 7.6 ms of processor time for each in macOS and 6.95
   in Linux, over the whole race, and is busy for 56 and 73 % of the time. In macOS it waits for the GPU to be done with earlier
   work (17 % of the time in a sampled run) and for `CAMetalLayer` to have a drawable again (14 %). In Linux the GPU is the limit,
