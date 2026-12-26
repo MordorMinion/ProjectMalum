@@ -10,7 +10,7 @@
 # With MALI_TOOLS=<dir> it uses panfrost on top of ../drm-mali and malum-kext's MalumMali service, and also builds
 # its tests $WORK/mali_selftest and $WORK/mali_tri. The directory has mesa_clc, vtn_bindgen2 and panfrost_compile for the build machine, from the same
 # MESA_SRC: meson setup -Dtools=panfrost -Dpanfrost-rust=false -Dllvm=enabled -Dmesa-clc=enabled
-# -Dprecomp-compiler=enabled -Dgallium-drivers= -Dvulkan-drivers= -Dplatforms= -Dglx=disabled
+# -Dinstall-mesa-clc=true -Dprecomp-compiler=enabled -Dinstall-precomp-compiler=true -Dgallium-drivers= -Dvulkan-drivers= -Dplatforms= -Dglx=disabled
 #
 # Tools: ninja, llvm-as (or LLVM_AS=, LLVM 15 to 19), and in PATH or a venv: meson, mako, pyyaml, packaging,
 # ziglang 0.17.1 (pip).
