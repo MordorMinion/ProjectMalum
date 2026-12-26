@@ -4,8 +4,16 @@ This is a fork of [ProjectMalum](https://github.com/Cam396/ProjectMalum) by Cam3
 It adds boards with the Rockchip RK3588. macOS runs on the processor itself, not in a virtual machine. **[How to set it
 up](docs/rk3588/HOWTO.md)** · [The original project's page](#the-original-projects-page) starts further down.
 
-It is an experiment. Apple's software is not in this repository, some ports have never had a device in them, and you should not
-trust it with files you need.
+It is an experiment. Some ports have never had a device in them, and you should not trust it with files you need.
+
+> [!IMPORTANT]
+> **There is no proprietary Apple software in this repository:** no macOS, no kernel, no firmware, no SDK, and no download of any
+> of them. You need your own copy of macOS from Apple, and the scripts change it on your computer. Do not share the images they
+> make, which contain Apple's files. Apple's licence for macOS allows it on Apple's computers only.
+>
+> Some patches, most of them from the original project, are for source code that Apple has published itself under the Apple
+> Public Source License; [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) lists them. This project is not connected with Apple and not
+> endorsed by it. Apple, macOS and Metal are trademarks of Apple Inc.
 
 ## Status, 26 December 2026
 
