@@ -276,7 +276,9 @@ int main(int n, char **v) {
                 [NSString stringWithFormat:@"blend mode %d", k],
                 ^(CGContextRef c) {
                   base(c);
-                  CGContextSetFillColorWithColor(c, rgb(.2, .7, .4, 1));
+                  /* Not .2, .7, .4: with the .8, .3, .6 below, colour dodge divides each by itself then, and the
+                   * last bit decides which side of 1 that is. CoreGraphics' two ways differ above 1. */
+                  CGContextSetFillColorWithColor(c, rgb(.15, .6, .3, 1));
                   CGContextFillRect(c, CGRectMake(50, 50, 300, 300));
                   CGContextSetBlendMode(c, k);
                   CGContextSetFillColorWithColor(c, rgb(.8, .3, .6, .7));
