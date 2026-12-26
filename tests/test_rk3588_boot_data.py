@@ -123,6 +123,12 @@ class DeviceTreeContents(unittest.TestCase):
                                              display=True))
         self.assertEqual(dt.get(path, "device_type"), b"display-subsystem\x00")
 
+    def test_dram_vendor(self):
+        self.assertEqual(self.dt.get("/device-tree/chosen", "dram-vendor").strip(b"\x00"), b"")  # empty in Apple's
+        dt = DeviceTree(rk.build_device_tree(self.stock, rk.ORANGEPI_5_PLUS, rk.MEM_SIZE, TC_LEN, RD_LEN, bytes(256),
+                                             dram_vendor="Maker"))
+        self.assertEqual(dt.get("/device-tree/chosen", "dram-vendor"), b"Maker\x00")
+
     def test_boot_uuid(self):
         self.assertNotIn("boot-uuid", self.dt.nodes["/device-tree/chosen"])
         value = uuid.UUID("01234567-89ab-cdef-0123-456789abcdef")

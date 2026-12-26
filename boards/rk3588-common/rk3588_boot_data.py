@@ -110,8 +110,9 @@ def _drop(dt: DeviceTree, path: str) -> None:
 def build_device_tree(stock: bytes, board: Board, mem_size: int, tc_len: int, rd_len: int = 0,
                       random_seed: bytes | None = None, cpus: tuple[int, ...] = A55_CORES,
                       root_matching: bytes | None = None, pa_shift: int = 0, display: bool = False,
-                      boot_uuid: uuid.UUID | None = None) -> bytes:
+                      boot_uuid: uuid.UUID | None = None, dram_vendor: str | None = None) -> bytes:
     """boot_uuid: APFS volume group that macOS starts from, for kern.bootuuid.
+    dram_vendor: the memory's maker, for System Information; boards of one kind differ in it.
     display: announce one display (for display_rk3588.cpp).
     cpus: hardware core numbers (MPIDR Aff1) the kernel runs on, boot CPU first. Each becomes cpuN with
     cpu-id N and reg = its core number, which the stub also puts in the virtual MPIDR's Aff0."""
@@ -123,6 +124,8 @@ def build_device_tree(stock: bytes, board: Board, mem_size: int, tc_len: int, rd
     dt.put_u64(chosen, "dram-base", PHYS_BASE + pa_shift)
     dt.put_u64(chosen, "dram-size", mem_size)
     dt.put(chosen, "dram-type", board.dram_type.encode() + b"\x00")
+    if dram_vendor:
+        dt.put(chosen, "dram-vendor", dram_vendor.encode() + b"\x00")
     dt.put(chosen, "random-seed", os.urandom(256) if random_seed is None else random_seed)
     dt.put(chosen, "protected-data-access", bytes(4))
     dt.put(chosen, "sepfw-load-at-boot", bytes(4))

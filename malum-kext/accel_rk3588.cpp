@@ -110,6 +110,10 @@ IOService *publish(bool gpu) noexcept {
     if (gpu) kpi_IORegistryEntry_setPropStr(service, "IOGLBundleName", "AppleMetalOpenGLRenderer");
     kpi_IORegistryEntry_setPropStr(service, "model",
                                    gpu ? "Arm Mali-G610 (RK3588)" : "Malum CPU renderer (no GPU)");
+    if (mali_dev_info info{};
+        gpu && mali::dev_query(info) == kIOReturnSuccess) /* System Information shows it */
+        kpi_IORegistryEntry_setPropU64(service, "gpu-core-count",
+                                       static_cast<uint64_t>(__builtin_popcountll(info.shader_present)), 32u);
     kpi_IORegistryEntry_setPropU64(service, "IOAccelRevision", 2ULL, 32u);
     kpi_IORegistryEntry_setPropU64(service, "IOAcceleratorTypes", 1ULL, 32u);
     if (!kpi_IOService_attach(service, resources)) return nullptr;

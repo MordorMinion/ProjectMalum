@@ -320,6 +320,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="firmware region BASE:SIZE from the M1 report; repeatable")
     ap.add_argument("--boot-uuid", type=uuid.UUID, help="with --system-root: UUID of the APFS volume group to start "
                     "(diskutil info /), which the login window needs")
+    ap.add_argument("--dram-vendor", help="maker of the memory, for System Information. The first lines on the serial console "
+                    "have its number: 0x1 Samsung, 0x6 SK hynix, 0xff Micron")
     ap.add_argument("--extra-args", default="", help="extra XNU boot-args")
     ap.add_argument("--ramlog", action="store_true",
                     help="mirror the console to the RAM log and keep the watchdog fed (no serial console)")
@@ -374,7 +376,7 @@ def main(argv: list[str] | None = None) -> int:
         dt_blob = rk.build_device_tree(rk.DT_IN.read_bytes(), rk.ORANGEPI_5_PLUS, args.mem_size, len(tc_blob), rd_len,
                                        cpus=rk.A76_CORES + tuple(range(1, 1 + args.a55)) if args.a76 else rk.A55_CORES,
                                        root_matching=system_root.ROOT_MATCH_SYSTEM if args.system_root else None,
-                                       pa_shift=shift, boot_uuid=args.boot_uuid,
+                                       pa_shift=shift, boot_uuid=args.boot_uuid, dram_vendor=args.dram_vendor,
                                        display=any(a.startswith("malum_vop=") for a in args.extra_args.split()))
         if args.apple_usb:
             frame_pa = apple_usb_dt.frame_phys(apple_usb_dt.layout_frame_va(args.apple_usb), rk.VIRT_BASE,
