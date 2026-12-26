@@ -81,6 +81,9 @@ They run on the board, after the driver was installed or with `MALUM_PROGRAM_DRI
 | `glorder` | An OpenGL window whose pictures have one colour each, their number: to look at, or to check in a recording of the screen |
 | `series` | Dispatches that read what the one before has written, any number of threads in a group, and what 2000 small ones cost |
 | `fault` | What comes after a fault of the GPU, also when there is no memory just then: with `MALUM_GPU_LIMIT=67108864` |
+| `depthonly` | Pipelines without a fragment function write depth and stencil, as for shadows; the stencil of a texture that has both, read through a view |
+| `samples` | `get_sample_position` against what edges cover, and a fragment function that runs for each sample |
+| `arrays` | Arrays of textures, samplers and buffers in an argument buffer, where each thread takes another one |
 | `nomem` | Everything is made and used without memory, and has to work when there is some again: with `MALUM_GPU_LIMIT=100663296` |
 | `locks` | A program that holds locks on Metal's objects while another thread works with them |
 | `events` | Command buffers that wait for the processor and for each other, and an event that never comes; their times |
@@ -125,6 +128,7 @@ Apple's OpenGL draws with Metal (AppleMetalOpenGLRenderer), and here it does so 
 - The memory of an IOSurface stays with the GPU for a second after its last texture is gone, for the next one: AppKit makes the
   texture of an OpenGL window anew for each picture (`rw_spare_keep()`).
 - A command buffer that waits for an event nobody sets ends with an error after ten seconds.
+- An array of descriptors in an argument buffer has at most 32 elements, and an argument buffer 64 members.
 - An argument buffer can hold addresses and resource numbers, but a shader cannot follow a pointer out of memory any further.
 - No ASTC with HDR values, no PVRTC, no sparse textures, no counter samples.
 - Tile functions run as kernels with the pass's attachments as images. Explicit imageblocks do not reach the fragment functions,

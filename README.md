@@ -55,6 +55,7 @@ measured](docs/rk3588/performance.md)):
 | OpenArena, OpenGL 2, 1280x720 | 46 | 61 |
 | SuperTuxKart, Vulkan, 1280x720 | 75 | 105 |
 | SuperTuxKart, OpenGL, 1280x720 | 40 | 91 |
+| vkQuake, Vulkan, 1280x720 | 100 | 125 |
 | Luanti, 1024x600 | 119 | 202 |
 
 ### To do

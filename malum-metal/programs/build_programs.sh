@@ -32,13 +32,14 @@ patch -s -d "$SRC" -p1 < "$HERE/dtv-metal.patch"
 # the library's own header, not the older copy beside the driver
 cp "$MESA_SRC/src/compiler/air/air_metal.h" "$SRC/air_metal.h"
 cp "$HERE"/{heap,indirect,mesh,accel,opengl,reflection,gldrawable}.[mh] "$HERE"/accel_tree.[ch] "$SRC/"
-"$LLVM_AS" "$HERE/rw_null.ll" -o "$SRC/rw_null.air"
-{
-    echo 'static const unsigned char rw_null_air[] = {'
-    od -An -v -tu1 "$SRC/rw_null.air" | sed 's/[0-9][0-9]*/&,/g'
+# the driver's own fragment shaders, as arrays in the header that it includes
+for f in rw_null rw_depth_only; do
+    "$LLVM_AS" "$HERE/$f.ll" -o "$SRC/$f.air"
+    echo "static const unsigned char ${f}_air[] = {"
+    od -An -v -tu1 "$SRC/$f.air" | sed 's/[0-9][0-9]*/&,/g'
     echo '};'
-    echo 'static const unsigned rw_null_air_len = sizeof(rw_null_air);'
-} > "$SRC/rw_null_air.h"
+    echo "static const unsigned ${f}_air_len = sizeof(${f}_air);"
+done > "$SRC/rw_null_air.h"
 
 T=(--target=arm64-apple-macos15.0 -isysroot "$MACOS_SDK" -fobjc-runtime=macosx-15.0 -fblocks)
 L=(-arch arm64 -platform_version macos 15.0 15.0 -syslibroot "$MACOS_SDK" -fixup_chains -adhoc_codesign)

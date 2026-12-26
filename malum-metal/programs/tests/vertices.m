@@ -1,5 +1,5 @@
 /* vertices: vertex buffers whose stride comes with the draw (MTLBufferLayoutStrideDynamic), for vertices and instances, and
- * attributes with several channels in one word.
+ * attributes with several channels in one word, and a buffer that is a vertex stream and an argument of the shader at once.
  *
  * SPDX-License-Identifier: MIT */
 #import <Foundation/Foundation.h>
@@ -14,18 +14,21 @@ static NSString *const src =
      "vertex Same w(Word i[[stage_in]],uint n[[vertex_id]]){ return {float4(n==1?3:-1,n==2?3:-1,0,1),i.v}; "
      "}\n"
      "fragment float4 g(Same i[[stage_in]]){ return i.v; }\n"
+     "vertex Same both(Word i[[stage_in]],uint n[[vertex_id]],const device float4 *raw[[buffer(0)]])"
+     "{ return {float4(n==1?3:-1,n==2?3:-1,0,1),float4(i.v.xy,raw[n].zw)}; }\n"
      "vertex Same n(uint n[[vertex_id]]){ return {float4(n==1?3:-1,n==2?3:-1,0,1),float4(n+1)}; }";
 enum { SIZE = 32, WAYS = 12 };
 /* One draw with the same word at each vertex; what it was read as comes back in a float target. */
 static int word(id<MTLDevice> d, id<MTLCommandQueue> q, id<MTLLibrary> lib, MTLVertexFormat format,
                 uint32_t bits, const float want[4]) {
     MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
+    const BOOL both = format == MTLVertexFormatFloat4;
     if (format) {
         pd.vertexDescriptor = [MTLVertexDescriptor new];
         pd.vertexDescriptor.attributes[0].format = format;
-        pd.vertexDescriptor.layouts[0].stride = 4;
+        pd.vertexDescriptor.layouts[0].stride = both ? 16 : 4;
     }
-    pd.vertexFunction = [lib newFunctionWithName:format ? @"w" : @"n"];
+    pd.vertexFunction = [lib newFunctionWithName:both ? @"both" : format ? @"w" : @"n"];
     pd.fragmentFunction = [lib newFunctionWithName:@"g"];
     pd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA32Float;
     NSError *e = nil;
@@ -44,7 +47,14 @@ static int word(id<MTLDevice> d, id<MTLCommandQueue> q, id<MTLLibrary> lib, MTLV
     id<MTLCommandBuffer> cb = [q commandBuffer];
     id<MTLRenderCommandEncoder> x = [cb renderCommandEncoderWithDescriptor:rd];
     [x setRenderPipelineState:p];
-    [x setVertexBytes:(uint32_t[]){bits, bits, bits} length:12 atIndex:0];
+    if (both) {
+        float three[3][4];
+        for (int i = 0; i < 3; i++)
+            memcpy(three[i], want, 16);
+        [x setVertexBytes:three length:48 atIndex:0];
+    } else {
+        [x setVertexBytes:(uint32_t[]){bits, bits, bits} length:12 atIndex:0];
+    }
     [x drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [x endEncoding];
     [cb commit];
@@ -161,6 +171,8 @@ int main(void) {
         bad += word(d, q, lib, MTLVertexFormatShort2, 0xfffbu | 1234u << 16, (float[]){-5, 1234, 0, 1});
         /* no format: each vertex has its number plus one, and flat is the first one's */
         bad += word(d, q, lib, MTLVertexFormatInvalid, 0, (float[]){1, 1, 1, 1});
+        /* x and y as a vertex attribute, z and w read by the shader out of the same buffer */
+        bad += word(d, q, lib, MTLVertexFormatFloat4, 0, (float[]){0.25f, 0.5f, 0.75f, 1});
         puts(bad ? "BAD" : "all good");
         return bad != 0;
     }
