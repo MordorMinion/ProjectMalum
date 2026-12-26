@@ -15,7 +15,7 @@ constexpr uint32_t kBytesPerFrame = 8u; /* two words of 32 bits */
 struct DmaChannel {
     MmioRegion regs;
     uint32_t channel = 0u, request = 0u;
-    bool stuck = false;
+    bool receive = false, stuck = false;
 
     bool debug_idle() noexcept {
         for (uint32_t i = 0; i < 1000u; ++i) {
@@ -33,6 +33,7 @@ struct DmaChannel {
         return debug_idle();
     }
     uint32_t status() noexcept { return regs.rd32(pl330::channel_status(channel)) & 0xfu; }
+    uint32_t destination() noexcept { return regs.rd32(pl330::channel_destination(channel)); }
     uint32_t source() noexcept { return regs.rd32(pl330::channel_source(channel)); }
     bool halt() noexcept {
         if (status() != pl330::kStopped && execute(pl330::kill(channel)))
@@ -49,7 +50,7 @@ struct DmaChannel {
                uint32_t code_phys) noexcept {
         pl330::Program program{};
         if (!pl330::ring_program(program, ring, ring_bytes, start / pl330::kBurstBytes * pl330::kBurstBytes,
-                                 fifo, request))
+                                 fifo, request, receive))
             return false;
         auto *to = reinterpret_cast<volatile uint8_t *>(code);
         for (uint32_t i = 0; i < program.size; ++i)
@@ -59,6 +60,8 @@ struct DmaChannel {
     }
 };
 
+constexpr uint32_t kRxcr = 0x04u, kRxdr = 0x28u,
+                   kRxDma = 1u << 24 | 7u << 16; /* a request for each 8 words */
 constexpr uint32_t kTxcr = 0x00u, kCkr = 0x08u, kFifoLevel = 0x0cu, kDmacr = 0x10u, kIntcr = 0x14u;
 constexpr uint32_t kIntsr = 0x18u, kXfer = 0x1cu, kClr = 0x20u, kTxdr = 0x24u, kClkdiv = 0x38u;
 constexpr uint32_t kTxcrFormat = 0x1fu | 3u << 15 | 3u << 9 | 3u << 5 | 1u << 14;
@@ -70,10 +73,11 @@ inline void set_format(MmioRegion &i2s, uint32_t mclk) noexcept {
     constexpr uint32_t kBitsPerFrame = 64u, frame = kBitsPerFrame - 1u;
     const uint32_t div = mclk / kBitsPerFrame - 1u;
     i2s.wr32(kXfer, 0u);
-    i2s.wr32(kClr, 1u);
+    i2s.wr32(kClr, 3u);
     for (uint32_t i = 0; i < 100u && i2s.rd32(kClr) != 0u; ++i)
         kpi_IODelay(1u);
     i2s.wr32(kTxcr, (i2s.rd32(kTxcr) & ~kTxcrFormat) | 31u);
+    i2s.wr32(kRxcr, (i2s.rd32(kRxcr) & ~kTxcrFormat) | 31u);
     i2s.wr32(kCkr, 1u << 28 | div << 16 | frame << 8 | frame);
     i2s.wr32(kClkdiv, div << 8 | div);
     i2s.wr32(kIntcr,

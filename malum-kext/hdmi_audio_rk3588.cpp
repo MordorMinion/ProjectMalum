@@ -43,14 +43,15 @@ constexpr uint32_t kOverrideStatus = 1u << 12 | 1u << 0; /* parity and channel s
 
 /* DMAC2 */
 constexpr uint32_t kDmaRequest = 2u; /* request line of I2S5's transmitter */
-constexpr uint32_t kProgramOffset = 0x20000u, kJackProgramOffset = 0x20100u,
-                   kAreaBytes = 0x24000u; /* behind a stereo ring */
+constexpr uint32_t kProgramOffset = 0x20000u, kJackProgramOffset = 0x20100u, kInputOffset = 0x40000u,
+                   kAreaBytes = 0x60000u; /* behind a stereo ring; and the microphone's */
 
 struct rk_state {
     MmioRegion cru, i2s, hdmi;
     DmaChannel dma;
     uintptr_t area = 0u;
     uint64_t area_phys = 0u;
+    uintptr_t input = 0u; /* the microphone's ring */
     uint32_t gpll_hz = 0u;
     bool prepared = false, owned = false, quiesced = false;
     bool to_monitor = false; /* the present stream */
@@ -209,6 +210,18 @@ uint32_t hw_max_channels() noexcept {
     return 2u;
 }
 void hw_set_format(const calc::pcm_format &) noexcept {} /* always 32-bit words */
+void *hw_input_ring() noexcept {
+    /* Not of g.area, which is mapped as a device's: IOAudioStream clears the buffer it gets with DC ZVA, and that faults
+     * there. */
+    if (g.prepared && jack::has_microphone() && g.input == 0u) {
+        constexpr uint32_t kMapAnywhere = 1u, kMapWriteCombined = 0x400u;
+        IOMemoryDescriptor *md = kpi_IOMemoryDescriptor_withPhysicalAddress(
+            g.area_phys + kInputOffset, hw_ring_bytes(), kIODirectionInOut);
+        IOMemoryMap *map = md ? kpi_IOMemoryDescriptor_map(md, kMapAnywhere | kMapWriteCombined) : nullptr;
+        g.input = map ? kpi_IOMemoryMap_getVirtualAddress(map) : 0u;
+    }
+    return reinterpret_cast<void *>(g.input);
+}
 uint32_t hw_ring_bytes() noexcept {
     return ring_bytes_for(2u);
 }
@@ -247,8 +260,8 @@ int32_t hw_start_stream(uint32_t rate_hz, resume_frame_fn resume, void *ctx) noe
         (void)hw_stop_stream();
         return kOfflineReturn;
     }
-    jack::start(rate_hz, ring, hw_ring_bytes(), start, g.area + kJackProgramOffset,
-                ring + kJackProgramOffset);
+    jack::start(rate_hz, ring, hw_ring_bytes(), start, g.area + kJackProgramOffset, ring + kJackProgramOffset,
+                ring + kInputOffset);
     return kIOReturnSuccess;
 }
 

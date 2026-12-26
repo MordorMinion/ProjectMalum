@@ -115,8 +115,8 @@ class TestHdmiAudioLifecycle(unittest.TestCase):
         slots = {"DtorD0": 1, "GetMetaClass": 7, "Free": 22, "Stop": 191, "AudioFormatExtended": 272,
                  "AudioErase": 277, "AudioDeviceInitHardware": 304, "AudioEngineInitHardware": 322,
                  "AudioCurrentFrame": 333, "AudioStartEngine": 338, "AudioStopEngine": 339, "AudioClip": 351,
-                 "AudioFormat": 357, "AudioStartClient": 384, "AudioIncrementClients": 386, "AudioHiRes": 389}
-        for table, count in (("g_dev_vtable", 3), ("g_eng_vtable", 15)):
+                 "AudioConvertInput": 353, "AudioFormat": 357, "AudioStartClient": 384, "AudioIncrementClients": 386, "AudioHiRes": 389}
+        for table, count in (("g_dev_vtable", 3), ("g_eng_vtable", 16)):
             used = [slots[n] for n in re.findall(rf"set_vslot\({table}, kpi::kSlot(\w+),", self.code)]
             self.assertEqual(len(used), count)
             self.assertEqual(used, sorted(set(used)))

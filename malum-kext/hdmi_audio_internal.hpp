@@ -360,6 +360,8 @@ inline constexpr int32_t ring_slot(uint32_t word) noexcept {
 /* The IEC 60958 subframe ring as one 64-bit word per pair of channels (the first in the low half), or nullptr.
  * Device memory: volatile, and one store per pair so the DMA never reads half of one. */
 volatile uint64_t *hw_ring_base() noexcept;
+/* What a microphone fills while the engine runs, kRingFrames of two 32-bit words, in step with the ring; or nullptr. */
+void *hw_input_ring() noexcept;
 
 /* True when a port has a live sink that takes audio (spec 12.2 condition 1). */
 bool hw_link_ready() noexcept;

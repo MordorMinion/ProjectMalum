@@ -95,6 +95,7 @@ struct engine_state {
     uint32_t pcm_bytes = 0u;                      /* its size, enough for every format offered */
     uint32_t channels = 0u;                       /* the most any format offered has */
     IOAudioStream *stream = nullptr;              /* the single output IOAudioStream */
+    IOAudioStream *input = nullptr;               /* the microphone's, if there is one */
     uint32_t sample_rate_hz = 48000u;             /* configured sample rate */
     uint32_t format = 0u;                         /* index into calc::kPcmFormats */
     uint32_t rates[calc::kPcmFormatCount] = {};   /* CTA-861 rate bits offered per format */
@@ -283,6 +284,17 @@ void publish_counters(engine_state *es) noexcept {
                                                         : "clock");
     (void)kpi_IORegistryEntry_setPropStr(self, "MalumAudioLastFault",
                                          es->last_fault ? es->last_fault : "none");
+    if (es->input && es->running) {
+        /* what came a moment ago, to see whether the microphone hears anything */
+        constexpr uint32_t kFrames = 1024u;
+        const uint32_t last = __atomic_load_n(&es->last_polled_frame, __ATOMIC_ACQUIRE);
+        const uint32_t from = (last + kRingFrames - 2u * kFrames) % kRingFrames;
+        const auto *ring = static_cast<const volatile int32_t *>(hw_input_ring()) +
+                           2u * (from < kRingFrames - kFrames ? from : kRingFrames - kFrames);
+        kpi_IORegistryEntry_setPropU64(self, "MalumAudioInputLeft", calc::input_level(ring, kFrames), 32u);
+        kpi_IORegistryEntry_setPropU64(self, "MalumAudioInputRight", calc::input_level(ring + 1, kFrames),
+                                       32u);
+    }
     const uint64_t single[] = {hw_sink_key(),
                                info.port,
                                info.tmds_hz,
@@ -667,6 +679,25 @@ uint32_t add_formats(const engine_state *es) noexcept {
     return count;
 }
 
+/* The stream of a microphone whose samples come into `ring`, or nullptr. At all rates: only the output's choice counts. */
+IOAudioStream *add_microphone(void *self, void *ring) noexcept {
+    IOAudioStream *stream = kpi_IOAudioStream_alloc(&kpi_gMetaClass_IOAudioStream);
+    if (!stream || !kpi_IOAudioStream_initWithAudioEngine(stream, reinterpret_cast<IOAudioEngine *>(self),
+                                                          1u /* input */, 1u, "Microphone", nullptr))
+        return nullptr;
+    kpi_IOAudioStream_setSampleBuffer(stream, ring, kRingFrames * 8u);
+    const audio_stream_format f = stream_format(calc::kPcmFormats[calc::kInputFormat]);
+    for (const calc::rate_info &r : calc::kRates) {
+        if (!hw_format_fits(2u, r.hz)) continue;
+        const audio_sample_rate hz = {r.hz, 0u};
+        kpi_IOAudioStream_addAvailableFormat(stream, reinterpret_cast<const _IOAudioStreamFormat *>(&f),
+                                             reinterpret_cast<const _IOAudioSampleRate *>(&hz),
+                                             reinterpret_cast<const _IOAudioSampleRate *>(&hz), nullptr, 0u);
+    }
+    kpi_IOAudioStream_setFormat(stream, reinterpret_cast<const _IOAudioStreamFormat *>(&f), false);
+    return kpi_IOAudioEngine_addAudioStream(self, stream) == kIOReturnSuccess ? stream : nullptr;
+}
+
 /* What the monitor lists and its video mode has room for, per format, up to the channels there is a buffer
  * for. */
 void offered_rates(const engine_state *es, uint32_t (&rates)[calc::kPcmFormatCount]) noexcept {
@@ -1021,6 +1052,10 @@ bool eng_init_hardware(void *self, IOService *provider) noexcept {
         klog("[MALUM-AUDIO] engine initHardware: addAudioStream failed\n");
         return false;
     }
+    if (void *microphone = hw_input_ring()) {
+        es->input = add_microphone(self, microphone);
+        klog("[MALUM-AUDIO] microphone: %s\n", es->input ? "24 bit, two channels" : "NO STREAM");
+    }
     klog("[MALUM-AUDIO] IOAudioStream attached: %u formats offered, starting with %u channels, %u bit, %u "
          "Hz\n",
          advertised, initial.channel_count, initial.bit_depth, es->sample_rate_hz);
@@ -1273,17 +1308,26 @@ int32_t format_change(void *self, const _IOAudioStreamFormat *format,
     return kIOReturnSuccess;
 }
 
+/* The microphone has one format, and the rate is that of both. */
+int32_t format_for(void *self, const IOAudioStream *stream, const _IOAudioStreamFormat *format,
+                   const _IOAudioSampleRate *rate) noexcept {
+    const engine_state *es = state_for(self);
+    if (!es || !stream || stream != es->input) return format_change(self, format, rate);
+    if (format && !formats_match(*reinterpret_cast<const audio_stream_format *>(format),
+                                 stream_format(calc::kPcmFormats[calc::kInputFormat])))
+        return kIOReturnUnsupported;
+    return format_change(self, nullptr, rate);
+}
+
 int32_t eng_format(void *self, IOAudioStream *stream, const _IOAudioStreamFormat *format,
                    const _IOAudioSampleRate *rate) noexcept {
-    (void)stream;
-    return format_change(self, format, rate);
+    return format_for(self, stream, format, rate);
 }
 
 int32_t eng_format_extended(void *self, IOAudioStream *stream, const _IOAudioStreamFormat *format,
                             const void *extension, const _IOAudioSampleRate *rate) noexcept {
-    (void)stream;
     (void)extension;
-    return format_change(self, format, rate);
+    return format_for(self, stream, format, rate);
 }
 
 /* Clip and erase share the XNU IOAudioEngine argument shape (spec 13.8, slots
@@ -1382,6 +1426,20 @@ int32_t eng_clip(void *self, const void *mix_buf, void *sample_buf, uint32_t fir
     return kIOReturnSuccess;
 }
 
+/* From the microphone's ring to CoreAudio's floats: (sampleBuf, destBuf, firstSampleFrame, numSampleFrames, format, stream).
+ * The destination begins with the first of them. */
+int32_t eng_convert_input(void *self, const void *samples, void *to, uint32_t first, uint32_t count,
+                          const _IOAudioStreamFormat *, IOAudioStream *stream) noexcept {
+    const engine_state *es = state_for(self);
+    if (!es || !samples || !to || stream != es->input || first >= kRingFrames || count > kRingFrames - first)
+        return kIOReturnBadArgument;
+    const auto *from = static_cast<const volatile int32_t *>(samples) + 2u * first;
+    auto *out = static_cast<uint32_t *>(to);
+    for (uint32_t i = 0; i < 2u * count; ++i)
+        out[i] = calc::sample_float(from[i]);
+    return kIOReturnSuccess;
+}
+
 int32_t eng_erase(void *self, const void *mix_buf, void *sample_buf, uint32_t first_sample_frame,
                   uint32_t num_sample_frames, const _IOAudioStreamFormat *format,
                   IOAudioStream *stream) noexcept {
@@ -1458,6 +1516,7 @@ bool engine_register_device(const char *compatible) noexcept {
     set_vslot(g_eng_vtable, kpi::kSlotAudioStartEngine, eng_start_engine);
     set_vslot(g_eng_vtable, kpi::kSlotAudioStopEngine, eng_stop_engine);
     set_vslot(g_eng_vtable, kpi::kSlotAudioClip, eng_clip);
+    set_vslot(g_eng_vtable, kpi::kSlotAudioConvertInput, eng_convert_input);
     set_vslot(g_eng_vtable, kpi::kSlotAudioFormat, eng_format);
     set_vslot(g_eng_vtable, kpi::kSlotAudioStartClient, eng_start_client);
     set_vslot(g_eng_vtable, kpi::kSlotAudioIncrementClients, eng_increment_clients);

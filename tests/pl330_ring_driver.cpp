@@ -17,7 +17,7 @@ using namespace malum::pl330;
 
 struct Model {
     uint32_t source = 0, control = 0, destination = 0, counter[2] = {}, pc = 0;
-    std::vector<uint32_t> loads;
+    std::vector<uint32_t> loads, writes;
     unsigned requests = 0, stores = 0, flushes = 0;
 
     void run(const Program &p, size_t want, uint32_t request) {
@@ -59,6 +59,17 @@ struct Model {
                 loaded = waited = false;
                 ++stores;
                 pc += 2u;
+            } else if (op == 0x27u) { /* the other way: from the FIFO into memory */
+                CHECK(at(pc + 1u) == request << 3 && waited && !loaded);
+                loaded = true;
+                pc += 2u;
+            } else if (op == 0x08u) {
+                CHECK(loaded);
+                writes.push_back(destination);
+                destination += ((control >> 18 & 15u) + 1u) << (control >> 15 & 7u);
+                loaded = waited = false;
+                ++stores;
+                pc += 1u;
             } else if (op == 0x38u || op == 0x3cu) { /* a loop with a count */
                 uint32_t &c = counter[op >> 2 & 1u];
                 if (c != 0u) {
@@ -90,7 +101,22 @@ static void check(uint32_t bytes, uint32_t start) {
         CHECK(m.loads[i] == ring + (start + i * kBurstBytes) % bytes);
 }
 
+void check_receive(uint32_t bytes, uint32_t start) {
+    constexpr uint32_t ring = 0x50440000u, fifo = 0xfe470028u;
+    Program p{};
+    CHECK(ring_program(p, ring, bytes, start, fifo, 1u, true));
+    Model m;
+    const uint32_t rounds = bytes / kBurstBytes * 2u + 3u;
+    m.run(p, rounds, 1u);
+    CHECK(m.source == fifo && m.loads.empty() && m.requests == rounds);
+    CHECK((m.control & 1u) == 0u && (m.control >> 14 & 1u) == 1u); /* only the destination counts up */
+    for (uint32_t i = 0; i < rounds; ++i)
+        CHECK(m.writes[i] == ring + (start + i * kBurstBytes) % bytes);
+}
+
 int main() {
+    for (const uint32_t start : {0u, 32u, 49152u, 98272u})
+        check_receive(98304u, start);
     for (const uint32_t bytes : {32u, 64u, 8192u, 8224u, 98304u, 2097152u})
         for (const uint32_t start : {0u, 32u, bytes / 64u * 32u, bytes - 32u})
             if (start < bytes) check(bytes, start);

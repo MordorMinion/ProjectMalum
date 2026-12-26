@@ -369,6 +369,7 @@ inline constexpr pcm_format kPcmFormats[] = {
     {6u, 16u, 16u, 1u}, {6u, 20u, 32u, 2u}, {6u, 24u, 32u, 4u}, /* 5.1 */
     {8u, 16u, 16u, 1u}, {8u, 20u, 32u, 2u}, {8u, 24u, 32u, 4u}, /* 7.1 */
 };
+inline constexpr uint32_t kInputFormat = 2u; /* of these, what a microphone's words are like */
 inline constexpr uint32_t kPcmFormatCount = sizeof(kPcmFormats) / sizeof(kPcmFormats[0]);
 
 /* What nobody has seen work on this hardware (spec 19.A item 3, 19.G item 1) stays off until the boot argument
@@ -1245,6 +1246,31 @@ inline constexpr uint64_t raw_rate_frames_per_s(uint64_t delta_b, uint64_t dt_ns
  * BURST_LENGTH = 0 with SIZE_128 — replacing the obsolete flat 64-byte floor. */
 inline constexpr uint64_t probe_floor_bytes(uint32_t burst_length, uint32_t beat_bytes) noexcept {
     return 2ULL * (static_cast<uint64_t>(burst_length) + 1ULL) * static_cast<uint64_t>(beat_bytes);
+}
+
+/* sample / 2^31 as the bits of a float, which is what CoreAudio takes from a microphone: the kernel's code has no floating
+ * point. Exact for the 24 bits that there are; more would be cut off. */
+inline constexpr uint32_t sample_float(int32_t sample) noexcept {
+    if (sample == 0) return 0u;
+    const uint32_t size = sample < 0 ? 0u - static_cast<uint32_t>(sample) : static_cast<uint32_t>(sample);
+    const auto zeros = static_cast<uint32_t>(__builtin_clz(size));
+    return (sample < 0 ? 1u << 31 : 0u) | (127u - zeros) << 23 | (size << zeros >> 8 & 0x7fffffu);
+}
+
+/* How loud `count` samples of one side of a microphone are: the mean distance from their mean, of 2^23 at most. A constant
+ * offset is no sound. */
+inline constexpr uint32_t input_level(const volatile int32_t *samples, uint32_t count) noexcept {
+    if (count == 0u) return 0u;
+    int64_t sum = 0;
+    for (uint32_t i = 0; i < count; ++i)
+        sum += samples[2u * i] >> 8;
+    const auto mean = static_cast<int32_t>(sum / static_cast<int64_t>(count));
+    uint64_t apart = 0u;
+    for (uint32_t i = 0; i < count; ++i) {
+        const int32_t d = (samples[2u * i] >> 8) - mean;
+        apart += static_cast<uint32_t>(d < 0 ? -d : d);
+    }
+    return static_cast<uint32_t>(apart / count);
 }
 
 /* Position-source fault trigger 2 (spec 13.4 / 10.4): the deliberate-delay probe

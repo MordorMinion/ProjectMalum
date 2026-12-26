@@ -31,5 +31,7 @@ the result into [bringup-log.md](bringup-log.md).
 **Other**
 
 - [ ] Headphone jack: plug headphones in while sound plays, **not in the ears yet**, volume low. The kernel log says "headphones
-      plugged in". Both sides, no hiss or crackling, silent after pulling them out. A microphone does not work there yet.
+      plugged in". Both sides, no hiss or crackling, silent after pulling them out.
+- [ ] The microphone on the board: QuickTime Player, New Audio Recording, "Allow" at macOS's question, speak from half a metre,
+      play it back. A headset's microphone needs a kernel with `malum_mic=2`.
 - [ ] Start with the SSD's kernel image gone (rename `malum-gpu.img` in its FAT partition): the SD card's takes over.

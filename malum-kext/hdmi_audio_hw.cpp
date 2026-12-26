@@ -1000,6 +1000,9 @@ void hw_dump_transport(const char *reason, uint32_t last_frame) noexcept {
     }
 }
 
+void *hw_input_ring() noexcept {
+    return nullptr;
+}
 volatile uint64_t *hw_ring_base() noexcept {
     return g_hw->ring.valid() ? reinterpret_cast<volatile uint64_t *>(g_hw->ring.uncached_va) : nullptr;
 }

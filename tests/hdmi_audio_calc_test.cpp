@@ -2094,6 +2094,33 @@ void test_blanking() {
 
 } // namespace
 
+static void test_sample_float() {
+    const auto same = [](int32_t v) {
+        const float want = static_cast<float>(v) / 2147483648.0f;
+        uint32_t bits;
+        std::memcpy(&bits, &want, sizeof bits);
+        return calc::sample_float(v) == bits;
+    };
+    bool all = same(0) && same(INT32_MIN);
+    for (uint32_t bit = 8u; bit < 31u; ++bit)
+        for (const int32_t near : {-256, 0, 256}) {
+            const int32_t v = static_cast<int32_t>(1u << bit) + near;
+            all = all && same(v) && same(-v);
+        }
+    for (int32_t v = -0x7fffff; v < 0x7fffff; v += 997) /* 24 bits at the top of the word */
+        all = all && same(v * 256);
+    report_bool("a sample as a float", true, all);
+
+    int32_t stereo[64];
+    for (int i = 0; i < 32; ++i) {
+        stereo[2 * i] = (5000 + (i % 2 ? 300 : -300)) * 256; /* an offset and a sound */
+        stereo[2 * i + 1] = -7000 * 256;                     /* only an offset */
+    }
+    report("a sound's level", 300u, calc::input_level(stereo, 32u));
+    report("an offset's level", 0u, calc::input_level(stereo + 1, 32u));
+    report("no samples", 0u, calc::input_level(stereo, 0u));
+}
+
 int main() {
     test_blanking();
     test_wide_subframes();
@@ -2127,6 +2154,7 @@ int main() {
     test_watchdog_sequences();
     test_raw_rate_probe();
     test_volume_mute();
+    test_sample_float();
     std::printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures != 0 ? 1 : 0;
 }

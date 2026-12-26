@@ -23,7 +23,6 @@ constexpr uint8_t kChipPower = 0x02u, kDacControl3 = 0x19u, kMuted = 0x24u, kPla
 constexpr Setting kSettings[] = {
     {0x08u, 0x00u},                 /* the I2S controller makes the clocks */
     {0x01u, 0x40u},                 /* switches off when it is overloaded; bit 7, for heat, reads as 0 */
-    {0x03u, 0xffu},                 /* no recording */
     {0x17u, 0x20u},                 /* I2S format, 32-bit words */
     {0x18u, 0x02u},                 /* 256 clocks per frame */
     {0x1au, 0x00u}, {0x1bu, 0x00u}, /* DAC: 0 dB */
@@ -34,10 +33,21 @@ constexpr Setting kSettings[] = {
     {0x04u, 0x30u},                 /* DACs and output 1 on */
 };
 
+/* The microphones' side: both amplifiers at 24 dB, the most there is */
+constexpr Setting kRecording[] = {
+    {0x09u, 0x88u}, {0x0bu, 0x02u}, /* each side by itself */
+    {0x0cu, 0x10u},                 /* I2S format, 32-bit words, each side its own converter */
+    {0x0du, 0x02u},                 /* 256 clocks per frame */
+    {0x10u, 0x00u}, {0x11u, 0x00u}, /* ADC: 0 dB */
+    {0x03u, 0x00u},                 /* on, with the microphones' supply */
+};
+constexpr uint8_t kInput = 0x0au, kAdcPower = 0x03u;
+
 struct State {
     MmioRegion cru, i2s, gpio1, gpio3;
     i2c::Master<MmioRegion, kpi_IODelay> i2c;
-    i2s_out::DmaChannel dma;
+    i2s_out::DmaChannel dma, dma_in;
+    uint32_t microphone = 0u;
     uint32_t gpll_hz = 0u, underruns = 0u, ticks = 0u, first = 0u, reports = 0u;
     bool ready = false, playing = false, plugged = false;
 } g;
@@ -68,6 +78,13 @@ bool set_codec() noexcept {
     bool ok = codec_write(kDacControl3, kMuted) && codec_write(kChipPower, 0u);
     for (const Setting &s : kSettings)
         ok = ok && codec_write(s.reg, s.value);
+    if (g.microphone != 0u) {
+        ok = ok && codec_write(kInput, g.microphone == 1u ? 0x50u : 0x00u); /* inputs 2 or 1 */
+        for (const Setting &s : kRecording)
+            ok = ok && codec_write(s.reg, s.value);
+    } else {
+        ok = ok && codec_write(kAdcPower, 0xffu);
+    }
     ok = ok && codec_write(0x00u, 0x07u); /* charges the capacitors quickly, */
     if (ok) kpi_IOSleep(100u);
     ok = ok && codec_write(0x00u, 0x05u); /* and keeps them so */
@@ -102,6 +119,11 @@ void prepare(uint32_t gpll_hz) noexcept {
         return;
     }
     g.gpll_hz = gpll_hz;
+    (void)kpi_PE_parse_boot_argn("malum_mic", &g.microphone, sizeof(g.microphone));
+    g.dma_in.regs = g.dma.regs;
+    g.dma_in.channel = 1u;
+    g.dma_in.request = 1u;
+    g.dma_in.receive = true;
     amplifier(false);
     g.gpio3.wr32(0x08u, 1u << (7u + 16u) | 1u << 7);          /* an output */
     g.gpio1.wr32(0x0cu, 1u << (11u + 16u));                   /* the plug's switch: an input */
@@ -109,6 +131,7 @@ void prepare(uint32_t gpll_hz) noexcept {
     ioc.wr32(0x30u, 0xff000000u | 1u << 12 | 1u << 8);        /* GPIO 1 C2, C3: MCLK, SCLK */
     ioc.wr32(0x34u, 0xf0f00000u | 1u << 12 | 1u << 4);        /* C5, C7: LRCK, SDO0 */
     ioc.wr32(0x38u, 0xf0ff0000u | 0x99u);                     /* D0, D1: I2C 7; D3: GPIO */
+    ioc.wr32(0x3cu, 0x000f0000u | 2u);                        /* D4: SDI0 */
     g.cru.wr32(0x828u, 1u << (5u + 16u) | 1u << (14u + 16u)); /* clocks of DMAC 0 and I2C 7 on */
     g.cru.wr32(0x82cu, 1u << (6u + 16u));
     g.cru.wr32(0x81cu, 0xf0u << 16); /* and of I2S 0's transmitter */
@@ -121,9 +144,12 @@ void prepare(uint32_t gpll_hz) noexcept {
 bool ready() noexcept {
     return g.ready;
 }
+bool has_microphone() noexcept {
+    return g.ready && (g.microphone == 1u || g.microphone == 2u);
+}
 
 void start(uint32_t rate_hz, uint32_t ring, uint32_t ring_bytes, uint32_t start, uintptr_t code,
-           uint32_t code_phys) noexcept {
+           uint32_t code_phys, uint32_t input) noexcept {
     uint32_t m = 0u, n = 0u;
     if (!g.ready || !pl330::fraction(rate_hz * kMclkPerFrame, g.gpll_hz, m, n) || !g.dma.halt()) return;
     g.cru.wr32(0x360u, (1u << 9 | 0x1fu << 4) << 16); /* from the GPLL, undivided */
@@ -135,10 +161,13 @@ void start(uint32_t rate_hz, uint32_t ring, uint32_t ring_bytes, uint32_t start,
     g.cru.wr32(0xa1cu, 1u << (7u + 16u));
     kpi_IODelay(5u);
     i2s_out::set_format(g.i2s, kMclkPerFrame);
-    g.i2s.wr32(i2s_out::kDmacr, i2s_out::kTxWatermark | i2s_out::kTxDma);
+    const bool record = has_microphone() && g.dma_in.halt() &&
+                        g.dma_in.start(input, ring_bytes, start, static_cast<uint32_t>(kI2s) + i2s_out::kRxdr,
+                                       code + 0x100u, code_phys + 0x100u);
+    g.i2s.wr32(i2s_out::kDmacr, i2s_out::kTxWatermark | i2s_out::kTxDma | (record ? i2s_out::kRxDma : 0u));
     g.playing =
         g.dma.start(ring, ring_bytes, start, static_cast<uint32_t>(kI2s) + i2s_out::kTxdr, code, code_phys);
-    g.i2s.wr32(i2s_out::kXfer, 1u);
+    g.i2s.wr32(i2s_out::kXfer, record ? 3u : 1u);
     /* Its state machines have to begin anew with the clocks. */
     if (!codec_write(kChipPower, 0xf0u) || !codec_write(kChipPower, 0u) ||
         !codec_write(kDacControl3, kPlaying))
@@ -153,6 +182,7 @@ void stop() noexcept {
     amplifier(false);
     (void)codec_write(kDacControl3, kMuted);
     (void)g.dma.halt();
+    if (has_microphone()) (void)g.dma_in.halt();
     g.i2s.wr32(i2s_out::kDmacr, i2s_out::kTxWatermark);
     g.i2s.wr32(i2s_out::kXfer, 0u);
 }
@@ -171,6 +201,9 @@ void tick() noexcept {
         ++g.reports;
         klog("[MALUM-JACK] plays: DMA status 0x%x, from 0x%x to 0x%x in 10 ticks, FIFO %u, %u underruns\n",
              g.dma.status(), g.first, g.dma.source(), g.i2s.rd32(i2s_out::kFifoLevel) & 0x3fu, g.underruns);
+        if (has_microphone())
+            klog("[MALUM-JACK] records: DMA status 0x%x, at 0x%x\n", g.dma_in.status(),
+                 g.dma_in.destination());
     }
 }
 
