@@ -5,9 +5,9 @@ waiting, and some experience with Linux. If you get stuck, the serial console is
 
 Tested with this board only. Other RK3588 boards need other addresses, clocks and pins.
 
-**What was tested:** steps 1 to 6 from a fresh copy of the repository on Debian 13, and what they gave on the board, except for
-step 4's disk: this project's board has had its own, made the same way, since 22 December. The first start of an empty drive
-was not repeated there, so expect small surprises in step 7.
+**What was tested:** all steps on 26 December 2026 from a fresh copy of the repository on Debian 13. The bootloader's settings, the
+kernel image and the graphics driver ran on the board. Step 4's new disk was started in QEMU, where the account of step 7 was made
+on it; the board has had its own disk, made the same way, since 22 December.
 
 ## You need
 
@@ -134,7 +134,8 @@ address in your router, or on the serial console, and log in:
 ssh root@BOARD
 ```
 
-Make your account there, with a password of your own. This also tells macOS that its setup is done:
+Make your account there, with a password of your own. The first command can take a minute after it has the password; let it
+finish. The second tells macOS that its setup is done:
 
 ```bash
 sysadminctl -addUser NAME -fullName "Your Name" -password - -admin
