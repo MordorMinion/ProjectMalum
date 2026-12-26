@@ -81,7 +81,7 @@ inline void retain(const void *obj) noexcept {
 
 /* ------------------------------------------------------------------ state */
 
-CustomMetaClass g_meta{};
+CustomMetaClass g_shim_meta{}, g_meta{};
 uint64_t *g_vptr = nullptr;
 void *g_self = nullptr;
 IOService *g_provider = nullptr;
@@ -1240,7 +1240,10 @@ IOService *start(IOService *provider, const Scanout &scanout) noexcept {
 
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
     const bool meta_ok =
-        g_meta.init("MalumHDMIFramebuffer", &kpi_gMetaClass_IOMobileFramebufferLegacy, kInstanceSize,
+        /* System Information finds the monitor of a GPU by this class, which virtual Macs do not have. */
+        g_shim_meta.init("IOMobileFramebufferShim", &kpi_gMetaClass_IOMobileFramebufferLegacy, kInstanceSize,
+                         [](const OSMetaClass *) noexcept -> OSObject * { return nullptr; }) &&
+        g_meta.init("MalumHDMIFramebuffer", g_shim_meta.as_meta(), kInstanceSize,
                     [](const OSMetaClass *) noexcept -> OSObject * { return nullptr; });
     if (mod) kpi_OSMetaClass_postModLoad(mod);
     if (!meta_ok) return nullptr;
