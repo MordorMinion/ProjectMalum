@@ -199,7 +199,7 @@ static uint64_t g_wfi_traps, g_sync_traps, g_last_wfi_elr, g_irq_traps, g_last_s
 #endif
 
 #ifdef MALUM_WDT_BASE
-/* Optional DesignWare watchdog keep-alive (RK3588 WDT_NS at 0xfeaf0000, armed by the boot script): the
+/* Optional DesignWare watchdog keep-alive (RK3588 WDT_NS at 0xfeaf0000), armed at entry: the
  * stub restarts it on every trap until MALUM_WDT_DEADLINE_S seconds after entry, then stops, so the
  * board resets within one watchdog period of the deadline or of the kernel going quiet. WFI is trapped
  * (HCR_EL2.TWI) so that an idle kernel keeps feeding it. */
@@ -1436,7 +1436,9 @@ void el2_main(void) {
 #ifdef MALUM_WDT_BASE
     {
         g_wdt_deadline = el2_cntpct() + MALUM_WDT_DEADLINE_S * el2_cntfrq();
+        *(volatile uint32_t *)(MALUM_WDT_BASE + 0x04) = 0xffu; /* WDT_TORR: 2^31 ticks of 24 MHz, 89 s */
         el2_wdt_feed();
+        *(volatile uint32_t *)(MALUM_WDT_BASE + 0x00) = 1u; /* WDT_CR: on, and a timeout resets */
         uart_puts("[EL2] watchdog kept alive for ");
         uart_hex(MALUM_WDT_DEADLINE_S);
         uart_puts(" s\n");
