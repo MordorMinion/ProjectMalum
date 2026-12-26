@@ -708,19 +708,25 @@ static struct rcache *render_for(const struct pipe_ent *pipeline, unsigned fmt, 
     return rc;
 }
 
+/* What a function is called in its library */
+static const char *entry_name(const struct spec *s) {
+    const size_t prefix = strlen(MG_SKYLIGHT);
+    return strncmp(s->base, MG_SKYLIGHT, prefix) ? s->base : s->base + prefix;
+}
+
 static void build_pipeline(struct rcache *rc) {
     const struct pipe_ent *pe = rc->pipeline;
     const char *label = pe->label;
     struct rwa_render_shape shape = pe->shape;
     shape.color_format[0] = rc->fmt;
     double t0 = now_ms();
-    rc->r = rwa_render_create(dev, pe->v->bc, pe->v->bcsize, pe->v->base, pe->fs->bc, pe->fs->bcsize,
-                              pe->fs->base, &shape, &rc->info, rc->why, sizeof rc->why);
+    rc->r = rwa_render_create(dev, pe->v->bc, pe->v->bcsize, entry_name(pe->v), pe->fs->bc, pe->fs->bcsize,
+                              entry_name(pe->fs), &shape, &rc->info, rc->why, sizeof rc->why);
     double dt = now_ms() - t0;
     if (dt > 500) printf("pipeline %s fmt %u: %.0f ms\n", label, rc->fmt, dt);
     if (rc->r) {
         char w2[400] = "";
-        if (rwa_module_textures(dev, pe->fs->bc, pe->fs->bcsize, pe->fs->base, rc->td, 16, &rc->ntd, w2,
+        if (rwa_module_textures(dev, pe->fs->bc, pe->fs->bcsize, entry_name(pe->fs), rc->td, 16, &rc->ntd, w2,
                                 sizeof w2)) {
             printf("textures of %s: %s\n", label, w2);
             rc->ntd = 0;
@@ -778,6 +784,8 @@ static int start_pipeline_workers(void) {
         pipeline_slot(pe, fmt)->warm = 1; /* at most npipes entries, fewer than the cache capacity */
     }
     nwarm = nrcache;
+    if (nwarm == 0)
+        printf("warmed 0 pipelines (0 refused) in 0.0 s\n"); /* start-desktop.sh waits for this line */
     long cores = sysconf(_SC_NPROCESSORS_ONLN);
     for (long i = 0; i < (cores < 1 ? 1 : cores > 8 ? 8 : cores); i++) {
         pthread_t worker;
