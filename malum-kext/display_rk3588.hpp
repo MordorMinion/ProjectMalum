@@ -5,7 +5,7 @@
 
 namespace malum::display {
 
-/* Take over the VOP2 at `vop` with its running Esmart0 window. `frames` is the address of 16 MiB of RAM below
+/* Take over the VOP2 at `vop` with its running Esmart0 window. `frames` is the address of 48 MiB of RAM below
  * 4 GiB that nothing else uses, for two frames; 0 keeps drawing into the bootloader's framebuffer. */
 bool register_rk3588_display(uint64_t vop, uint64_t frames) noexcept;
 

@@ -1,7 +1,7 @@
 U-Boot v2026.10: a start without waiting
 
 Apply with patch -p1 after the three others here. `rkusb` starts the USB host controllers, which macOS needs, and leaves
-the search for devices to macOS: `usb start` takes 6.4 s for it. `rkhdmi` counts frames for a tenth of a second. The
+the search for devices to macOS: `usb start` takes 6.4 s for it. The
 boot command that goes with it, with the kernel on the SSD (412 MiB/s, the SD card has 11) and the card as a second try;
 CONFIG_BOOTDELAY=0 is for a U-Boot that another one with a delay has started:
 
@@ -21,25 +21,6 @@ diff -urN a/arch/arm/mach-rockchip/rk3588/Makefile b/arch/arm/mach-rockchip/rk35
  obj-y += rkcpu.o
 +obj-y += rkusb.o
  endif
-diff -urN a/arch/arm/mach-rockchip/rk3588/hdmi_fb.c b/arch/arm/mach-rockchip/rk3588/hdmi_fb.c
---- a/arch/arm/mach-rockchip/rk3588/hdmi_fb.c
-+++ b/arch/arm/mach-rockchip/rk3588/hdmi_fb.c
-@@ -258,13 +258,13 @@
- 	writel(0xffffffff, VOP + 0xa4);
- 	udelay(10);
- 	start = get_timer(0);
--	while (get_timer(start) < 1000)
-+	while (get_timer(start) < 100)
- 		if (readl(VOP + 0xac) & BIT(0)) {
- 			writel(HI(BIT(0), BIT(0)), VOP + 0xa4);
- 			frames++;
- 			udelay(100);
- 		}
--	printf("PHY status %08x, frames in 1 s %u, VOP raw interrupts %08x\n",
-+	printf("PHY status %08x, frames in 100 ms %u, VOP raw interrupts %08x\n",
- 	       readl(PHY_GRF + 0x80), frames, readl(VOP + 0xac));
- 	printf("HDMI CMU %08x, video %08x, monitor %08x %08x %08x %08x\n",
- 	       readl(HDMI + 0xb0), readl(HDMI + 0x814), readl(HDMI + 0x884),
 diff -urN a/arch/arm/mach-rockchip/rk3588/rkusb.c b/arch/arm/mach-rockchip/rk3588/rkusb.c
 --- a/arch/arm/mach-rockchip/rk3588/rkusb.c
 +++ b/arch/arm/mach-rockchip/rk3588/rkusb.c

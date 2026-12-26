@@ -2,9 +2,14 @@
  *
  * The bootloader sets up HDMI, the video timing on VP0 and a 32-bit window (Esmart0). This driver reads the
  * picture's size and address back from the window registers, gives them to iomfb_rk3588.cpp, and supplies the
- * vertical sync and the page flip. Register layout: Linux rockchip_drm_vop2.h. */
+ * vertical sync and the page flip. Register layout: Linux rockchip_drm_vop2.h.
+ *
+ * What the monitor is comes from its EDID (hdmi_rk3588.cpp), also when another one is plugged in. The mode stays the
+ * bootloader's: that one chooses what the monitor prefers. */
 
 #include "display_rk3588.hpp"
+#include "display_edid.hpp"
+#include "hdmi_rk3588.hpp"
 #include "iomfb_rk3588.hpp"
 #include "malum_platform.hpp"
 #include "vma2_kpi.hpp"
@@ -18,7 +23,8 @@ constexpr uint32_t kVersion = 0x004u;
 constexpr uint32_t kVp0IntClear = 0x0a4u;
 constexpr uint32_t kVp0IntRaw = 0x0acu;
 constexpr uint32_t kVp0Ctrl = 0xc00u;
-constexpr uint32_t kWinCtrl = 0x1810u; // bit 0: on, bits 5:1: format, 0 = ARGB8888
+constexpr uint32_t kVp0HTotal = 0xc48u, kVp0VTotal = 0xc50u; // bits 28:16
+constexpr uint32_t kWinCtrl = 0x1810u;                       // bit 0: on, bits 5:1: format, 0 = ARGB8888
 constexpr uint32_t kWinAddress = 0x1814u;
 constexpr uint32_t kWinStride = 0x181cu; // bits 15:0, 32-bit words
 constexpr uint32_t kWinSize = 0x1820u;   // (height - 1) << 16 | (width - 1)
@@ -28,13 +34,18 @@ constexpr uint32_t kFrameStart = 1u << 0;
 constexpr uint32_t kVp0Standby = 1u << 31;
 constexpr uint32_t kVp0 = 1u << 0; // in kCfgDone: set until the frame start that takes the settings over
 constexpr uint32_t kCommitVp0 = 1u << 15 | kVp0 << 16 | kVp0;
-constexpr uint64_t kFramesBytes = 16u << 20;
+constexpr uint64_t kFramesBytes = 48u << 20;
 constexpr uint32_t kProviderSize = 0x180u;
 
 MmioRegion g_vop{};
 uint32_t g_base = 0u;
 uint32_t g_frame_bytes = 0u;
 CustomMetaClass g_meta{};
+
+uint8_t g_edid[hdmi::kEdidBytes]{};
+uint32_t g_edid_bytes = 0u;
+mbox::EdidMode g_monitor{};
+iomfb::Scanout g_scanout{};
 
 const OSMetaClass *prov_getMetaClass(const void *) noexcept {
     return g_meta.as_meta();
@@ -60,6 +71,51 @@ bool wait_vsync() noexcept {
 void flip(uint32_t index) noexcept {
     g_vop.wr32(kWinAddress, g_base + index * g_frame_bytes);
     g_vop.wr32(kCfgDone, kCommitVp0);
+}
+
+/* The monitor's name, size and colours for macOS */
+void describe_monitor(iomfb::Scanout &so) noexcept {
+    g_monitor = {};
+    const bool known = g_edid_bytes != 0u && mbox::parse_edid_full(g_edid, g_edid_bytes, g_monitor);
+    so.edid = known ? g_edid : nullptr;
+    so.manufacturer = known ? g_monitor.manufacturer : "";
+    so.product_name = known && g_monitor.monitor_name[0] != 0 ? g_monitor.monitor_name : "HDMI";
+    so.width_cm = g_monitor.width_cm;
+    so.height_cm = g_monitor.height_cm;
+    if (known)
+        klog("[MALUM-RKDISP] monitor %s \"%s\", %u x %u cm, EDID of %u bytes, prefers %ux%u\n",
+             so.manufacturer, so.product_name, so.width_cm, so.height_cm, g_edid_bytes, g_monitor.width,
+             g_monitor.height);
+    else
+        klog("[MALUM-RKDISP] %s\n", hdmi::connected() ? "monitor without a readable EDID" : "no monitor");
+}
+
+/* While no monitor is there macOS keeps its desktop, as it would lose the windows' places otherwise. */
+void watch_monitor(void *) noexcept {
+    bool was = hdmi::connected();
+    for (;;) {
+        kpi_IOSleep(500u);
+        const bool now = hdmi::connected();
+        if (now == was) continue;
+        kpi_IOSleep(300u); /* the contacts, and the monitor's memory */
+        if (hdmi::connected() != now) continue;
+        was = now;
+        if (!now) {
+            klog("[MALUM-RKDISP] monitor unplugged\n");
+            continue;
+        }
+        uint8_t edid[hdmi::kEdidBytes];
+        const uint32_t bytes = hdmi::read_edid(edid);
+        bool same = bytes == g_edid_bytes;
+        for (uint32_t i = 0u; i < bytes; ++i)
+            same = same && edid[i] == g_edid[i];
+        klog("[MALUM-RKDISP] %s monitor plugged in\n", same ? "the same" : "another");
+        if (same) continue;
+        mem_copy(g_edid, edid, sizeof(edid));
+        g_edid_bytes = bytes;
+        describe_monitor(g_scanout);
+        iomfb::reconfigure(g_scanout, true);
+    }
 }
 
 IOService *make_provider(uint32_t width, uint32_t height) noexcept {
@@ -141,7 +197,22 @@ bool register_rk3588_display(uint64_t vop, uint64_t frames) noexcept {
         return false;
     }
 
-    iomfb::Scanout so{};
+    const bool monitor = hdmi::start();
+    if (monitor) g_edid_bytes = hdmi::read_edid(g_edid);
+    iomfb::Scanout &so = g_scanout;
+    describe_monitor(so);
+    const uint32_t h_total = g_vop.rd32(kVp0HTotal) >> 16 & 0x1fffu,
+                   v_total = g_vop.rd32(kVp0VTotal) >> 16 & 0x1fffu;
+    uint32_t khz = hdmi::counted_khz();
+    for (uint32_t i = 0u; i < g_monitor.timing_count; ++i) {
+        const mbox::EdidTiming &t = g_monitor.timings[i];
+        if (t.width == width && t.height == height && t.width + t.h_blank == h_total &&
+            t.height + t.v_blank == v_total)
+            khz = t.pclk_hz / 1000u;
+    }
+    hdmi::g_pixel_khz = khz;
+    const uint32_t refresh = hdmi::refresh_mhz(khz, h_total, v_total);
+
     so.pixels = reinterpret_cast<uint8_t *>(va);
     so.width = width;
     so.height = height;
@@ -152,13 +223,13 @@ bool register_rk3588_display(uint64_t vop, uint64_t frames) noexcept {
     so.flip = flip;
     so.wait_vsync = wait_vsync;
     so.lock = kpi_IOLockAlloc();
-    so.refresh_mhz = 60000u;
-    so.manufacturer = "";
-    so.product_name = "HDMI";
+    so.refresh_mhz = refresh >= 23000u && refresh <= 240000u ? refresh : 60000u;
     so.connected_at_boot = true;
     const bool ok = iomfb::start(prov, so) != nullptr;
-    klog("[MALUM-RKDISP] %ux%u stride %u at 0x%x, %s: %s\n", width, height, stride, g_base,
+    klog("[MALUM-RKDISP] %ux%u at %u.%03u Hz, %u kHz, stride %u at 0x%x, %s: %s\n", width, height,
+         so.refresh_mhz / 1000u, so.refresh_mhz % 1000u, khz, stride, g_base,
          two ? "two frames" : "one frame", ok ? "started" : "failed");
+    if (ok && monitor) (void)kpi_IOCreateThread(watch_monitor, nullptr);
     return ok;
 }
 

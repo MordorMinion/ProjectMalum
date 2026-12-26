@@ -1,9 +1,10 @@
-U-Boot v2026.10: 1920x1080 at 60 Hz on HDMI0 of the RK3588
+U-Boot v2026.10: a picture on HDMI0 of the RK3588
 
 Adds the command `rkhdmi`, which starts the HDMI PHY, the HDMI transmitter and the VOP2 with a 32-bit framebuffer
-at 0x60000000 and draws a test picture; `rkhdmi status` prints the measured signal. Register values and order are
-those of the Linux v6.18 drivers (GPL-2.0). One fixed mode, no EDID. macOS takes the picture over with malum_vop
-(malum-kext/README.md). Apply with patch -p1.
+at 0x65000000 and draws a test picture. The mode is the one that the monitor's EDID prefers, or the largest in it that
+needs no more than 340 MHz, or 1920x1080 at 60 Hz without an EDID; `rkhdmi 1280x720` takes that one from the EDID.
+`rkhdmi status` prints the measured signal. Register values and order are those of the Linux v6.18 drivers (GPL-2.0).
+macOS takes the picture over with malum_vop (malum-kext/README.md). Apply with patch -p1.
 
 diff -urN a/arch/arm/mach-rockchip/rk3588/Makefile b/arch/arm/mach-rockchip/rk3588/Makefile
 --- a/arch/arm/mach-rockchip/rk3588/Makefile
@@ -18,10 +19,10 @@ diff -urN a/arch/arm/mach-rockchip/rk3588/Makefile b/arch/arm/mach-rockchip/rk35
 diff -urN a/arch/arm/mach-rockchip/rk3588/hdmi_fb.c b/arch/arm/mach-rockchip/rk3588/hdmi_fb.c
 --- a/arch/arm/mach-rockchip/rk3588/hdmi_fb.c
 +++ b/arch/arm/mach-rockchip/rk3588/hdmi_fb.c
-@@ -0,0 +1,309 @@
+@@ -0,0 +1,501 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
-+ * Fixed 1920x1080 at 60 Hz framebuffer on HDMI0 of the RK3588.
++ * Framebuffer on HDMI0 of the RK3588, in the monitor's preferred mode if that needs no more than HDMI 1.4's 340 MHz.
 + *
 + * Register sequences follow the Linux v6.18 drivers rockchip_drm_vop2.c,
 + * dw-hdmi-qp.c, dw_hdmi_qp-rockchip.c and phy-rockchip-samsung-hdptx.c.
@@ -50,15 +51,31 @@ diff -urN a/arch/arm/mach-rockchip/rk3588/hdmi_fb.c b/arch/arm/mach-rockchip/rk3
 +#define HDMI		0xfde80000UL
 +#define PHY		0xfed60000UL
 +
-+#define WIDTH		1920
-+#define HEIGHT		1080
-+#define HTOTAL		2200
-+#define HSYNC		44
-+#define HSTART		192
-+#define VTOTAL		1125
-+#define VSYNC		5
-+#define VSTART		41
++#define IOC1		0xfd5f8000UL	/* pin functions, RK3588_BUS_IOC */
++#define IOC_PULL1	0xfd5f9000UL	/* RK3588_VCCIO1_4_IOC */
++
 +#define BG_DELAY	54
++#define MAX_KHZ		340000
++#define MAX_BYTES	(24u << 20)	/* of a frame: macOS has 48 MiB for two */
++
++struct mode {
++	u32 khz;
++	u32 width, hfront, hsync, hback;
++	u32 height, vfront, vsync, vback;
++	int hpos, vpos;
++};
++
++static const struct mode full_hd = { 148500, 1920, 88, 44, 148, 1080, 4, 5, 36, 1, 1 };
++
++static u32 htotal(const struct mode *m)
++{
++	return m->width + m->hfront + m->hsync + m->hback;
++}
++
++static u32 vtotal(const struct mode *m)
++{
++	return m->height + m->vfront + m->vsync + m->vback;
++}
 +
 +#define HI(mask, val)	(((mask) << 16) | (val))
 +#define RST_MAIN(n)	(CRU + 0xa00 + (n) * 4)
@@ -97,7 +114,76 @@ diff -urN a/arch/arm/mach-rockchip/rk3588/hdmi_fb.c b/arch/arm/mach-rockchip/rk3
 +	return -1;
 +}
 +
-+static int phy_pll_on(void)
++/* The fraction next to num / den with numbers that fit into the PLL's registers */
++static void fraction(u32 num, u32 den, u32 *k, u32 *lc)
++{
++	u64 best = ~0ull;
++	u32 n, d;
++
++	for (d = 1; d < 256; d++) {
++		u64 err;
++
++		n = ((u64)num * d + den / 2) / den;
++		if (n > 127)
++			continue;
++		err = abs((s64)((u64)num * d) - (s64)((u64)n * den)) * 1000ull / d;
++		if (err < best) {
++			best = err;
++			*k = n;
++			*lc = d;
++		}
++	}
++}
++
++/* The PLL runs at 5 bits per pixel and channel, times an even divider that brings it to 2 to 4 GHz; its reference has 24 MHz.
++ * What is missing to a multiple of that comes from the sigma-delta modulator (rk_hdptx_phy_clk_pll_calc() of Linux). */
++static int phy_pll_rate(u32 khz)
++{
++	u32 div, vco = 0, m = 0, sdc, k = 0, lc = 1, k2 = 0, lc2 = 1;
++
++	if (khz == 148500) {	/* the row of ropll_tmds_cfg */
++		m = 0x7b;
++		div = 4;
++		k = 3;
++		lc = 4;
++		k2 = 5;
++		lc2 = 0x10;
++		goto set;
++	}
++	for (div = 16; div; div = div > 2 ? div - 2 : div - 1) {
++		vco = khz * 5 * div;
++		m = DIV_ROUND_UP(vco, 24000);
++		if (vco >= 2000000 && vco <= 4000000 && m >= 20 && m <= 255)
++			break;
++	}
++	if (!div)
++		return -1;
++	if (m * 24000 != vco) {
++		for (sdc = 264000; sdc * 8 <= m * 24000; sdc += 24000)
++			if (sdc > 750000)
++				return -1;
++		fraction(m * 24000 - vco, sdc / 16, &k, &lc);
++		fraction(sdc * 8 - m * 24000, sdc, &k2, &lc2);
++	}
++set:
++	phy_w(0x51, m);
++	phy_w(0x55, m);
++	phy_w(0x59, 0x11);
++	phy_w(0x5a, (div - 1) << 4);
++	phy_mod(0x5e, BIT(6), k ? BIT(6) : 0);
++	if (!k)
++		phy_mod(0x5e, 0xf, 0);
++	phy_mod(0x64, BIT(3), k && khz != 148500 ? BIT(3) : 0);
++	phy_w(0x60, lc);
++	phy_w(0x65, k);
++	phy_mod(0x69, 7, 5);
++	phy_w(0x6c, k2);
++	phy_w(0x70, lc2);
++	phy_mod(0x86, 0xff, (div - 1) << 4 | 1);
++	return 0;
++}
++
++static int phy_pll_on(u32 khz)
 +{
 +	writel(HI(BIT(5), BIT(5)), RST_MAIN(72));
 +	udelay(25);
@@ -108,19 +194,8 @@ diff -urN a/arch/arm/mach-rockchip/rk3588/hdmi_fb.c b/arch/arm/mach-rockchip/rk3
 +	seq(common_cmn_init);
 +	seq(tmds_cmn_init);
 +
-+	/* 148.5 MHz row of ropll_tmds_cfg */
-+	phy_w(0x51, 0x7b);
-+	phy_w(0x55, 0x7b);
-+	phy_w(0x59, 0x11);
-+	phy_w(0x5a, 3 << 4);
-+	phy_mod(0x5e, BIT(6), BIT(6));
-+	phy_mod(0x64, BIT(3), 0);
-+	phy_w(0x60, 4);
-+	phy_w(0x65, 3);
-+	phy_mod(0x69, 7, 5);
-+	phy_w(0x6c, 5);
-+	phy_w(0x70, 0x10);
-+	phy_mod(0x86, 0xff, 3 << 4 | 1);
++	if (phy_pll_rate(khz))
++		return -1;
 +
 +	writel(HI(0x60, 0x60), PHY_GRF);
 +	udelay(15);
@@ -152,8 +227,9 @@ diff -urN a/arch/arm/mach-rockchip/rk3588/hdmi_fb.c b/arch/arm/mach-rockchip/rk3
 +	writel(BIT(15) | BIT(0) | BIT(16), VOP);
 +}
 +
-+static void vop_on(ulong fb)
++static void vop_on(ulong fb, const struct mode *m)
 +{
++	const u32 hstart = m->hsync + m->hback, vstart = m->vsync + m->vback;
 +	u32 sel, i;
 +
 +	clrbits_le32(VOP + 0x34, 0x8f);	/* internal power domains on */
@@ -161,27 +237,27 @@ diff -urN a/arch/arm/mach-rockchip/rk3588/hdmi_fb.c b/arch/arm/mach-rockchip/rk3
 +	writel(BIT(15), VOP);
 +	clrbits_le32(VOP + 0x08, BIT(31));
 +
-+	/* interface: VP0 to HDMI0, both syncs positive */
++	/* interface: VP0 to HDMI0 */
 +	writel(HI(BIT(1), BIT(1)), VOP_GRF + 0x08);
-+	writel(HI(0x60, 0), VO1_GRF);
++	writel(HI(0x60, (m->hpos ? 0 : BIT(5)) | (m->vpos ? 0 : BIT(6))), VO1_GRF);
 +	writel(2, VP0 + 0x0c);
 +	clrsetbits_le32(VOP + 0x28, 3 << 16, BIT(3));
 +	clrsetbits_le32(VOP + 0x2c, 7 << 16, 1 << 18 | 2 << 16);
 +	setbits_le32(VOP + 0x30, BIT(28));
 +
 +	/* timing */
-+	writel(HTOTAL << 16 | HSYNC, VP0 + 0x48);
-+	writel(HSTART << 16 | (HSTART + WIDTH), VP0 + 0x4c);
-+	writel(VSTART << 16 | (VSTART + HEIGHT), VP0 + 0x54);
-+	writel((VSTART + HEIGHT) << 16 | (VSTART + HEIGHT), VOP + 0x70);
-+	writel(VTOTAL << 16 | VSYNC, VP0 + 0x50);
++	writel(htotal(m) << 16 | m->hsync, VP0 + 0x48);
++	writel(hstart << 16 | (hstart + m->width), VP0 + 0x4c);
++	writel(vstart << 16 | (vstart + m->height), VP0 + 0x54);
++	writel((vstart + m->height) << 16 | (vstart + m->height), VOP + 0x70);
++	writel(vtotal(m) << 16 | m->vsync, VP0 + 0x50);
 +	writel(0, VP0 + 0x04);
 +	writel(HI(3 << 7, 1 << 7), CRU + 0x300 + 112 * 4); /* dclk from the PHY */
 +
 +	writel(BG_DELAY << 24, VOP + 0x6e0);
-+	writel((BG_DELAY + WIDTH / 2 - 1) << 16 | HSYNC, VP0 + 0x30);
-+	writel(HSTART << 16 | (HSTART + WIDTH), VP0 + 0x34);
-+	writel(VSTART << 16 | (VSTART + HEIGHT), VP0 + 0x38);
++	writel((BG_DELAY + m->width / 2 - 1) << 16 | m->hsync, VP0 + 0x30);
++	writel(hstart << 16 | (hstart + m->width), VP0 + 0x34);
++	writel(vstart << 16 | (vstart + m->height), VP0 + 0x38);
 +	writel(0x10001000, VP0 + 0x3c);
 +	writel(0, VP0 + 0x40);
 +	writel(0, VP0 + 0x2c);
@@ -202,9 +278,9 @@ diff -urN a/arch/arm/mach-rockchip/rk3588/hdmi_fb.c b/arch/arm/mach-rockchip/rk3
 +	clrbits_le32(ESMART0, 0xf);
 +	clrsetbits_le32(ESMART0 + 0x04, BIT(31) | 0x1f << 12 | 0x1f << 4, 0xb << 12 | 0xa << 4);
 +	writel(fb, ESMART0 + 0x14);
-+	writel(WIDTH, ESMART0 + 0x1c);
-+	writel((HEIGHT - 1) << 16 | (WIDTH - 1), ESMART0 + 0x20);
-+	writel((HEIGHT - 1) << 16 | (WIDTH - 1), ESMART0 + 0x24);
++	writel(m->width, ESMART0 + 0x1c);
++	writel((m->height - 1) << 16 | (m->width - 1), ESMART0 + 0x20);
++	writel((m->height - 1) << 16 | (m->width - 1), ESMART0 + 0x24);
 +	writel(0, ESMART0 + 0x28);
 +	writel(0, ESMART0 + 0x30);
 +	writel(0, ESMART0 + 0x34);
@@ -216,10 +292,11 @@ diff -urN a/arch/arm/mach-rockchip/rk3588/hdmi_fb.c b/arch/arm/mach-rockchip/rk3
 +	vop_done();
 +}
 +
-+static void hdmi_on(void)
++static void hdmi_on(const struct mode *m)
 +{
-+	/* AVI: RGB, 16:9, full range, VIC 16 */
-+	static const u8 avi[17] = { 0x82, 2, 13, 0, 0x10, 0x28, 0x08, 16 };
++	/* AVI: RGB, full range; 16:9 and VIC 16 for 1080p60, the others are the monitor's own and have no number */
++	const int numbered = m->khz == 148500 && htotal(m) == 2200 && m->height == 1080;
++	const u8 avi[17] = { 0x82, 2, 13, 0, 0x10, numbered ? 0x28 : 0x08, 0x08, numbered ? 16 : 0 };
 +	u32 sum = 0, w[4] = { 0 };
 +	int i;
 +
@@ -248,28 +325,143 @@ diff -urN a/arch/arm/mach-rockchip/rk3588/hdmi_fb.c b/arch/arm/mach-rockchip/rk3
 +	writel(HI(0x2e00, 0x2e00), VO1_GRF + 0x0c);
 +	writel(HI(0x3000, 0x3000), SYS_GRF + 0x31c);
 +	writel(HI(BIT(10), BIT(10)), VO1_GRF + 0x24);
-+	writel(HI(BIT(13), BIT(13)), SYS_GRF + 0x308);
 +	writel(0, HDMI + 0x3014);
 +	writel(0, HDMI + 0x3024);
 +	writel(428571429, HDMI + 0x80);
 +}
 +
-+static void bars(ulong fb)
++static void bars(ulong fb, u32 width, u32 height)
 +{
 +	static const u32 c[8] = { 0xffffff, 0xffff00, 0x00ffff, 0x00ff00,
 +				  0xff00ff, 0xff0000, 0x0000ff, 0x000000 };
 +	u32 *p = (u32 *)fb;
 +	int x, y;
 +
-+	for (y = 0; y < HEIGHT; y++)
-+		for (x = 0; x < WIDTH; x++)
-+			if (x < 4 || y < 4 || x >= WIDTH - 4 || y >= HEIGHT - 4)
++	for (y = 0; y < height; y++)
++		for (x = 0; x < width; x++)
++			if (x < 4 || y < 4 || x >= width - 4 || y >= height - 4)
 +				*p++ = 0xffffffff;
-+			else if (y < 900)
-+				*p++ = 0xff000000 | c[x / 240];
++			else if (y < height * 5 / 6)
++				*p++ = 0xff000000 | c[x * 8 / width];
 +			else
-+				*p++ = 0xff000000 | (x * 255 / WIDTH) * 0x010101;
-+	flush_dcache_range(fb, fb + WIDTH * HEIGHT * 4);
++				*p++ = 0xff000000 | (x * 255 / width) * 0x010101;
++	flush_dcache_range(fb, fb + width * height * 4);
++}
++
++/* The monitor's signals: detection and its data channel. */
++static void pins_on(void)
++{
++	writel(HI(0xf0, 0x50), IOC1 + 0x24);		/* GPIO1_A5: hpd, without the pull-down that hides it */
++	writel(HI(3 << 10, 0), IOC_PULL1 + 0x110);
++	writel(HI(0xf000, 0x5000), IOC1 + 0x8c);	/* GPIO4_B7: scl */
++	writel(HI(0xf, 5), IOC1 + 0x90);		/* GPIO4_C0: sda */
++	writel(HI(0x3000, 0x1000), SYS_GRF + 0x308);	/* the state shows only when its interrupt is not masked */
++	writel(1, HDMI + 0xec);
++	writel(0x085c085c, HDMI + 0xe4);
++}
++
++static int connected(void)
++{
++	return !!(readl(SYS_GRF + 0x384) & BIT(16));
++}
++
++/* A byte of the monitor's EDID. Registers 0xe0 to 0xf0 of the controller are only for writing: a read hangs the bus. */
++static int edid_byte(u32 at, u8 *to)
++{
++	const u32 control = 0x50 << 5;
++	int t;
++
++	writel(control, HDMI + 0xf4);
++	writel(7, HDMI + 0x3028);
++	writel(control | at << 12 | BIT(2), HDMI + 0xf4);
++	for (t = 0; t < 1000 && !(readl(HDMI + 0x3020) & 5); t++)
++		udelay(10);
++	*to = readl(HDMI + 0x10c);
++	return (readl(HDMI + 0x3020) & 5) == 1 ? 0 : -1;
++}
++
++static int edid_block(u8 *to, int block)
++{
++	int i;
++	u8 sum = 0;
++
++	writel(7, HDMI + 0x3024);
++	edid_byte(block * 128, &sum);	/* the first one after a reset has an old result */
++	for (i = 0, sum = 0; i < 128 && !edid_byte(block * 128 + i, to + i); i++)
++		sum += to[i];
++	writel(0x50 << 5, HDMI + 0xf4);
++	writel(7, HDMI + 0x3028);
++	writel(0, HDMI + 0x3024);
++	if (i == 128 && !sum)
++		return 0;
++	printf("EDID block %d: %d bytes, sum %#x\n", block, i, sum);
++	return -1;
++}
++
++/* A detailed timing descriptor. 0 when it is one that this driver can show. */
++static int timing(const u8 *d, struct mode *m)
++{
++	u32 hblank, vblank, total;
++
++	m->khz = (d[0] | d[1] << 8) * 10;
++	if (!m->khz || m->khz > MAX_KHZ || d[17] & BIT(7) || (d[17] >> 3 & 3) != 3)
++		return -1;
++	m->width = d[2] | (d[4] & 0xf0) << 4;
++	hblank = d[3] | (d[4] & 0xf) << 8;
++	m->height = d[5] | (d[7] & 0xf0) << 4;
++	vblank = d[6] | (d[7] & 0xf) << 8;
++	m->hfront = d[8] | (d[11] & 0xc0) << 2;
++	m->hsync = d[9] | (d[11] & 0x30) << 4;
++	m->vfront = d[10] >> 4 | (d[11] & 0xc) << 2;
++	m->vsync = (d[10] & 0xf) | (d[11] & 3) << 4;
++	m->hback = hblank - m->hfront - m->hsync;
++	m->vback = vblank - m->vfront - m->vsync;
++	m->hpos = !!(d[17] & BIT(1));
++	m->vpos = !!(d[17] & BIT(2));
++	total = htotal(m) * vtotal(m);
++	if (hblank < m->hfront + m->hsync || vblank < m->vfront + m->vsync || m->width < 640 || m->height < 480 ||
++	    m->width % 4 || m->width * m->height * 4 > MAX_BYTES)
++		return -1;
++	/* 49 to 76 pictures a second */
++	return m->khz * 10 / 49 < total / 100 || m->khz * 10 / 76 > total / 100 ? -1 : 0;
++}
++
++/* The mode `want` ("1280x720"), or the monitor's preferred one, or else its largest. 0: 1080p60. */
++static int choose(const char *want, struct mode *best)
++{
++	static u8 edid[256];
++	struct mode m;
++	int blocks, i, found = 0;
++	char name[24];
++
++	*best = full_hd;
++	if (!connected()) {
++		printf("no monitor\n");
++		return 0;
++	}
++	if (edid_block(edid, 0) || memcmp(edid, "\0\xff\xff\xff\xff\xff\xff", 8)) {
++		printf("no EDID\n");
++		return 0;
++	}
++	blocks = edid[126] && !edid_block(edid + 128, 1) && edid[128] == 2 ? 2 : 1;
++	for (i = 54; i + 18 <= blocks * 128 - 1; i += 18) {
++		if (i == 54 + 4 * 18) {		/* on to those of the CTA extension */
++			if (blocks < 2 || edid[130] < 4)
++				break;
++			i = 128 + edid[130];
++			if (i + 18 > 255)
++				break;
++		}
++		if (timing(edid + i, &m))
++			continue;
++		snprintf(name, sizeof(name), "%ux%u", m.width, m.height);
++		printf("monitor: %s, %u kHz\n", name, m.khz);
++		if (want ? found || strcmp(want, name) : found && (found == 1 || m.width * m.height <= best->width * best->height))
++			continue;
++		*best = m;
++		found = i == 54 && edid[24] & BIT(1) ? 1 : 2;
++	}
++	return found;
 +}
 +
 +static void status(void)
@@ -279,13 +471,13 @@ diff -urN a/arch/arm/mach-rockchip/rk3588/hdmi_fb.c b/arch/arm/mach-rockchip/rk3
 +	writel(0xffffffff, VOP + 0xa4);
 +	udelay(10);
 +	start = get_timer(0);
-+	while (get_timer(start) < 1000)
++	while (get_timer(start) < 100)
 +		if (readl(VOP + 0xac) & BIT(0)) {
 +			writel(HI(BIT(0), BIT(0)), VOP + 0xa4);
 +			frames++;
 +			udelay(100);
 +		}
-+	printf("PHY status %08x, frames in 1 s %u, VOP raw interrupts %08x\n",
++	printf("PHY status %08x, frames in 100 ms %u, VOP raw interrupts %08x\n",
 +	       readl(PHY_GRF + 0x80), frames, readl(VOP + 0xac));
 +	printf("HDMI CMU %08x, video %08x, monitor %08x %08x %08x %08x\n",
 +	       readl(HDMI + 0xb0), readl(HDMI + 0x814), readl(HDMI + 0x884),
@@ -294,40 +486,41 @@ diff -urN a/arch/arm/mach-rockchip/rk3588/hdmi_fb.c b/arch/arm/mach-rockchip/rk3
 +
 +static int do_rkhdmi(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
 +{
-+	ulong fb = 0x60000000;
++	const ulong fb = 0x65000000;
++	struct mode m;
 +
 +	if (argc > 1 && !strcmp(argv[1], "status")) {
 +		status();
 +		return 0;
 +	}
-+	if (argc > 1)
-+		fb = hextoul(argv[1], NULL);
-+	if (fb & 0xfff || fb >= 0xf0000000)
-+		return CMD_RET_USAGE;
 +	if ((readl(PMU + 0x290) & (BIT(16) | BIT(18))) != (BIT(16) | BIT(18))) {
 +		printf("display power domains are off\n");
 +		return 1;
 +	}
 +	printf("VOP version %08x, HDMI core %08x %08x\n", readl(VOP + 4),
 +	       readl(HDMI), readl(HDMI + 4));
-+	bars(fb);
 +	hdmi_init();
-+	if (phy_pll_on()) {
++	pins_on();
++	mdelay(20);
++	choose(argc > 1 ? argv[1] : NULL, &m);
++	printf("%ux%u, %u kHz\n", m.width, m.height, m.khz);
++	bars(fb, m.width, m.height);
++	if (phy_pll_on(m.khz)) {
 +		printf("HDMI PHY PLL did not lock: %08x\n", readl(PHY_GRF + 0x80));
 +		return 1;
 +	}
-+	vop_on(fb);
++	vop_on(fb, &m);
 +	if (phy_lanes_on()) {
 +		printf("HDMI PHY lanes not ready: %08x\n", readl(PHY_GRF + 0x80));
 +		return 1;
 +	}
-+	hdmi_on();
++	hdmi_on(&m);
 +	status();
 +	return 0;
 +}
 +
-+U_BOOT_CMD(rkhdmi, 2, 0, do_rkhdmi, "1080p60 framebuffer on HDMI0",
-+	   "[address] - start and draw a test picture\nrkhdmi status");
++U_BOOT_CMD(rkhdmi, 2, 0, do_rkhdmi, "framebuffer on HDMI0",
++	   "[WIDTHxHEIGHT] - in the monitor's preferred mode or that one, with a test picture\nrkhdmi status");
 diff -urN a/arch/arm/mach-rockchip/rk3588/rkhdmi_tables.h b/arch/arm/mach-rockchip/rk3588/rkhdmi_tables.h
 --- a/arch/arm/mach-rockchip/rk3588/rkhdmi_tables.h
 +++ b/arch/arm/mach-rockchip/rk3588/rkhdmi_tables.h

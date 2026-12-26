@@ -12,6 +12,7 @@
 
 #include "hdmi_audio_bcm2712.hpp"
 #include "hdmi_audio_internal.hpp"
+#include "hdmi_rk3588.hpp"
 #include "malum_platform.hpp"
 #include "pl330_ring.hpp"
 #include "vma2_kpi.hpp"
@@ -21,7 +22,6 @@ namespace malum::hdmi_audio {
 namespace {
 
 constexpr uint64_t kCru = 0xfd7c0000u, kI2s = 0xfddf0000u, kHdmi = 0xfde80000u, kDmac = 0xfed10000u;
-constexpr uint64_t kTmdsHz = 148500000u; /* the bootloader's only mode */
 constexpr uint32_t kMclkPerFrame = 128u, kBitsPerFrame = 64u;
 
 /* CRU: writes take a mask of the bits to change in the upper half */
@@ -203,7 +203,7 @@ bool hw_prepare() noexcept {
     /* Every sink that takes audio at all takes this ("basic audio" of CTA-861). The EDID is not read, so the boot-arg
      * malum_hdmi_audio=1 stands for a monitor with speakers. */
     calc::add_lpcm(g_caps, 1u << 3 | 1u, 0x07u, 0x07u);
-    g.info.tmds_hz = kTmdsHz;
+    g.info.tmds_hz = display::hdmi::g_pixel_khz * 1000ull;
     g.prepared = true;
     klog("[MALUM-AUDIO] RK3588: I2S5 to HDMI0, GPLL %u Hz, ring at 0x%llx\n", g.gpll_hz,
          static_cast<unsigned long long>(area));
