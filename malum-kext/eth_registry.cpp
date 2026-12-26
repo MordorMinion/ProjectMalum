@@ -55,26 +55,42 @@ bool set_mac_property(void *service, const uint8_t mac[6]) noexcept {
     return ok;
 }
 
-/* IOMediumDictionary {"1000baseT": {"Speed": 1e9}} so System Information has a medium to show
+/* IOMediumDictionary, as {"1000baseT": {"Speed": 1e9}}, so System Information has a medium to show
  * for the stub controller. */
-void set_medium_dict(void *service) noexcept {
+void set_medium_dict(void *service, const char *medium, uint64_t bits_per_second) noexcept {
     OSObject *media = kpi_OSDictionary_withCapacity(1u);
     if (!media) return;
     if (OSObject *m1000 = kpi_OSDictionary_withCapacity(1u)) {
-        if (OSObject *speed = kpi_OSNumber_withNumber(1000000000ULL, 64u)) {
+        if (OSObject *speed = kpi_OSNumber_withNumber(bits_per_second, 64u)) {
             kpi_OSDictionary_setObject(m1000, "Speed", speed);
             kpi_OSObject_release(speed);
         }
-        kpi_OSDictionary_setObject(media, "1000baseT", m1000);
+        kpi_OSDictionary_setObject(media, medium, m1000);
         kpi_OSObject_release(m1000);
     }
     kpi_IORegistryEntry_setPropObj(service, "IOMediumDictionary", media);
     kpi_OSObject_release(media);
 }
 
+/* Apple's bridge finds its devices while the drivers start: it may take a moment. */
+IOService *pci_device(const char *name) noexcept {
+    OSDictionary *match = kpi_IOService_serviceMatching("IOPCIDevice", nullptr);
+    if (!match) return nullptr;
+    auto *dict = reinterpret_cast<OSObject *>(match);
+    IOService *found = nullptr;
+    if (OSObject *text = kpi_OSString_withCString(name)) {
+        kpi_OSDictionary_setObject(dict, "IONameMatch", text);
+        kpi_OSObject_release(text);
+        for (uint32_t i = 0u; i < 100u && !(found = kpi_IOService_copyMatchingService(match)); ++i)
+            kpi_IOSleep(10u);
+    }
+    kpi_OSObject_release(dict);
+    return found;
+}
+
 } // namespace
 
-void register_en0(const uint8_t *mac, IfnetFn ifnet) noexcept {
+void register_en0(const uint8_t *mac, IfnetFn ifnet, const Card *card) noexcept {
     IOService *resources = kpi_IOService_getResourceService();
     if (g_eth_if_instance || !resources || !ifnet) return;
     g_ifnet = ifnet;
@@ -116,9 +132,17 @@ void register_en0(const uint8_t *mac, IfnetFn ifnet) noexcept {
     kpi_IORegistryEntry_setPropBool(ctrl, "IOBuiltin", true);
     kpi_IORegistryEntry_setPropU64(ctrl, "IOLinkStatus", 3ULL, 32u);
     kpi_IORegistryEntry_setPropU64(ctrl, "IOLinkSpeed", 1000000000ULL, 64u);
-    set_medium_dict(ctrl);
-    if (!kpi_IOService_attach(ctrl, resources)) return;
-    kpi_IOService_start(ctrl, resources);
+    set_medium_dict(ctrl, card ? card->medium : "1000baseT", card ? card->speed : 1000000000ULL);
+    IOService *provider = resources;
+    if (card) {
+        kpi_IORegistryEntry_setPropStr(ctrl, "model", card->model);
+        if (IOService *device = pci_device(card->pci_name))
+            provider = device;
+        else
+            klog("[MALUM-ETH] no %s on the PCI bridge\n", card->pci_name);
+    }
+    if (!kpi_IOService_attach(ctrl, provider)) return;
+    kpi_IOService_start(ctrl, provider);
     kpi_IOService_registerService(ctrl, 0u);
 
     mem_zero(g_eth_if_instance, kEthInstanceSize);

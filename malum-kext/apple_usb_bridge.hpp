@@ -37,6 +37,19 @@ constexpr ConfigSpace make_config() noexcept {
     return c;
 }
 
+/* A device whose driver does not come through this bridge: it has its identity only, no BAR and no interrupt. System
+ * Information lists network interfaces below a PCI device. */
+constexpr ConfigSpace make_card(uint16_t vendor, uint16_t device, uint8_t revision, uint8_t base_class,
+                                uint8_t sub_class) noexcept {
+    ConfigSpace c{};
+    put16(c, 0x00u, vendor);
+    put16(c, 0x02u, device);
+    c.b[0x08u] = revision;
+    c.b[0x0Au] = sub_class;
+    c.b[0x0Bu] = base_class;
+    return c;
+}
+
 constexpr ConfigSpace make_write_mask() noexcept {
     ConfigSpace m{};
     m.b[0x04u] = 0x46u; /* memory space, bus master, parity error response */
@@ -52,10 +65,22 @@ constexpr ConfigSpace make_write_mask() noexcept {
 
 inline constexpr ConfigSpace kWriteMask = make_write_mask();
 
+constexpr ConfigSpace make_card_write_mask() noexcept {
+    ConfigSpace m{};
+    m.b[0x04u] = 0x46u;
+    m.b[0x05u] = 0x05u;
+    m.b[0x0Cu] = 0xFFu;
+    m.b[0x3Cu] = 0xFFu;
+    return m;
+}
+inline constexpr ConfigSpace kCardWriteMask = make_card_write_mask();
+
 // BAR allocation order is chosen by IOPCIFamily. Resolve the physical controller from the assigned
 // address, never from enumeration order.
 struct Bridge {
     ConfigSpace functions[kFunctions] = {make_config(), make_config()};
+    ConfigSpace network = make_card(0x10ecu, 0x8125u, 5u, 2u, 0u); /* RTL8125B */
+    bool has_network = false;
 
     struct Address {
         uint32_t bus, dev, fn, reg;
@@ -67,8 +92,9 @@ struct Bridge {
     }
 
     ConfigSpace *function_at(const Address &a) noexcept {
-        if (a.bus != 0u || a.fn != 0u || a.dev >= kFunctions) return nullptr;
-        return &functions[a.dev];
+        if (a.bus != 0u || a.fn != 0u) return nullptr;
+        if (a.dev < kFunctions) return &functions[a.dev];
+        return a.dev == kFunctions && has_network ? &network : nullptr;
     }
 
     static uint32_t cfg_get(const ConfigSpace &c, uint32_t reg, uint32_t width) noexcept {
@@ -90,8 +116,9 @@ struct Bridge {
         const Address a = decode(space, offset);
         ConfigSpace *c = function_at(a);
         if (!c || a.reg + width > sizeof(c->b)) return;
+        const ConfigSpace &mask = c == &network ? kCardWriteMask : kWriteMask;
         for (uint32_t i = 0; i < width; ++i) {
-            const uint8_t m = kWriteMask.b[a.reg + i];
+            const uint8_t m = mask.b[a.reg + i];
             const uint8_t v = static_cast<uint8_t>(value >> (8u * i));
             c->b[a.reg + i] = static_cast<uint8_t>((c->b[a.reg + i] & ~m) | (v & m));
         }

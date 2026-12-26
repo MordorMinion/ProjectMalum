@@ -616,7 +616,8 @@ bool register_ethernet_at(uint64_t bar, uint32_t unit) noexcept {
     g_ports[unit] = p;
     p->last_activity_us = now_usec();
     p->running = true;
-    if (unit == 0u) eth::register_en0(p->mac, []() noexcept -> void * { return g_ports[0]->ifp; });
+    static constexpr eth::Card kCard{"pci10ec,8125", "Realtek RTL8125B", "2500Base-T", 2500000000ULL};
+    if (unit == 0u) eth::register_en0(p->mac, []() noexcept -> void * { return g_ports[0]->ifp; }, &kCard);
     poll_link(*p);
     kpi_IOCreateThread(worker, p);
     klog("[MALUM-ETH] en%u: RTL8125B at %#llx online\n", unit, static_cast<unsigned long long>(bar));

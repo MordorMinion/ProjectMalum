@@ -48,6 +48,18 @@ void test_bridge() {
     CHECK(bridge.read(2u << 11, 0, 2) == 0xffffu);
     CHECK(bridge.read(1u << 8, 0, 1) == 0xffu);
     CHECK(bridge.read(1u << 24, 0, 4) == 0u); // extended config space
+    // A network controller: there when it is announced, with an identity, but nothing to map
+    constexpr uint32_t third = 2u << 11;
+    bridge.has_network = true;
+    CHECK(bridge.read(third, 0, 4) == 0x812510ecu);
+    CHECK(bridge.read(third, 8, 4) == 0x02000005u);
+    CHECK(bridge.read(third, 0x3d, 1) == 0u);
+    bridge.write(third, 0x10, 4, ~0u);
+    CHECK(bridge.read(third, 0x10, 4) == 0u);
+    bridge.write(third, 4, 2, 0xffff);
+    CHECK(bridge.read(third, 4, 2) == 0x0546u);
+    CHECK(bridge.controller(2) == -1 && bridge.controller(0) == 1);
+    CHECK(bridge.read(3u << 11, 0, 2) == 0xffffu);
     const auto a = Bridge::decode(1u << 16 | second | 1u << 8, 0x44);
     CHECK(a.bus == 1u && a.dev == 1u && a.fn == 1u && a.reg == 0x44u);
     const auto e = Bridge::decode(1u << 24 | second, 0x44); // extended register number bits

@@ -41,6 +41,19 @@ constexpr uint32_t kMsiTyper = 0x80000000u | (1000u << 16) | 8u;
 
 constinit Bridge g_bridge;
 
+/* The bridge may be probed before start_drivers(), so the boot-arg tells whether there is a network controller. */
+Bridge &bridge() noexcept {
+#ifdef MALUM_NVME_ONLY
+    static uint32_t known;
+    if (__atomic_load_n(&known, __ATOMIC_ACQUIRE) == 0u) {
+        uint64_t bar = 0u;
+        g_bridge.has_network = kpi_PE_parse_boot_argn("malum_eth_bar", &bar, sizeof(bar)) && bar != 0u;
+        __atomic_store_n(&known, 1u, __ATOMIC_RELEASE);
+    }
+#endif
+    return g_bridge;
+}
+
 enum InitState : uint32_t { kIdle, kStarting, kReady, kFailed };
 uint32_t g_init_state;
 
@@ -104,7 +117,7 @@ const uint32_t malum_apple_usb_msi_frame[1024] = {0u, 0u, kMsiTyper};
 static void cfg_write(uint32_t space, uint32_t offset, uint32_t width, uint32_t value) {
     const auto a = Bridge::decode(space, offset);
     const uint32_t cmd0 = g_bridge.read(space, 0x04u, 2u), bar0 = g_bridge.read(space, 0x10u, 4u);
-    g_bridge.write(space, offset, width, value);
+    bridge().write(space, offset, width, value);
     const uint32_t cmd = g_bridge.read(space, 0x04u, 2u), bar = g_bridge.read(space, 0x10u, 4u);
     if (a.bus == 0u && a.fn == 0u && a.dev < kFunctions &&
         (cmd != cmd0 || (bar != bar0 && bar != 0xFFF00000u)))
@@ -114,13 +127,13 @@ static void cfg_write(uint32_t space, uint32_t offset, uint32_t width, uint32_t 
 /* AppleVirtualPlatformPCIE::configRead{32,16,8} and configWrite{32,16,8}
  * (this, IOPCIAddressSpace, UInt8 offset[, value]). Narrow results are returned zero-extended to 32 bits. */
 extern "C" MALUM_HOOK uint32_t malum_apple_usb_cfg_read32(void *, uint32_t space, uint32_t offset) {
-    return g_bridge.read(space, offset & 0xFCu, 4u);
+    return bridge().read(space, offset & 0xFCu, 4u);
 }
 extern "C" MALUM_HOOK uint32_t malum_apple_usb_cfg_read16(void *, uint32_t space, uint32_t offset) {
-    return g_bridge.read(space, offset & 0xFEu, 2u);
+    return bridge().read(space, offset & 0xFEu, 2u);
 }
 extern "C" MALUM_HOOK uint32_t malum_apple_usb_cfg_read8(void *, uint32_t space, uint32_t offset) {
-    return g_bridge.read(space, offset & 0xFFu, 1u);
+    return bridge().read(space, offset & 0xFFu, 1u);
 }
 extern "C" MALUM_HOOK void malum_apple_usb_cfg_write32(void *, uint32_t space, uint32_t offset, uint32_t v) {
     cfg_write(space, offset & 0xFCu, 4u, v);
