@@ -9,7 +9,7 @@ Apply with patch -p1. The start with `go` that keeps USB running for macOS is in
 diff -ur a/arch/arm/dts/rk3588-orangepi-5-plus-u-boot.dtsi b/arch/arm/dts/rk3588-orangepi-5-plus-u-boot.dtsi
 --- a/arch/arm/dts/rk3588-orangepi-5-plus-u-boot.dtsi
 +++ b/arch/arm/dts/rk3588-orangepi-5-plus-u-boot.dtsi
-@@ -18,3 +18,8 @@
+@@ -18,3 +18,13 @@
  		bootph-some-ram;
  	};
  };
@@ -17,6 +17,11 @@ diff -ur a/arch/arm/dts/rk3588-orangepi-5-plus-u-boot.dtsi b/arch/arm/dts/rk3588
 +/* This regulator feeds the USB 3 type-A ports too. */
 +&u2phy1_otg {
 +	phy-supply = <&vcc5v0_usb20>;
++};
++
++/* The USB-C port only as a host. Its 5 V stay off: that is for whoever sees what is plugged in (FUSB302). */
++&usb_host0_xhci {
++	dr_mode = "host";
 +};
 diff -ur a/drivers/phy/rockchip/phy-rockchip-inno-usb2.c b/drivers/phy/rockchip/phy-rockchip-inno-usb2.c
 --- a/drivers/phy/rockchip/phy-rockchip-inno-usb2.c

@@ -65,7 +65,10 @@ def add_nodes(blob: bytes, frame_pa: int, phys: tuple[int, ...]) -> bytes:
         dt.prop("#address-cells", dt.u32s(3)),
         dt.prop("#size-cells", dt.u32s(2)),
         dt.prop("reg", dt.u64s(frame, dt.FRAME_SIZE)),  # ECAM, never read: the config accessors go to the kext
-        dt.prop("ranges", dt.u32s(0x02000000) + dt.u64s(dt.PCI_WINDOW, BAR_ALIAS, len(phys) * BAR_SIZE)),
+        # An entry for each BAR: the bridge translates only the beginning of one, and what follows would be behind the first
+        # controller, where that appears once more.
+        dt.prop("ranges", b"".join(dt.u32s(0x02000000) + dt.u64s(dt.PCI_WINDOW + i * BAR_SIZE, BAR_ALIAS + i * BAR_SIZE, BAR_SIZE)
+                                   for i in range(len(phys)))),
         dt.prop("bus-range", dt.u32s(0, 8)),
         dt.prop("dev-range", dt.u32s(0, 0xFF)),
         dt.prop("interrupt-base", dt.u32s(0x40)),  # unused: resolvePCIInterrupt goes to the kext

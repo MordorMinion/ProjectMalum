@@ -14,6 +14,7 @@
 #include "smc_pi5.hpp"
 #include "trap_census.hpp"
 #include "usb2_rk3588.hpp"
+#include "usb_c_rk3588.hpp"
 #include "vc_mailbox.hpp"
 #include "vma2_kpi.hpp"
 #include "xhci_rp1.hpp"
@@ -51,6 +52,7 @@ void start_drivers() noexcept {
         (void)xhci::register_usb_at(usb0, usb1, arg("malum_usb_dma"));
 
     if (const uint64_t pool = arg("malum_usb2_dma")) (void)usb2::start(pool);
+    usb_c::start(); /* only with malum_usbc */
 
     if (const uint64_t vop = arg("malum_vop"))
         (void)display::register_rk3588_display(vop, arg("malum_vop_fb"));

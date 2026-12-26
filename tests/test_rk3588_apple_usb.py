@@ -46,8 +46,11 @@ class TestDeviceTree(unittest.TestCase):
         self.assertEqual(pcie.get("AAPL,phandle").value, dt.u32s(8))
         self.assertEqual(pcie.get("device-interrupt-parent").value, dt.u32s(7))
         # PCI address of each BAR -> arm-io -> the controller
-        space, pci, child, size = struct.unpack("<IQQQ", pcie.get("ranges").value)
-        self.assertEqual((space, pci, size), (0x0200_0000, dt.PCI_WINDOW, 2 * apple_usb.BAR_SIZE))
+        # an entry each, as the bridge translates only the beginning of one
+        entries = list(struct.iter_unpack("<IQQQ", pcie.get("ranges").value))
+        child = entries[0][2]
+        self.assertEqual(entries, [(0x0200_0000, dt.PCI_WINDOW + i * apple_usb.BAR_SIZE, child + i * apple_usb.BAR_SIZE,
+                                    apple_usb.BAR_SIZE) for i in range(2)])
         ranges = list(struct.iter_unpack("<QQQ", arm_io.get("ranges").value))
         self.assertEqual(ranges[2:], [(child, 0xFC40_0000, apple_usb.BAR_SIZE),
                                       (child + apple_usb.BAR_SIZE, 0xFC00_0000, apple_usb.BAR_SIZE)])

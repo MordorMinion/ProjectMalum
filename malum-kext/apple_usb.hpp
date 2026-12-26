@@ -14,4 +14,7 @@ bool selected() noexcept;
 /* Interrupts of xHCI `c` that never arrived and that the watchdog raised by hand. ~0 without MSI-X. */
 uint64_t lost_interrupts(unsigned c) noexcept;
 
+/* RK3588 only: whether Apple's driver has started the controller with these registers and lets it run. */
+bool runs(uint64_t phys) noexcept;
+
 } // namespace malum::apple_usb

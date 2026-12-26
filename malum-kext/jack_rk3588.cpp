@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 /* See jack_rk3588.hpp. Register addresses, bits and the order of the steps come from Linux v6.18 (pm-domains.c,
- * clk-rk3588.c, i2c-rk3x.c, es8328.c and the board's device tree). */
+ * clk-rk3588.c, es8328.c and the board's device tree). */
 
 #include "jack_rk3588.hpp"
+#include "i2c_rk3588.hpp"
 #include "i2s_out_rk3588.hpp"
 
 namespace malum::jack {
@@ -13,15 +14,7 @@ constexpr uint64_t kCru = 0xfd7c0000u, kPmu = 0xfd8d8000u, kIoc = 0xfd5f8000u, k
 constexpr uint64_t kDmac = 0xfea10000u, kGpio1 = 0xfec20000u, kGpio3 = 0xfec40000u, kI2c = 0xfec90000u;
 constexpr uint32_t kMclkPerFrame = 256u;
 
-/* I2C 7, used without interrupts */
-constexpr uint32_t kCon = 0x00u, kClkdiv = 0x04u, kReadDevice = 0x08u, kReadRegister = 0x0cu;
-constexpr uint32_t kSendCount = 0x10u, kReceiveCount = 0x14u, kIntEnable = 0x18u, kPending = 0x1cu;
-constexpr uint32_t kSendData = 0x100u, kReceiveData = 0x200u;
-constexpr uint32_t kConEnable = 1u, kConSendRead = 1u << 1, kConStart = 1u << 3, kConStop = 1u << 4;
-constexpr uint32_t kConNakStops = 1u << 6;
-constexpr uint32_t kSent = 1u << 2, kReceived = 1u << 3, kStarted = 1u << 4, kStopped = 1u << 5,
-                   kNak = 1u << 6;
-constexpr uint32_t kCodec = 0x11u;
+constexpr uint8_t kCodec = 0x11u;
 
 struct Setting {
     uint8_t reg, value;
@@ -42,7 +35,8 @@ constexpr Setting kSettings[] = {
 };
 
 struct State {
-    MmioRegion cru, i2s, gpio1, gpio3, i2c;
+    MmioRegion cru, i2s, gpio1, gpio3;
+    i2c::Master<MmioRegion, kpi_IODelay> i2c;
     i2s_out::DmaChannel dma;
     uint32_t gpll_hz = 0u, underruns = 0u, ticks = 0u, first = 0u, reports = 0u;
     bool ready = false, playing = false, plugged = false;
@@ -66,49 +60,8 @@ bool power_on() noexcept {
     return wait_for(pmu, 0x118u, 1u << 17, 0u, 10000u) && wait_for(pmu, 0x120u, 1u << 17, 0u, 10000u);
 }
 
-bool i2c_wait(uint32_t what) noexcept {
-    for (uint32_t i = 0; i < 400u; ++i) {
-        const uint32_t pending = g.i2c.rd32(kPending);
-        if (pending & kNak) break;
-        if (pending & what) {
-            g.i2c.wr32(kPending, what);
-            return true;
-        }
-        kpi_IODelay(5u);
-    }
-    return false;
-}
-/* One transfer in the controller's `mode`, which `begin` sets going after the start condition. */
-template <typename Begin> bool i2c_transfer(uint32_t mode, uint32_t done, Begin begin) noexcept {
-    const uint32_t con = kConEnable | mode | kConNakStops;
-    g.i2c.wr32(kIntEnable, 0u);
-    g.i2c.wr32(kPending, 0x7fu);
-    g.i2c.wr32(kCon, con | kConStart);
-    bool ok = i2c_wait(kStarted);
-    if (ok) {
-        g.i2c.wr32(kCon, con);
-        begin();
-        ok = i2c_wait(done);
-    }
-    g.i2c.wr32(kCon, con | kConStop);
-    g.i2c.wr32(kPending, kNak);
-    ok = i2c_wait(kStopped) && ok;
-    g.i2c.wr32(kCon, 0u);
-    return ok;
-}
 bool codec_write(uint8_t reg, uint8_t value) noexcept {
-    return i2c_transfer(0u, kSent, [&]() noexcept {
-        g.i2c.wr32(kSendData,
-                   kCodec << 1 | static_cast<uint32_t>(reg) << 8 | static_cast<uint32_t>(value) << 16);
-        g.i2c.wr32(kSendCount, 3u);
-    });
-}
-bool codec_read(uint8_t reg, uint8_t &value) noexcept {
-    g.i2c.wr32(kReadDevice, 1u << 24 | kCodec << 1 | 1u);
-    g.i2c.wr32(kReadRegister, 1u << 24 | reg);
-    const bool ok = i2c_transfer(kConSendRead, kReceived, []() noexcept { g.i2c.wr32(kReceiveCount, 1u); });
-    value = static_cast<uint8_t>(g.i2c.rd32(kReceiveData));
-    return ok;
+    return g.i2c.write(kCodec, reg, value);
 }
 
 bool set_codec() noexcept {
@@ -121,7 +74,7 @@ bool set_codec() noexcept {
     for (const Setting &s : kSettings) {
         uint8_t is = 0u;
         if (!ok) break;
-        if (!codec_read(s.reg, is) || is != s.value) {
+        if (!g.i2c.read(kCodec, s.reg, is) || is != s.value) {
             klog("[MALUM-JACK] the codec's register 0x%x is 0x%x, not 0x%x\n", s.reg, is, s.value);
             return false;
         }
@@ -144,7 +97,7 @@ void prepare(uint32_t gpll_hz) noexcept {
     MmioRegion ioc;
     if (!power_on() || !g.cru.map(kCru, 0x1000u) || !ioc.map(kIoc, 0x1000u) || !g.i2s.map(kI2s, 0x1000u) ||
         !g.dma.regs.map(kDmac, 0x1000u) || !g.gpio1.map(kGpio1, 0x1000u) || !g.gpio3.map(kGpio3, 0x1000u) ||
-        !g.i2c.map(kI2c, 0x1000u)) {
+        !g.i2c.regs.map(kI2c, 0x1000u)) {
         klog("[MALUM-JACK] no power or registers\n");
         return;
     }
@@ -158,8 +111,8 @@ void prepare(uint32_t gpll_hz) noexcept {
     ioc.wr32(0x38u, 0xf0ff0000u | 0x99u);                     /* D0, D1: I2C 7; D3: GPIO */
     g.cru.wr32(0x828u, 1u << (5u + 16u) | 1u << (14u + 16u)); /* clocks of DMAC 0 and I2C 7 on */
     g.cru.wr32(0x82cu, 1u << (6u + 16u));
-    g.cru.wr32(0x81cu, 0xf0u << 16);        /* and of I2S 0's transmitter */
-    g.i2c.wr32(kClkdiv, 124u << 16 | 124u); /* 100 kHz from 200 MHz */
+    g.cru.wr32(0x81cu, 0xf0u << 16); /* and of I2S 0's transmitter */
+    g.i2c.set_speed(100u);
     g.ready = set_codec();
     klog("[MALUM-JACK] %s\n",
          g.ready ? "ES8388 at I2C 7, plays what HDMI plays" : "the codec does not answer");

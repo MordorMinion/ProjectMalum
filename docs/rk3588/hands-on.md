@@ -18,7 +18,10 @@ the result into [bringup-log.md](bringup-log.md).
       the port, then a keyboard and a mouse directly, then a hub with those at it. `/var/log/malum_usb2d.log` says what it saw,
       as "port 1: reset, 480 Mbit/s". Then a USB headset or sound card
       (play and record; macOS asks for the microphone) and a webcam (Photo Booth), directly and at the hub.
-- [ ] The USB-C port.
+- [ ] The USB-C port (kernel log: `sudo dmesg | grep USBC`): a USB 3 stick or an adapter with one, then **the same turned over**.
+      The log says "a device, plug turned" or "not turned" and "5 V on", and "pulled out: 5 V off" afterwards. In System
+      Information it should be at 5 Gbit/s both ways round; at 480 Mbit/s only one way means that the lanes are the wrong way.
+      Then a keyboard through an adapter, a hub, and a device that is in the port when the board starts.
 
 **Network**
 

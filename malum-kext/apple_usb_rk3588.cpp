@@ -56,8 +56,9 @@ constexpr uint32_t kMaxRuntimeOffset = 0xffdcu; /* interrupter 0 must fit the 64
 
 struct Controller {
     MmioRegion mmio;
+    uint64_t phys;
     uint32_t intid;
-    bool online;
+    bool online, started;
 };
 Controller g_hc[kFunctions];
 
@@ -197,6 +198,7 @@ void reclaim() noexcept {
 }
 
 bool start_controller(Controller &hc, uint64_t phys) {
+    hc.phys = phys;
     hc.intid = intid_of(phys);
     if (hc.intid == 0u || !hc.mmio.map(phys, 0x10000u)) {
         klog("[MALUM-AUSB] 0x%llx is not one of the RK3588's USB 3 controllers\n", phys);
@@ -236,7 +238,9 @@ uint32_t intid(uint32_t c) noexcept {
 bool edge(uint32_t) noexcept {
     return false;
 }
-void started(uint32_t, void *) noexcept {}
+void started(uint32_t c, void *) noexcept {
+    __atomic_store_n(&g_hc[c].started, true, __ATOMIC_RELEASE);
+}
 uintptr_t cached_address(uint64_t pa) noexcept {
     if (pa >= kDramStart && pa < kDramEnd) return kpi_ml_static_ptovirt(pa);
     const uint64_t at = pa - g_area - kRingBytes;
@@ -247,6 +251,14 @@ uintptr_t cached_address(uint64_t pa) noexcept {
 
 uint64_t lost_interrupts(unsigned) noexcept {
     return ~0ULL;
+}
+
+bool runs(uint64_t phys) noexcept {
+    for (Controller &hc : g_hc) {
+        if (!__atomic_load_n(&hc.started, __ATOMIC_ACQUIRE) || hc.phys != phys) continue;
+        return (hc.mmio.rd32(hc.mmio.rd32(0u) & 0xffu) & 1u) != 0u; /* USBCMD.RS */
+    }
+    return false;
 }
 
 } // namespace malum::apple_usb
