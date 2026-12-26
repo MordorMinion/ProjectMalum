@@ -20,8 +20,6 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
 
 ## Known faults
 
-- [ ] The drivers installed on the project's board are older than the repository: vkQuake needs the new ones. They go in with the next
-      kernel image, as the three belong together.
 - [ ] **The video screen saver** starts after 20 minutes and keeps two to three cores busy, since there is no video decoder in
       hardware. Off on this project's board; a new installation still has it.
 - [ ] **The clock** has no driver for the board's clock chip. macOS starts with the time at which the kernel image was made, until it
