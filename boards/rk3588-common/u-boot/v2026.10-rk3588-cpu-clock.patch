@@ -1,4 +1,4 @@
-U-Boot v2026.10: CPU and L3 clocks, over-temperature reset and fan on the RK3588
+U-Boot v2026.10: CPU, L3 and GPU clocks, over-temperature reset and fan on the RK3588
 
 Adds the command `rkcpu`. `rkcpu 1608 95` makes the temperature sensors reset the chip at 95 degrees C, checks that they
 answer, and then asks TF-A for 1608 MHz on the four A76 cores, which U-Boot leaves at 816 MHz; `rkcpu` alone prints
@@ -6,7 +6,8 @@ temperatures, clocks and supply voltages. The voltage stays as it is unless a th
 1000` sets 1000 mV, the highest in Linux' rk3588-opp.dtsi, for boards whose A76 supplies are an RK8602 and an RK8603 on
 I2C bus 0. Only with a heat sink and a fan. After that, `rkcpu l3 1608 850` sets 850 mV and 1608 MHz for the
 L3 cache, which U-Boot leaves at 594 MHz, and the A55 cores, as Linux does; it needs the regulator driver of the RK806
-(CONFIG_PMIC_RK8XX, CONFIG_DM_REGULATOR_RK8XX). `rkfan 40` runs the fan of the board's "pwm-fan" node at 40 percent. Sensor
+(CONFIG_PMIC_RK8XX, CONFIG_DM_REGULATOR_RK8XX). `rkcpu gpu 1000 850` sets 850 mV for the GPU and the audio PLL, which
+nothing else uses then, to 1000 MHz, for a system that clocks the GPU from it (malum_mali_mhz=1000). `rkfan 40` runs the fan of the board's "pwm-fan" node at 40 percent. Sensor
 registers and code table are those of the Linux v6.12 driver drivers/thermal/rockchip_thermal.c (GPL-2.0). Apply with
 patch -p1 after v2026.10-rk3588-hdmi.patch.
 
@@ -20,7 +21,7 @@ patch -p1 after v2026.10-rk3588-hdmi.patch.
  endif
 --- /dev/null
 +++ b/arch/arm/mach-rockchip/rk3588/rkcpu.c
-@@ -0,0 +1,282 @@
+@@ -0,0 +1,328 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * rkcpu: clock of the Cortex-A76 cores and the over-temperature reset, for systems that manage neither.
@@ -31,6 +32,11 @@ patch -p1 after v2026.10-rk3588-hdmi.patch.
 + *
 + * The L3 cache belongs to the A55 cores: TF-A sets both clocks together and Linux gives them one supply (762.5 mV for
 + * 1416 MHz, 850 mV for 1608 MHz, 950 mV for 1800 MHz). U-Boot leaves it at 594 MHz, which holds back the A76 cores too.
++ *
++ * The GPU's clock comes from one of the PLLs, and none of them has the 1000 MHz it may run at with 850 mV. The audio PLL
++ * gets them here, which nothing uses before Linux; the system then takes it as the source (malum_mali_mhz=1000).
++ * PLL registers and values: Linux v6.18 drivers/clk/rockchip/clk-pll.c (rk3588) and clk-rk3588.c; voltage: rk3588-opp.dtsi.
++ *
 + * Sensor registers and code table: Linux v6.12 drivers/thermal/rockchip_thermal.c (rk3588_tsadc_data).
 + */
 +#include <command.h>
@@ -65,6 +71,10 @@ patch -p1 after v2026.10-rk3588-hdmi.patch.
 +#define MAX_MV		1000	/* the highest in Linux' rk3588-opp.dtsi */
 +#define MAX_L3_RATE	1800000000UL
 +#define MAX_L3_MV	950
++#define CRU		0xfd7c0000UL
++#define AUPLL(n)	(CRU + 0x180 + (n) * 4)
++#define PLL_MODE	(CRU + 0x280)
++#define AUPLL_MODE(v)	(GENMASK(7, 6) << 16 | (v) << 6)
 +#define SUPPLY(i)	(0x42 + (i))	/* RK8602 and RK8603 on I2C bus 0 */
 +#define SUPPLY_VSEL	6	/* 500 mV + 6.25 mV for each step */
 +
@@ -231,6 +241,40 @@ patch -p1 after v2026.10-rk3588-hdmi.patch.
 +	return 0;
 +}
 +
++static int set_gpu(ulong mhz, int mv)
++{
++	struct udevice *dev;
++	int i;
++
++	if (mhz != 1000 || mv != 850)
++		return CMD_RET_USAGE;
++	if (!(readl(AUTO_CON) & BIT(0)) || !(readl(SHUT_CRU) & ALL) || !sensors_ok()) {
++		printf("no over-temperature reset: clock unchanged\n");
++		return 1;
++	}
++	if (regulator_get_by_platname("vdd_gpu_s0", &dev) || regulator_set_value(dev, mv * 1000) ||
++	    regulator_get_value(dev) != mv * 1000) {
++		printf("cannot set the supply to %d mV: clock unchanged\n", mv);
++		return 1;
++	}
++	mdelay(2);
++	writel(AUPLL_MODE(0), PLL_MODE);		/* its users get 24 MHz meanwhile */
++	writel(BIT(13) << 16 | BIT(13), AUPLL(1));	/* off */
++	writel(0x3ff << 16 | 500, AUPLL(0));		/* 24 MHz * 500 / 3 / 2^2 */
++	writel(0x1ff << 16 | 2 << 6 | 3, AUPLL(1));
++	writel(0xffff << 16, AUPLL(2));
++	writel(BIT(13) << 16, AUPLL(1));		/* on */
++	for (i = 0; i < 1000 && !(readl(AUPLL(6)) & BIT(15)); i++)
++		udelay(1);
++	if (i == 1000) {
++		printf("the PLL does not lock\n");
++		return 1;
++	}
++	writel(AUPLL_MODE(1), PLL_MODE);
++	printf("GPU supply %d mV, audio PLL at 1000 MHz for it\n", regulator_get_value(dev) / 1000);
++	return 0;
++}
++
 +static int do_rkcpu(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
 +{
 +	ulong rate, degrees, mv = 0;
@@ -245,6 +289,8 @@ patch -p1 after v2026.10-rk3588-hdmi.patch.
 +		return CMD_RET_USAGE;
 +	if (!strcmp(argv[1], "l3"))
 +		return set_l3(dectoul(argv[2], NULL) * 1000000, argc == 4 ? dectoul(argv[3], NULL) : 0);
++	if (!strcmp(argv[1], "gpu"))
++		return argc == 4 ? set_gpu(dectoul(argv[2], NULL), dectoul(argv[3], NULL)) : CMD_RET_USAGE;
 +	rate = dectoul(argv[1], NULL) * 1000000;
 +	degrees = dectoul(argv[2], NULL);
 +	if (argc == 4)
@@ -274,7 +320,8 @@ patch -p1 after v2026.10-rk3588-hdmi.patch.
 +	   "- show temperatures, clocks and supplies\n"
 +	   "rkcpu MHZ DEGREES [MILLIVOLTS] - reset the chip at DEGREES (at most 100), then raise the\n"
 +	   "    supplies (at most 1000) and set the clock (0: leave it)\n"
-+	   "rkcpu l3 MHZ [MILLIVOLTS] - the same for the L3 cache and the Cortex-A55 (at most 950), after it");
++	   "rkcpu l3 MHZ [MILLIVOLTS] - the same for the L3 cache and the Cortex-A55 (at most 950), after it\n"
++	   "rkcpu gpu 1000 850 - the supply and a PLL for the GPU at 1000 MHz, after it");
 +
 +/* The fan of the board's "pwm-fan" node; it keeps turning after the next system has started */
 +static int do_rkfan(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
