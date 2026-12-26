@@ -2,7 +2,8 @@
 <plist version="1.0"><dict><key>Label</key><string>org.malum.gpud</string>
 <key>ProgramArguments</key><array><string>/usr/local/malum/malum_gpud.mali</string>
 <string>/System/Library/Frameworks/QuartzCore.framework/Resources/default.metallib</string>
-<string>/usr/local/malum/pipelines.txt</string></array>
+<string>/usr/local/malum/pipelines.txt</string>
+<string>/System/Library/PrivateFrameworks/SkyLight.framework/Resources/SkyLightShaders.air64.metallib</string></array>
 <key>EnvironmentVariables</key><dict><key>MESA_SHADER_CACHE_DIR</key><string>/usr/local/malum/cache-mali</string></dict>
 <key>RunAtLoad</key><true/><key>ProcessType</key><string>Interactive</string>
 <key>StandardOutPath</key><string>/tmp/gpud.log</string><key>StandardErrorPath</key><string>/tmp/gpud.log</string>

@@ -671,6 +671,7 @@ typedef struct {
     NSString *_name;
     NSString *_base, *_values; /* made from this one, with these constants (their description), or nil */
     uint32_t _malumLibId;
+    BOOL _isSkyLight; /* its library is SkyLight's */
     MalumV3DMTLDevice *_device;
 }
 - (NSString *)name;
@@ -683,6 +684,7 @@ typedef struct {
     MalumV3DMTLDevice *_device;
     NSString *_label;
     uint32_t _malumLibId;
+    BOOL _isSkyLight;
 }
 - (id)newFunctionWithName:(NSString *)name;
 - (id)newFunctionWithName:(NSString *)name constantValues:(id)vals error:(NSError **)err;
@@ -709,7 +711,8 @@ typedef struct {
     NSString *_vertName;
     NSString *_fragName;
     int _isGlassMode;
-    MalumV3DMTLFunction *_function[2]; /* vertex and fragment, if they are from the first library */
+    MalumV3DMTLFunction *_function[2]; /* vertex and fragment, if the GPU daemon has their library */
+    NSString *_sentLabel;              /* _label, or one made from what is in it, or nil */
     char *_described;                  /* malum_dump_pso's text */
     /* see malum_gpu_needs */
     uint32_t _needsEpoch;
@@ -1925,6 +1928,40 @@ static void malum_mip_upload(MalumV3DMTLTexture *t, MTLRegion region, NSUInteger
     ++t->_writes;
 }
 
+static void malum_gpu_mipmaps(MalumV3DMTLTexture *tex);
+
+/* The smaller levels of a texture in main memory, each the average of four pixels of the one before. For four channels of
+ * eight bits; 0: another format. (The GPU averages what light an sRGB value stands for, this only the values.) */
+static int malum_mip_make(MalumV3DMTLTexture *t) {
+    if (t->_pixelFormat != 70 && t->_pixelFormat != 71 && t->_pixelFormat != 80 && t->_pixelFormat != 81)
+        return 0;
+    const uint8_t *from = t->_contents;
+    size_t pitch = t->_pitch;
+    NSUInteger w = t->_width, h = t->_height;
+    if (!from || t->_levels > 15 || t->_bytesLen < pitch * (h - 1) + 4 * w) return 0;
+    if (!t->_mips) t->_mips = calloc(1, malum_mip_offset(t, t->_levels));
+    if (!t->_mips) return 0;
+    for (NSUInteger level = 1; level < t->_levels; level++) {
+        const NSUInteger nw = w > 1 ? w / 2 : 1, nh = h > 1 ? h / 2 : 1;
+        uint8_t *to = t->_mips + malum_mip_offset(t, level);
+        for (NSUInteger y = 0; y < nh; y++) {
+            const uint8_t *a = from + 2 * y * pitch, *b = 2 * y + 1 < h ? a + pitch : a;
+            for (NSUInteger x = 0; x < nw; x++) {
+                const NSUInteger l = 8 * x, r = 2 * x + 1 < w ? l + 4 : l;
+                for (int c = 0; c < 4; c++)
+                    to[4 * (y * nw + x) + c] = (uint8_t)((a[l + c] + a[r + c] + b[l + c] + b[r + c] + 2) / 4);
+            }
+        }
+        t->_mipsSet |= 1u << level;
+        from = to;
+        w = nw;
+        h = nh;
+        pitch = 4 * w;
+    }
+    ++t->_writes;
+    return 1;
+}
+
 @implementation MalumV3DMTLTexture
 MALUM_RESOLVE_FALLBACK
 - (void)dealloc {
@@ -2745,6 +2782,7 @@ MALUM_RESOLVE_FALLBACK
     fn->_device = _device;
     fn->_name = name ? [name retain] : [[NSString stringWithUTF8String:"kernel_main"] retain];
     fn->_malumLibId = _malumLibId;
+    fn->_isSkyLight = _isSkyLight;
     if (_malumLibId) {
         char line[300];
         const char *n = [fn->_name UTF8String];
@@ -3095,6 +3133,7 @@ MALUM_RESOLVE_FALLBACK
     [_function[0] release];
     [_function[1] release];
     free(_described);
+    [_sentLabel release];
     if (_label) [_label release];
     if (_vertName) [_vertName release];
     if (_fragName) [_fragName release];
@@ -3241,6 +3280,12 @@ MALUM_RESOLVE_FALLBACK
 
 @implementation MalumV3DMTLBlitCommandEncoder
 MALUM_RESOLVE_FALLBACK
+- (void)generateMipmapsForTexture:(MalumV3DMTLTexture *)texture {
+    if (!malum_is_cls(texture, "MalumV3DMTLTexture")) return;
+    while (texture->_isView && texture->_viewParent)
+        texture = texture->_viewParent;
+    if (texture->_levels > 1) malum_gpu_mipmaps(texture);
+}
 - (void)copyFromBuffer:(MalumV3DMTLBuffer *)src
           sourceOffset:(NSUInteger)srcOff
               toBuffer:(MalumV3DMTLBuffer *)dst
@@ -4714,7 +4759,8 @@ static int malum_gpu_ready(void) {
     gGpuHelloDeadline = now + 250000000ull;
     malum_gpu_ring_open();
     uint32_t caps = MG_CAP_TEX_RELEASE | MG_CAP_COPY | MG_CAP_SAMPLERS | MG_CAP_SURFACE | MG_CAP_PIPELINE |
-                    MG_CAP_YCBCR | (gGpuRing ? MG_CAP_RING | MG_CAP_ANSWERED | MG_CAP_NEEDS : 0u);
+                    MG_CAP_YCBCR | (gGpuRing ? MG_CAP_RING | MG_CAP_ANSWERED | MG_CAP_NEEDS : 0u) |
+                    MG_CAP_MIPMAPS;
     int hok = malum_gpu_msg(MG_HELLO, &caps, sizeof caps, NULL, 0) == 0 && malum_gpu_reply(&rep) == 0 &&
               rep.status == 0;
     gGpuHelloDeadline = 0;
@@ -4957,6 +5003,16 @@ static uint32_t malum_gpu_pass(MalumV3DMTLTexture *tex, NSUInteger level, NSUInt
     return epoch;
 }
 
+/* Where the texture is, there its smaller levels are made. */
+static void malum_gpu_mipmaps(MalumV3DMTLTexture *tex) {
+    if ((!gGpuEpoch || tex->_gpuRT != gGpuEpoch) && malum_mip_make(tex)) return;
+    if (tex->_gpuRT != gGpuEpoch && !malum_gpu_pass(tex, 0, 1, 0, 0, 0, 0)) return;
+    const uint64_t id = malum_gpu_id(tex);
+    malum_gpu_lock();
+    if (gGpuFd >= 0 && (gGpuCaps & MG_CAP_MIPMAPS)) (void)malum_gpu_msg(MG_MIPMAPS, &id, sizeof id, NULL, 0);
+    malum_gpu_unlock();
+}
+
 static unsigned malum_gpu_maxindex(MalumV3DMTLBuffer *ib, NSUInteger ibo, NSUInteger count,
                                    NSUInteger itype) {
     unsigned mx = 0;
@@ -5058,11 +5114,14 @@ static int malum_gpu_copy(MalumV3DMTLRenderCommandEncoder *e, NSUInteger prim, N
 /* Describe a pipeline that the daemon does not have, see MG_PIPELINE. 0: sent */
 static int malum_gpu_describe(MalumV3DMTLRenderPipelineState *pso, const char *label) {
     const char *part[8] = {label};
+    char full[2][160];
     size_t n = 0;
     if (!pso->_function[0] || !pso->_function[1] || !pso->_described) return -1;
     for (int stage = 0; stage < 2; stage++) {
         const MalumV3DMTLFunction *f = pso->_function[stage];
-        part[1 + 3 * stage] = [f->_name UTF8String];
+        snprintf(full[stage], sizeof full[stage], "%s%s", f->_isSkyLight ? MG_SKYLIGHT : "",
+                 f->_name ? [f->_name UTF8String] : "");
+        part[1 + 3 * stage] = full[stage];
         part[2 + 3 * stage] = f->_base ? [f->_base UTF8String] : part[1 + 3 * stage];
         part[3 + 3 * stage] = f->_values ? [f->_values UTF8String] : "";
     }
@@ -5112,8 +5171,8 @@ static int malum_gpu_draw(MalumV3DMTLRenderCommandEncoder *e, NSUInteger prim, N
                           NSUInteger count, int indexed, NSUInteger itype, MalumV3DMTLBuffer *ib,
                           NSUInteger ibo, NSUInteger inst, long bv) {
     if (!e || !e->_gpuEpoch || !e->_colorTex || !e->_pso) return 0;
-    if (!e->_pso->_label) {
-        if (!indexed && malum_gpu_copy(e, prim, start, count)) return 1;
+    if (!e->_pso->_label && !indexed && malum_gpu_copy(e, prim, start, count)) return 1;
+    if (!e->_pso->_sentLabel) {
         /* The CPU compositor draws it into main memory, but the daemon's copy of the target is what will be shown. */
         static unsigned lost;
         if (lost < 16) {
@@ -5129,7 +5188,7 @@ static int malum_gpu_draw(MalumV3DMTLRenderCommandEncoder *e, NSUInteger prim, N
         }
         return 0;
     }
-    const char *label = [e->_pso->_label UTF8String];
+    const char *label = [e->_pso->_sentLabel UTF8String];
     if (!label) return 0;
     malum_gpu_lock();
     if (gGpuFd < 0 || e->_gpuEpoch != gGpuEpoch || e->_colorTex->_gpuRT != gGpuEpoch) {
@@ -5555,6 +5614,10 @@ static int malum_gpu_present(MalumV3DMTLTexture *tex, uint32_t epoch) {
 
 @implementation MalumV3DMTLCommandBuffer
 MALUM_RESOLVE_FALLBACK
+/* For pictures that nobody may record. There are none, as nothing here has a protected path. */
+- (void)setProtectionOptions:(NSUInteger)options {
+    (void)options;
+}
 - (void)dealloc {
     for (int i = 0; i < _schedCount; ++i)
         if (_schedHandlers[i]) [_schedHandlers[i] release];
@@ -6367,9 +6430,20 @@ static MalumV3DMTLLibrary *malum_tag_library(MalumV3DMTLLibrary *lib, uint32_t i
                      fl, fn ? fn : "-");
             malum_shader_index(line);
             pso->_described = malum_dump_pso(desc, ln ? ln : "unlabeled", pso->_vstride, pso->_vstep);
-            if (vl == 1u && fl == 1u) { /* the library that the GPU daemon has, too */
+            const BOOL skylight = vl && fl && ((MalumV3DMTLFunction *)vf)->_isSkyLight &&
+                                  ((MalumV3DMTLFunction *)ff)->_isSkyLight;
+            if ((vl == 1u && fl == 1u) || skylight) { /* the libraries that the GPU daemon has, too */
                 pso->_function[0] = [(MalumV3DMTLFunction *)vf retain];
                 pso->_function[1] = [(MalumV3DMTLFunction *)ff retain];
+            }
+            if (ln) {
+                pso->_sentLabel = [pso->_label retain];
+            } else if (pso->_function[0] && vn && fn && pso->_described) {
+                const uint64_t all = malum_fnv64((const uint8_t *)pso->_described, strlen(pso->_described));
+                snprintf(line, sizeof line, "%s%s+%s#%016llx", skylight ? MG_SKYLIGHT : "", vn, fn,
+                         (unsigned long long)all);
+                if (strlen(line) < sizeof((struct mg_draw *)0)->label)
+                    pso->_sentLabel = [[NSString stringWithUTF8String:line] retain];
             }
             pso->_isCopy = !ln && vn && fn && !strcmp(vn, "SimpleVertex") &&
                            !strcmp(fn, "SimpleTextureFragment") && pso->_vstride[0] == 16u &&
@@ -6561,8 +6635,10 @@ static MalumV3DMTLLibrary *malum_tag_library(MalumV3DMTLLibrary *lib, uint32_t i
 }
 - (id)newLibraryWithURL:(id)url error:(NSError **)err {
     if (err) *err = nil;
-    return malum_tag_library([self newDefaultLibrary],
-                             malum_shader_capture("url", NULL, 0, malum_url_path(url)));
+    const char *path = malum_url_path(url);
+    MalumV3DMTLLibrary *lib = [self newDefaultLibrary];
+    lib->_isSkyLight = path && strstr(path, "/SkyLightShaders.") != NULL;
+    return malum_tag_library(lib, malum_shader_capture("url", NULL, 0, path));
 }
 - (id)newLibraryWithStitchedDescriptor:(id)desc error:(NSError **)err {
     if (err) *err = nil;

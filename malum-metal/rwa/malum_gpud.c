@@ -4,7 +4,8 @@
  * Receives the Metal command stream of malum_gpu_proto.h and runs it on the Pi 5's V3D 7.1 through the HakiOS/DarwinTV
  * Metal-over-Gallium library (air_metal.c, MIT, Copyright (c) 2026 HakiOS contributors) and Mesa's v3d driver.
  *
- *   malum_gpud LIB.metallib MANIFEST        (LIB: QuartzCore's default.metallib; MANIFEST: rwa/mk_manifest.py's output)
+ *   malum_gpud LIB.metallib MANIFEST [SKYLIGHT.metallib]
+ *       (LIB: QuartzCore's default.metallib; MANIFEST: rwa/mk_manifest.py's output; SKYLIGHT: SkyLightShaders.air64.metallib)
  *
  * The plug-in is arm64e and freestanding and cannot link Mesa, which is why this is a process of its own.
  * SPDX-License-Identifier: MIT
@@ -101,13 +102,17 @@ static struct spec *find_spec(const char *name) {
     return NULL;
 }
 
-static struct air_metallib library;
+static struct air_metallib libraries[2]; /* QuartzCore's and, if there is one, SkyLight's */
 static const char *manifest_path;
 
 static const struct air_metallib_function *library_function(const char *name) {
-    for (unsigned i = 0; i < library.num_functions; i++)
-        if (library.functions[i].name && !strcmp(library.functions[i].name, name))
-            return &library.functions[i];
+    const size_t prefix = strlen(MG_SKYLIGHT);
+    const int second = !strncmp(name, MG_SKYLIGHT, prefix);
+    const struct air_metallib *library = &libraries[second];
+    if (second) name += prefix;
+    for (unsigned i = 0; i < library->num_functions; i++)
+        if (library->functions[i].name && !strcmp(library->functions[i].name, name))
+            return &library->functions[i];
     return NULL;
 }
 
@@ -183,7 +188,7 @@ static int manifest_line(char *line) {
     return 0;
 }
 
-static int load_manifest(const char *libpath, const char *manifest) {
+static int load_library(const char *libpath, struct air_metallib *library) {
     int fd = open(libpath, O_RDONLY);
     struct stat st;
     if (fd < 0 || fstat(fd, &st)) {
@@ -197,10 +202,14 @@ static int load_manifest(const char *libpath, const char *manifest) {
     }
     void *ctx = ralloc_context(NULL);
     const char *err = NULL;
-    if (!air_metallib_parse(ctx, data, (size_t)st.st_size, &library, &err)) {
+    if (!air_metallib_parse(ctx, data, (size_t)st.st_size, library, &err)) {
         printf("metallib: %s\n", err ? err : "?");
         return -1;
     }
+    return 0;
+}
+
+static int load_manifest(const char *manifest) {
     FILE *f = fopen(manifest, "r");
     if (!f) {
         perror(manifest);
@@ -1277,6 +1286,20 @@ static void on_copy(const struct mg_copy *m) {
     dirty_since_finish = 1;
 }
 
+static void on_mipmaps(uint64_t id) {
+    char why[300] = "";
+    struct tex *e = tex_find(id);
+    struct rwa_texture *t = e ? tex_ready(e) : NULL;
+    if (!t) {
+        note("mipmaps", "of a texture that is not there");
+        return;
+    }
+    if (e->levels < 2) return;
+    if (rwa_texture_generate_mipmaps(t, why, sizeof why)) note("mipmaps", why);
+    e->last_use = frame_no;
+    dirty_since_finish = 1;
+}
+
 static uint8_t *fb_map;
 
 static void on_present(const struct mg_present *m, struct mg_reply *rep) {
@@ -1485,7 +1508,7 @@ static int dispatch(const struct mg_hdr *h, uint8_t *buf, struct mg_reply *rep) 
         client_caps = 0;
         if (h->len) memcpy(&client_caps, buf, sizeof client_caps);
         client_caps &= MG_CAP_TEX_RELEASE | MG_CAP_COPY | MG_CAP_SAMPLERS | MG_CAP_PIPELINE | MG_CAP_YCBCR |
-                       (ring ? MG_CAP_RING | MG_CAP_ANSWERED | MG_CAP_NEEDS : 0u) |
+                       MG_CAP_MIPMAPS | (ring ? MG_CAP_RING | MG_CAP_ANSWERED | MG_CAP_NEEDS : 0u) |
                        (surfaces_work() ? MG_CAP_SURFACE : 0u);
         printf("client hello (texture release %s, copies %s, samplers %s, surfaces %s, %s)\n",
                client_caps & MG_CAP_TEX_RELEASE ? "enabled" : "disabled",
@@ -1568,6 +1591,13 @@ static int dispatch(const struct mg_hdr *h, uint8_t *buf, struct mg_reply *rep) 
         memset(rep, 0, sizeof *rep);
         rep->status = (uint32_t)on_needs(&needs);
         reply = 1;
+        break;
+    }
+    case MG_MIPMAPS: {
+        uint64_t id;
+        if (!(client_caps & MG_CAP_MIPMAPS) || h->len != sizeof id) return -1;
+        memcpy(&id, buf, sizeof id);
+        on_mipmaps(id);
         break;
     }
     case MG_PIPELINE:
@@ -1710,7 +1740,7 @@ static int open_listener(void) {
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     if (argc < 3) {
-        fprintf(stderr, "usage: malum_gpud LIB.metallib MANIFEST\n");
+        fprintf(stderr, "usage: malum_gpud LIB.metallib MANIFEST [SKYLIGHT.metallib]\n");
         return 2;
     }
     struct sigaction sa;
@@ -1741,7 +1771,10 @@ int main(int argc, char **argv) {
     /* finish() waits for all draws at once, which lets a GPU driver put them into one pass. The CPU rasterizers have
      * only been tested with a wait for each draw. */
     if (!getenv("RWA_SOFTWARE")) rwa_draw_wait(0);
-    if (load_manifest(argv[1], argv[2])) return 1;
+    if (load_library(argv[1], &libraries[0])) return 1;
+    /* Without it a few draws of WindowServer's own are lost. */
+    if (argc > 3) (void)load_library(argv[3], &libraries[1]);
+    if (load_manifest(argv[2])) return 1;
 
     int ffd = open(MG_FB, O_RDWR | O_CREAT, 0600);
     if (ffd < 0 || ftruncate(ffd, MG_FB_SIZE)) {

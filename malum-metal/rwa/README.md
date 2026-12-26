@@ -37,7 +37,9 @@ Set these for WindowServer (`launchctl setenv NAME 1` before it starts):
 The manifest lists the pipelines that the daemon compiles before the first picture. It learns others when they are first
 used: the plug-in describes them, the daemon adds them to the manifest (`learned …` in its log), so it has to be writable
 for the daemon and is complete after a while. `mk_manifest.py` makes a first one from what the plug-in records in
-`/private/tmp/malum_shaders`. Only pipelines with functions of CoreAnimation's library can be learned.
+`/private/tmp/malum_shaders`. Only pipelines with functions of CoreAnimation's library can be learned, and of SkyLight's if
+the daemon has that as its third argument, as in `desktop/`: WindowServer fills and shrinks a few pictures with those. They have
+no label, so the plug-in makes one of the functions' names and what is in the descriptor.
 
 Mesa's disk cache (`MESA_SHADER_CACHE_DIR`) keeps the functions twice: translated from AIR to NIR, which is nearly all of the
 work, and compiled for the GPU. Its keys have the build in them, so the first start after an update fills it again: 16 seconds

@@ -41,6 +41,7 @@ enum {
     MG_NEEDS = 11,      /* how much of its buffers does a pipeline read, when MG_CAP_NEEDS was accepted */
     MG_PIPELINE = 12,   /* what an unknown pipeline is made of, when MG_CAP_PIPELINE was accepted */
     MG_YCBCR = 13,      /* contents of a two-plane Y'CbCr texture, when MG_CAP_YCBCR was accepted */
+    MG_MIPMAPS = 14,    /* uint64_t texture ID: make its smaller levels, when MG_CAP_MIPMAPS was accepted */
 };
 
 #define MG_CAP_TEX_RELEASE (1u << 0)
@@ -52,6 +53,7 @@ enum {
 #define MG_CAP_NEEDS (1u << 6)
 #define MG_CAP_PIPELINE (1u << 7)
 #define MG_CAP_YCBCR (1u << 8)
+#define MG_CAP_MIPMAPS (1u << 9)
 
 /* macOS wakes both ends of a FIFO late and often: with the messages in it, plug-in and daemon spent most of a frame asleep
  * at the same time. When MG_CAP_RING was accepted, everything after MG_HELLO goes through a ring buffer in this file
@@ -149,7 +151,9 @@ struct mg_samplers {
 
 /* Answered with `status` 1 when the daemon does not know the pipeline. The client can then describe it with MG_PIPELINE, eight
  * strings that each end with a zero: the label; for the vertex and then the fragment function the name, the name of the
- * function it is made from, and the description of its MTLFunctionConstantValues; and malum_dump_pso()'s text. */
+ * function it is made from, and the description of its MTLFunctionConstantValues; and malum_dump_pso()'s text. The functions
+ * are QuartzCore's, or SkyLight's if their names begin with MG_SKYLIGHT. */
+#define MG_SKYLIGHT "SkyLight:"
 struct mg_needs {
     char label[160];
     uint32_t fmt, pad; /* of the target */
