@@ -52,6 +52,7 @@ They run on the board, after the driver was installed or with `MALUM_PROGRAM_DRI
 | --- | --- |
 | `mtltest`, `mtltest2` | Compute, drawing, depth, stencil, blending, multisampling, mipmaps, IOSurfaces, argument buffers, instances |
 | `mtlstat` | Reading texels in a compute kernel |
+| `await.swift` | Swift's `await` for a command buffer comes back, after all handlers |
 | `mtlpong` | Textures drawn into and read again within a command buffer; two threads that draw |
 | `planes` | The planes of video pictures and JPEGs as textures |
 | `mtlheap` | Two million triangles in a picture |
