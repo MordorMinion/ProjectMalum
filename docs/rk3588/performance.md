@@ -50,8 +50,12 @@ What was not:
   quicker at that than Apple's. The driver is idle nine tenths of the time. The game's Vulkan renderer does not do that.
 - **SuperTuxKart with Vulkan**: 65 % of the main thread are the game's own code, 9 ms for a picture, and 6 in Linux. It walks
   through thousands of small objects. The clock of the cores is the same, and so is the latency of all caches; beyond them macOS
-  has 125 ns and Linux 114, `malloc` with `free` 41 and 18 ns, a system call 390 and 200. What of the difference is the
-  compiler is not known. Large pages are not the reason: Linux without them has 136 instead of 139 in Doom 3.
+  has 125 ns and Linux 114, `malloc` with `free` 41 and 18 ns, a system call 390 and 200. The system does not make
+  code slower: a program that walks a tree of objects as a scene graph does, from the same source and compiler, takes the same time
+  on both (4375 objects 49 ns each in macOS and 58 in Linux; 15,818 objects 59 and 100, or 59 and 58 from one block of memory),
+  others take 0.1 % of a thread's time in macOS while the game runs, and the game's functions are optimised code. Beside the game
+  the walk through 15,818 objects took 131 ns on average and that through 110 took 53, which points to the 3 MB of L3 cache that
+  all cores share. The same beside the game in Linux has not been measured. Large pages are not the reason: Linux without them has 136 instead of 139 in Doom 3.
 - **Doom 3** was the game that waited for this port's driver, at 61 pictures a second. The driver lets a queue have only so much
   work on its way, and one picture of Doom 3 was more than that: the GPU ran out of work, 21 % of the main thread waited, and
   twice as much for OpenGL's queues made it 75. Views of textures and small buffers no longer wait for the command buffer

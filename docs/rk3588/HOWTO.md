@@ -168,6 +168,9 @@ first drawn; the driver keeps the results. Give macOS some minutes after each st
 | A black screen | A monitor that takes 1920x1080 at 60 Hz, at the middle HDMI output |
 | A kernel that hangs, and nobody at the board | `WATCHDOG=600 orangepi_5_plus.sh ...`: such an image resets the board after 10 minutes |
 
+macOS starts a video as its screen saver after 20 minutes. The processor has to decode it, which keeps two to three cores busy: choose
+another one in System Settings, Wallpaper, or none under Lock Screen.
+
 Do not install Apple's updates: they would replace the files this depends on. USB 2 ports need one more program,
 [malum-usb2](../../malum-usb2/README.md). What each part does is in the [README of the boards](../../boards/rk3588-common/README.md), of
 the [kernel's drivers](../../malum-kext/README.md) and of the [Metal driver](../../malum-metal/programs/README.md).
