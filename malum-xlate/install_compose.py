@@ -99,14 +99,20 @@ def write_manifest(image: Path, receipt: dict, inputs: dict, digest: str | None 
     return manifest
 
 
-def load_manifest(path: Path) -> dict:
+def unhashed(manifest: dict) -> bool:
+    """An image that was only stamped: one for a drive, or one whose checksum was interrupted."""
+    return str(manifest["image"].get("sha256", "")).startswith("unhashed:")
+
+
+def load_manifest(path: Path, stamp: bool = False) -> dict:
+    """The manifest of an image. Only this installer's own reuse takes one with a stamp instead of a checksum."""
     try:
         m = json.loads(path.read_text())
     except (OSError, ValueError) as error:
         raise ComposeError(f"can't read the image manifest {path}: {error}", events.MEDIA) from None
     image = m.get("image") if isinstance(m, dict) else None
     if m.get("format") != MANIFEST_FORMAT or not isinstance(image, dict) or \
-            not str(image.get("sha256", "")).startswith("sha256:") or not isinstance(image.get("size"), int):
+            not str(image.get("sha256", "")).startswith(("sha256:", "unhashed:") if stamp else "sha256:") or not isinstance(image.get("size"), int):
         raise ComposeError(f"{path} is not a malum-install image manifest ({MANIFEST_FORMAT})", events.MEDIA)
     return m
 
@@ -117,7 +123,7 @@ def reusable(image: Path, inputs: dict) -> dict | None:
     if not image.is_file() or not mpath.is_file():
         return None
     try:
-        m = load_manifest(mpath)
+        m = load_manifest(mpath, stamp=True)
     except ComposeError:
         return None
     if m.get("inputs") != inputs or m["image"]["size"] != image.stat().st_size:
@@ -347,7 +353,7 @@ def target_layout(base: dict, size: int, keep_guids: bool = False) -> dict:
         raise ComposeError("the target size isn't a whole number of sectors", events.USAGE)
     if size < base["size"]:
         raise ComposeError(f"the target ({size / 1e9:.1f} GB) is smaller than the base image "
-                           f"({base['size'] / 1e9:.1f} GB). Build the base smaller, e.g. --size 29g", events.REFUSED)
+                           f"({base['size'] / 1e9:.1f} GB). Build the base smaller, e.g. --size 28g", events.REFUSED)
     sectors = size // gpt.SECTOR
     isc_len = base["isc"]["last_lba"] - base["isc"]["first_lba"] + 1
     isc_first = (sectors - 34 + 1 - isc_len) // ALIGN * ALIGN

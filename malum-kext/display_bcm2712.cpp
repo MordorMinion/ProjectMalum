@@ -94,6 +94,7 @@ struct DisplayState {
     bool fb_is_firmware = false;
     bool fb_dram = false;
     bool kms_active = false;
+    IOLock *mode_lock = nullptr; /* one change of monitor or mode at a time, see ModeGuard */
     mbox::EdidTiming active_kms_timing{};
     uint32_t active_refresh_mhz = 60000u;
     uint32_t fb_phys_gen = 1u;               /* bumped whenever g_primary.fb moves or changes size */
@@ -107,6 +108,7 @@ struct DisplayState {
     bool gamma_valid = false;
     bool hvs_cursor_ready = false;
     bool blanked = false; /* display sleep: every new list is empty (fb_lock) */
+    bool offscreen = false; /* no output since the start: a flip only picks the buffer (fb_lock) */
     uint32_t hvs_ch = 0u;
     uint32_t hvs_orig_dl = 0u;
     uint32_t hvs_active_slot = 0u;
@@ -224,6 +226,19 @@ task_t g_dual_task = nullptr;
 bool g_dual_published = false;
 bool g_secondary_prepared = false;
 
+// An add-on that shows this desktop on another GPU's monitor calls addon_view() all the time. One that
+// restarts must not lose the display.
+// From Pectin PR #48 (github.com/Cosmo/pectin/pull/48) by Jeff Geerling, MIT, as are hold_for_addon() and follow_addon().
+constexpr uint64_t kAddonAwayUs = 30000000ULL;
+uint64_t g_addon_seen_us = 0ULL;
+bool g_addon_holds = false;            // no monitor, but connected for macOS because of the add-on
+const uint8_t *g_addon_edid = nullptr; // first block, of the monitor on the add-on's card; under g_dual_lock
+
+bool addon_watching() noexcept {
+    const uint64_t seen = __atomic_load_n(&g_addon_seen_us, __ATOMIC_ACQUIRE);
+    return seen != 0ULL && now_usec() - seen < kAddonAwayUs;
+}
+
 bool dual_displays_published() noexcept {
     return __atomic_load_n(&g_dual_published, __ATOMIC_ACQUIRE);
 }
@@ -318,8 +333,17 @@ bool hvs_channel_live(uint32_t ch) noexcept {
     return false;
 }
 
+void upload_pointer(DisplayState &d) noexcept {
+    d.pointer.upload(d.cursor_memory.as<volatile uint32_t>() +
+                     d.cursor_storage.current * cursor::bank_bytes / sizeof(uint32_t));
+}
+
 void commit_planes_locked(DisplayState &d, bool upload = false) noexcept {
-    if (!d.hvs_cursor_ready || !d.cursor_memory.valid()) return;
+    if (!d.cursor_memory.valid()) return;
+    if (!d.hvs_cursor_ready) { // no output here, but an add-on may show the pointer
+        if (upload) upload_pointer(d);
+        return;
+    }
     // Do not write either the active list or the next list armed for vblank.
     const uint32_t lact = g_hvs.rd32(hvs_dl_reg(d.hvs_ch)) & 0xfffu;
     const uint32_t armed = g_hvs.rd32(hvs_lptrs_reg(d.hvs_ch)) & 0xfffu;
@@ -343,8 +367,7 @@ void commit_planes_locked(DisplayState &d, bool upload = false) noexcept {
     auto &storage = d.cursor_storage;
     if (upload) {
         storage.current = storage.available((lact - slot_a) / kListWords, (armed - slot_a) / kListWords);
-        d.pointer.upload(d.cursor_memory.as<volatile uint32_t>() +
-                         storage.current * cursor::bank_bytes / sizeof(uint32_t));
+        upload_pointer(d);
     }
     storage.images[(slot - slot_a) / kListWords] = storage.current;
     // The HVS scales the original bitmap; the plane keeps the sampling phase when clipped.
@@ -371,6 +394,13 @@ void commit_planes_locked(DisplayState &d, bool upload = false) noexcept {
     d.list_frcnt = (g_hvs.rd32(hvs_status_reg(d.hvs_ch)) >> 16) & 0x3fu;
 }
 
+// Each output owns its filter. It has to be there before the first list that can reference it;
+// cursor swaps can precede publication of the second display. Only on a running output, as the lists.
+void load_filter(const DisplayState &d) noexcept {
+    for (unsigned i = 0; i < hvs::filter_words; ++i)
+        g_hvs.wr32(kHvs6DlistOff + 4 * (filter_address(d.secondary) + i), hvs::coefficient_word(i));
+}
+
 /* Runs at boot and again after every hot-plug framebuffer change (the HVS6 is mapped and the
  * cursor buffer allocated only once). */
 void hvs_cursor_init(DisplayState &d) noexcept {
@@ -392,6 +422,37 @@ void hvs_cursor_init(DisplayState &d) noexcept {
         return; /* Only BCM2712 C0 (0x53) and D0 (0x54) layouts are supported */
     }
     g_hvs_d0 = (ver_id == 0x54u);
+
+    // Both allocations live with the output, including across mode changes, and are kept without a
+    // running output too: an add-on may show the pointer.
+    const bool again = d.cursor_memory.valid();
+    if (!again) {
+        auto *pixels = static_cast<uint32_t *>(kpi_IOMallocData(cursor::source_bytes));
+        if (!pixels) return;
+        if (!d.cursor_memory.alloc_scanout(cursor::banks * cursor::bank_bytes, kHostPageSize)) {
+            kpi_IOFreeData(pixels, cursor::source_bytes);
+            klog("[malum:hvs] Cannot allocate cursor buffers\n");
+            return;
+        }
+        mem_zero(pixels, cursor::source_bytes);
+        d.pointer.pixels = pixels;
+    }
+
+    // cmdline.txt can be edited on any computer, so it overrides the packed boot-args.
+    const char *underscan_arg = d.secondary ? "malum_underscan1" : "malum_underscan";
+    d.underscan = {};
+    const char *const sources[] = {kpi_PE_boot_args(), bootdev::firmware_cmdline()};
+    for (const char *args : sources) {
+        if (underscan::from_boot_args(args, underscan_arg, d.underscan) == underscan::Arg::Invalid)
+            klog("[malum:hvs] %s ignored: use a percent (2.5), h,v or l,t,r,b pixels\n", underscan_arg);
+    }
+    if (!d.secondary) {
+        unsigned off = 0u;
+        for (const char *args : sources)
+            if (const unsigned n = ring::digit_arg(args, "malum_display_off=", '1', '7')) off = n;
+        g_display_off = static_cast<uint8_t>(off);
+        if (off) klog("[malum:disp] malum_display_off=%u\n", off);
+    }
 
     const uint32_t fb_lo = static_cast<uint32_t>(d.fb.phys_addr & 0xFFFFFFFFu);
     bool found = false;
@@ -457,22 +518,8 @@ void hvs_cursor_init(DisplayState &d) noexcept {
              d.hvs_ch, g_hvs.rd32(hvs_status_reg(d.hvs_ch)));
         return;
     }
-    // cmdline.txt can be edited on any computer, so it overrides the packed boot-args.
-    const char *underscan_arg = d.secondary ? "malum_underscan1" : "malum_underscan";
-    d.underscan = {};
-    const char *const sources[] = {kpi_PE_boot_args(), bootdev::firmware_cmdline()};
-    for (const char *args : sources) {
-        if (underscan::from_boot_args(args, underscan_arg, d.underscan) == underscan::Arg::Invalid)
-            klog("[malum:hvs] %s ignored: use a percent (2.5), h,v or l,t,r,b pixels\n", underscan_arg);
-    }
-    if (!d.secondary) {
-        unsigned off = 0u;
-        for (const char *args : sources)
-            if (const unsigned n = ring::digit_arg(args, "malum_display_off=", '1', '7')) off = n;
-        g_display_off = static_cast<uint8_t>(off);
-        if (off) klog("[malum:disp] malum_display_off=%u\n", off);
-    }
-    if (d.cursor_memory.valid()) {
+    load_filter(d);
+    if (again) {
         /* hot-plug re-init: same cursor buffer and image, new channel / primary plane */
         if (d.fb_lock) kpi_IOLockLock(d.fb_lock);
         d.hvs_cursor_ready = true;
@@ -488,20 +535,6 @@ void hvs_cursor_init(DisplayState &d) noexcept {
         return;
     }
 
-    // Both allocations live with the output, including across mode changes.
-    auto *pixels = static_cast<uint32_t *>(kpi_IOMallocData(cursor::source_bytes));
-    if (!pixels) return;
-    if (!d.cursor_memory.alloc_scanout(cursor::banks * cursor::bank_bytes, kHostPageSize)) {
-        kpi_IOFreeData(pixels, cursor::source_bytes);
-        klog("[malum:hvs] Cannot allocate cursor buffers\n");
-        return;
-    }
-    // Each output owns its filter. Write it before the first list that can reference it;
-    // cursor swaps can precede publication of the second display.
-    for (unsigned i = 0; i < hvs::filter_words; ++i)
-        g_hvs.wr32(kHvs6DlistOff + 4 * (filter_address(d.secondary) + i), hvs::coefficient_word(i));
-    mem_zero(pixels, cursor::source_bytes);
-    d.pointer.pixels = pixels;
     if (d.fb_lock) kpi_IOLockLock(d.fb_lock);
     d.hvs_cursor_ready = true;
     commit_planes_locked(d);
@@ -557,6 +590,7 @@ struct MfbUcState {
     uint32_t last_surface_id[4];
     uint32_t block_log_count;
     uint64_t begun_us; /* when the open swap's SwapBegin came in, before it had the lock */
+    hotplug::KnownState known;
 };
 
 inline constexpr uint32_t kUcStateOffset = 0x180u;
@@ -628,6 +662,7 @@ IOReturn mfb_uc_registerNotificationPort(void *self, void *port, uint32_t type, 
 }
 
 void frame_info_start() noexcept;
+void resend_hotplug_locked() noexcept;
 
 /* External method 72 SetNotify {callback, refcon, type, tag mask} (IOMobileFramebufferUserClient::
  * s_set_notify in 26B131). Runs in the client's task, which setAsyncReference64 needs. */
@@ -644,6 +679,7 @@ IOReturn mfb_uc_set_notify(void *self, task_t task, uint64_t callback, uint64_t 
     const bool info = type == hotplug::kNotifyFrameInfo;
     const bool log = (type == hotplug::kNotifyHotPlug || info) && g_notify_logs < 24u;
     if (log) ++g_notify_logs;
+    if (type == hotplug::kNotifyHotPlug) resend_hotplug_locked();
     kpi_IOLockUnlock(g_notify_lock);
     if (log) {
         klog("[malum:hotplug] IOMFB client 0x%llx, display %u: %s callout %s (rc=0x%x)\n",
@@ -659,6 +695,34 @@ IOReturn mfb_uc_set_notify(void *self, task_t task, uint64_t callback, uint64_t 
  * async result kIOReturnSuccess with two 32-bit arguments (state low, high), may be dropped if
  * the client's queue is full (kIOUserNotifyOptionCanDrop). QuartzCore's
  * IOMFBServer::hotplug_callback then re-reads the display modes. */
+IOReturn tell_hotplug(hotplug::NotifyClient<void> &e, uint64_t state) noexcept {
+    uint64_t a[2] = {state & 0xffffffffULL, state >> 32};
+    auto &known = uc_state(const_cast<void *>(e.uc))->known;
+    known.learned(state);
+    const IOReturn r = kpi_IOUserClient_sendAsyncResult64WithOptions(e.hotplug_ref, kIOReturnSuccess, a, 2u,
+                                                                     1u /* kIOUserNotifyOptionCanDrop */);
+    if (r != kIOReturnSuccess) known.dropped();
+    return r;
+}
+
+/* Tells the armed clients that missed the last change. Called when a callout is armed and on
+ * every round of the monitor watch. */
+void resend_hotplug_locked() noexcept {
+    static uint32_t logs = 0u; /* g_notify_lock */
+    (void)g_notify.for_each_hotplug([](hotplug::NotifyClient<void> &e) {
+        const auto *st = uc_state(const_cast<void *>(e.uc));
+        const uint64_t state = __atomic_load_n(&st->display->digital_out_state, __ATOMIC_ACQUIRE);
+        if (!st->known.outdated(state)) return;
+        const IOReturn r = tell_hotplug(e, state);
+        if (logs >= 16u) return;
+        ++logs;
+        klog("[malum:hotplug] IOMFB client 0x%llx, display %u missed state %llu: sent again (rc=0x%x)\n",
+             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(e.uc) & 0xffffu),
+             st->display->secondary ? 1u : 0u, static_cast<unsigned long long>(state),
+             static_cast<uint32_t>(r));
+    });
+}
+
 void send_hotplug(DisplayState &d, uint64_t state) noexcept {
     if (!g_notify_lock) return;
     uint32_t failed = 0u;
@@ -668,9 +732,7 @@ void send_hotplug(DisplayState &d, uint64_t state) noexcept {
     (void)g_notify.for_each_hotplug([&](hotplug::NotifyClient<void> &e) {
         if (uc_state(const_cast<void *>(e.uc))->display != &d) return;
         ++sent;
-        uint64_t a[2] = {state & 0xffffffffULL, state >> 32};
-        const IOReturn r = kpi_IOUserClient_sendAsyncResult64WithOptions(
-            e.hotplug_ref, kIOReturnSuccess, a, 2u, 1u /* kIOUserNotifyOptionCanDrop */);
+        const IOReturn r = tell_hotplug(e, state);
         if (r != kIOReturnSuccess) {
             ++failed;
             last_err = r;
@@ -811,7 +873,7 @@ void add_display_mode(DisplayState &d, uint32_t w, uint32_t h, uint32_t refresh_
     }
     /* Index 0 (ID timing_id_base) is always the active native/boot resolution. */
     add_display_mode(d, d.fb.width, d.fb.height, pref_hz, true, pref_dtd);
-    if (d.fixed_timing) {
+    if (d.fixed_timing || d.offscreen) {
         d.active_timing_id = d.timing_id_base;
         d.active_color_id = kColorIdBase;
         d.logical_w = d.fb.width;
@@ -886,6 +948,22 @@ bool prepare_boot_frame(const DisplayState &d, scanout::Canvas target) noexcept 
     return copied;
 }
 
+/* macOS can choose a mode while the monitor watch is switching the same display. Each then waits for
+ * the other. A mode ID of the old monitor is not found any more afterwards. Taken after a client's
+ * st->lock or g_dual_lock and before present_lock, fb_lock and g_notify_lock.
+ * The fault is one that Pectin (github.com/Cosmo/pectin, d5d3d779) by Cosmo guards against. */
+struct ModeGuard {
+    IOLock *lock;
+    explicit ModeGuard(DisplayState &d) noexcept : lock(d.mode_lock) {
+        if (lock) kpi_IOLockLock(lock);
+    }
+    ~ModeGuard() {
+        if (lock) kpi_IOLockUnlock(lock);
+    }
+    ModeGuard(const ModeGuard &) = delete;
+    ModeGuard &operator=(const ModeGuard &) = delete;
+};
+
 enum class ModeChange { Runtime, Boot, AdoptStage1 };
 
 // A reused framebuffer is blanked once the new mode is accepted, right before the old output stops: a
@@ -950,8 +1028,9 @@ bool kms_apply_mode(DisplayState &d, const mbox::EdidTiming &timing,
         target_va = kms_fb.uncached_va;
         target_size = kms_fb.size_bytes;
         target_desc = kms_fb.desc;
-        // The old picture has another row length and would show as noise at the new size.
-        if (!is_boot && (timing.width != d.fb.width || timing.height != d.fb.height))
+        // The old picture has another row length and would show as noise at the new size. The one from
+        // before the first monitor may be the boot text.
+        if (!is_boot && (d.offscreen || timing.width != d.fb.width || timing.height != d.fb.height))
             blank = {kpi_IOBufferMemoryDescriptor_getBytesNoCopy(kms_fb.desc), frame_bytes};
     } else {
         if (!next_fb.alloc_scanout(frame_bytes, 65536u)) {
@@ -1067,7 +1146,9 @@ bool kms_apply_mode(DisplayState &d, const mbox::EdidTiming &timing,
     d.conversions.invalid = true;
     d.direct_shown = 0u;
 
+    d.offscreen = false;
     if (d.cursor_memory.valid()) {
+        load_filter(d); // the first output after a start without a monitor
         d.hvs_cursor_ready = true;
         commit_planes_locked(d);
     }
@@ -1115,6 +1196,7 @@ bool kms_apply_mode(DisplayState &d, const mbox::EdidTiming &timing,
 /* IOMobileFramebufferSetDigitalOutMode (sel=23) passes (color_id, timing_id).
  * Also accept (timing_id, color_id) if a caller swaps the argument order. */
 IOReturn apply_digital_out_mode(DisplayState &d, uint32_t arg0, uint32_t arg1) noexcept {
+    ModeGuard guard(d);
     uint32_t color_id = arg0;
     uint32_t timing_id = arg1;
     const DisplayModeEntry *chosen = nullptr;
@@ -1549,7 +1631,7 @@ __attribute__((noinline)) static void submit_cursor(MfbUcState &client,
     }
     const bool visible = update.surface && update.accepts(image, format);
     kpi_IOLockLock(d.fb_lock);
-    if (visible && d.hvs_cursor_ready) {
+    if (visible && d.pointer.pixels) {
         const auto change = d.pointer.refresh(update, image);
         if (change != cursor::Snapshot::unchanged)
             commit_planes_locked(d, change == cursor::Snapshot::bitmap);
@@ -1839,6 +1921,7 @@ IOReturn mfb_uc_externalMethod(void *self, uint32_t selector, IOExternalMethodAr
             ret = kIOReturnBadArgument;
         } else {
             args->scalarOutput[0] = __atomic_load_n(&d.digital_out_state, __ATOMIC_ACQUIRE);
+            uc_state(self)->known.learned(args->scalarOutput[0]);
             args->scalarOutputCount = 1u;
             ret = kIOReturnSuccess;
         }
@@ -2280,6 +2363,8 @@ void register_mobile_framebuffer(IOService *prov) noexcept {
     set_vslot(g_mfb_vptr, kpi::kSlotMfbGetFramebufferId, mfb_get_framebuffer_id);
 
     g_dual_lock = kpi_IOLockAlloc();
+    g_primary.mode_lock = kpi_IOLockAlloc();
+    g_secondary.mode_lock = kpi_IOLockAlloc();
     if (create_mobile_framebuffer(g_primary, prov)) {
         kpi_IOService_registerService(static_cast<IOService *>(g_primary.mfb_instance), 0u);
     }
@@ -2398,6 +2483,22 @@ void capture_boot_hdmi_scanouts(uint32_t primary_port) noexcept {
 }
 
 } // namespace
+
+/* No monitor at the start: 1920x1080 in the buffer the first monitor will use, in place of the 1024x768
+ * from the packer. An add-on GPU can show it, and nothing scans it out here. */
+[[gnu::cold]] static void offscreen_desktop(DisplayState &d) noexcept {
+    constexpr uint32_t kWidth = 1920u, kHeight = 1080u, kStride = kWidth * 4u;
+    auto *old = d.fb_md;
+    d.fb_md = reinterpret_cast<IOMemoryDescriptor *>(g_kms_fb0.desc);
+    kpi_OSObject_retain(reinterpret_cast<const OSObject *>(d.fb_md));
+    if (old) kpi_OSObject_release(reinterpret_cast<const OSObject *>(old));
+    d.fb = {g_kms_fb0.phys, kWidth, kHeight, kStride, static_cast<uint32_t>(g_kms_fb0.size_bytes)};
+    d.fb_pixels = reinterpret_cast<uint8_t *>(g_kms_fb0.uncached_va);
+    d.fb_frame_bytes = kStride * kHeight;
+    d.offscreen = true;
+    klog("[malum:disp] no monitor: %ux%u desktop for an add-on at pa=0x%llx\n", kWidth, kHeight,
+         static_cast<unsigned long long>(d.fb.phys_addr));
+}
 
 bool boot_hdmi_scanout(uint32_t port, BootHdmiScanout &out) noexcept {
     if (port >= 2u || !__atomic_load_n(&g_boot_scanouts_valid, __ATOMIC_ACQUIRE)) return false;
@@ -2813,6 +2914,21 @@ bool register_display() noexcept {
             if (!g_primary.has_edid && g_kms_fb0.valid()) {
                 g_primary.fb_dram = true;
                 g_primary.kms_active = false;
+                if (!g_primary.fb_is_firmware && g_primary.scan1.valid()) {
+                    offscreen_desktop(g_primary);
+                    mem_zero(&vid, sizeof(vid));
+                    vid.v_baseAddr = reinterpret_cast<uintptr_t>(g_primary.fb_pixels); // as for KMS below
+                    vid.v_rowBytes = static_cast<unsigned long>(g_primary.fb.stride);
+                    vid.v_width = static_cast<unsigned long>(g_primary.fb.width);
+                    vid.v_height = static_cast<unsigned long>(g_primary.fb.height);
+                    vid.v_depth = 32ul;
+                    vid.v_display = 1ul;
+                    vid.v_length = g_primary.fb_frame_bytes;
+                    kpi_IOPlatformExpert_setConsoleInfo(platform, &vid, kPEGraphicsMode);
+                    kpi_IORegistryEntry_setPropU64(prov, "width", vid.v_width, 32u);
+                    kpi_IORegistryEntry_setPropU64(prov, "height", vid.v_height, 32u);
+                    kpi_IORegistryEntry_setPropU64(prov, "stride", vid.v_rowBytes, 32u);
+                }
             }
         }
     }
@@ -2820,6 +2936,16 @@ bool register_display() noexcept {
     /* Native BCM2712 HDMI KMS boot modeset (primary HDMI, and secondary HDMI when dual-display):
      * upgrades each connected display from the bootloader's 1080p cap to its real preferred EDID
      * mode (e.g. 2560x1080, dual 2560x2160 PBP = 5120x2160 5K2K, 3840x2160 4K60, or >60 Hz). */
+    const auto second_mode = []() noexcept -> const mbox::EdidTiming * {
+        const auto &m = g_secondary.edid_mode;
+        for (uint32_t i = 0u; i < m.timing_count; ++i) {
+            const auto &t = m.timings[i];
+            if (hotplug::can_switch_to((t.flags & mbox::kEdidFlagHasDtd) != 0u, t.pclk_hz, m.scdc_supported))
+                return &t;
+        }
+        return nullptr;
+    };
+    bool second_stopped = false;
     if (hdmi_kms::is_supported() && g_primary.has_edid && g_primary.edid_mode.timing_count > 0u) {
         mbox::EdidTiming target;
         mem_zero(&target, sizeof(target));
@@ -2853,6 +2979,17 @@ bool register_display() noexcept {
                                     target.height != g_primary.fb.height || hz_diff >= 500u) &&
                                    (target.pclk_hz <= 340000000u || g_primary.edid_mode.scdc_supported);
         if (need_boot_kms) {
+            /* From Pectin (github.com/Cosmo/pectin, d5d3d779) by Cosmo, MIT: both outputs stop before the
+             * first one is taken over from the firmware. */
+            BootHdmiScanout running;
+            second_stopped = hotplug::stop_second_first(g_secondary_prepared && g_secondary.has_edid &&
+                                                            boot_hdmi_scanout(g_secondary.port, running),
+                                                        true, second_mode() != nullptr);
+            if (second_stopped) {
+                klog("[malum:disp] HDMI%u stops until HDMI%u has its mode\n", g_secondary.port,
+                     g_primary.port);
+                hdmi_kms::disable_port(g_secondary.port);
+            }
             if (!g_primary.fb_lock) g_primary.fb_lock = kpi_IOLockAlloc();
             const auto change = stage1_matches ? ModeChange::AdoptStage1 : ModeChange::Boot;
             if (kms_apply_mode(g_primary, target, change)) {
@@ -2880,17 +3017,23 @@ bool register_display() noexcept {
     }
     if (g_secondary_prepared && hdmi_kms::is_supported() && g_secondary.has_edid &&
         g_secondary.edid_mode.timing_count > 0u) {
-        const auto &pref = g_secondary.edid_mode.timings[0];
+        const auto *usable = second_mode();
+        const auto &pref = usable ? *usable : g_secondary.edid_mode.timings[0];
         const uint32_t hz_diff =
             (pref.refresh_mhz > 60000u) ? (pref.refresh_mhz - 60000u) : (60000u - pref.refresh_mhz);
-        const bool need_sec_kms = (pref.flags & mbox::kEdidFlagHasDtd) && pref.pclk_hz >= 25000000u &&
-                                  pref.pclk_hz <= 600000000u &&
-                                  (pref.pclk_hz <= 340000000u || g_secondary.edid_mode.scdc_supported) &&
-                                  (!g_boot_scanouts_valid || pref.width != g_secondary.fb.width ||
-                                   pref.height != g_secondary.fb.height || hz_diff >= 500u);
+        const bool need_sec_kms =
+            usable && (second_stopped || !g_boot_scanouts_valid || pref.width != g_secondary.fb.width ||
+                       pref.height != g_secondary.fb.height || hz_diff >= 500u);
         if (need_sec_kms) {
             if (!g_secondary.fb_lock) g_secondary.fb_lock = kpi_IOLockAlloc();
-            if (kms_apply_mode(g_secondary, pref, ModeChange::Boot)) {
+            bool switched = kms_apply_mode(g_secondary, pref, ModeChange::Boot);
+            if (!switched && second_stopped) {
+                /* The firmware's picture is gone: any picture is better than none. */
+                mbox::EdidTiming plain{};
+                mbox::compute_cvt_rb_timing(1920u, 1080u, 60u, plain);
+                switched = kms_apply_mode(g_secondary, plain, ModeChange::Boot);
+            }
+            if (switched) {
                 if (g_boot_scanouts_valid && g_secondary.port < 2u) {
                     g_boot_scanouts[g_secondary.port].fb = g_secondary.fb;
                 }
@@ -2984,6 +3127,7 @@ uint64_t scan_phys(DisplayState &d, uint32_t idx) noexcept {
 }
 
 uint32_t hvs_frame_count(DisplayState &d) noexcept {
+    if (d.offscreen) return 0u;
     return (g_hvs.rd32(hvs_status_reg(d.hvs_ch)) >> 16) & 0x3fu; /* SCALER6_DISPX_STATUS_FRCNT */
 }
 
@@ -3121,6 +3265,10 @@ unsigned configured_scanout_buffers() noexcept {
  * armed buffer, unconfirmed once two frame-counter steps have passed since it was armed (at least one frame
  * start, where LPTRS is latched, lies in between). */
 uint32_t scanout_busy_locked(DisplayState &d) noexcept {
+    if (d.offscreen) { // only the newest picture has to stay, for an add-on
+        d.scan_pending = false;
+        return ring::bit(d.flips.armed);
+    }
     frame_info_sample_locked(d);
     const uint32_t status = g_hvs.rd32(hvs_status_reg(d.hvs_ch));
     const uint32_t lact = g_hvs.rd32(hvs_dl_reg(d.hvs_ch)) & 0xfffu;
@@ -3244,6 +3392,10 @@ bool scanout_setup(DisplayState &d) noexcept {
         d.scan_target = static_cast<uint8_t>(configured_scanout_buffers());
         klog("[malum:scanout] %s: %u scanout buffers wanted\n", d.secondary ? "secondary" : "primary",
              d.scan_target);
+    }
+    if (d.offscreen) { // both buffers are from the boot, and there is no list to be ready
+        scanout_extra(d, d.fb_phys_gen, static_cast<size_t>(d.fb.stride) * d.fb.height);
+        return true;
     }
     // Readiness first, also for a scan1 preallocated at boot: a buffer alone does not make a
     // flippable output (no lock, no armed HVS list, or a framebuffer it cannot hold).
@@ -3499,6 +3651,7 @@ void scanout_release(uintptr_t owner) noexcept {
 bool addon_view(addon_scanout &out) noexcept {
     auto &d = g_primary;
     if (!d.fb_lock) return false;
+    __atomic_store_n(&g_addon_seen_us, now_usec(), __ATOMIC_RELEASE);
     kpi_IOLockLock(d.fb_lock);
     // The firmware's virtual-offset double buffer is not described here.
     const bool known = d.fb.phys_addr != 0ULL && !d.fb_double_buffered;
@@ -3512,8 +3665,8 @@ bool addon_view(addon_scanout &out) noexcept {
         out.flip = static_cast<uint32_t>(d.scan_stats.armed);
         // The size is the bitmap's: the HVS may show it scaled to pointer.rect.
         const auto &p = d.pointer;
-        const bool cursor = d.hvs_cursor_ready && d.cursor_memory.valid() && p.rect.width > 0 &&
-                            p.rect.height > 0 && p.width > 0 && p.height > 0;
+        const bool cursor =
+            d.cursor_memory.valid() && p.rect.width > 0 && p.rect.height > 0 && p.width > 0 && p.height > 0;
         out.cursor = cursor ? d.cursor_memory.phys + d.cursor_storage.current * cursor::bank_bytes : 0ULL;
         out.cursor_x = p.rect.x;
         out.cursor_y = p.rect.y;
@@ -3530,7 +3683,9 @@ bool addon_view(addon_scanout &out) noexcept {
 ScanoutResult addon_target(uintptr_t owner, addon_scanout &out) noexcept {
     auto &d = g_primary;
     if (owner == 0u) return ScanoutResult::kBusy; // 0 is "nobody" in scan_owner
-    if (__atomic_load_n(&d.digital_out_state, __ATOMIC_ACQUIRE) == 0u) return ScanoutResult::kUnavailable;
+    if (__atomic_load_n(&d.digital_out_state, __ATOMIC_ACQUIRE) == 0u ||
+        __atomic_load_n(&g_addon_holds, __ATOMIC_ACQUIRE))
+        return ScanoutResult::kUnavailable; // no monitor here to show it
     // scanout_setup() gives up flipping for good on an output that is not ready, so ask only a ready one.
     if (dual_swaps_active() || !d.hvs_cursor_ready || d.fb_double_buffered || !scanout_setup(d))
         return ScanoutResult::kBusy;
@@ -4079,12 +4234,13 @@ void release_dual_presentation(uintptr_t owner) noexcept {
  *
  * register_display() runs once. If the monitor does not answer then (off, asleep, still starting,
  * or an LT6911UXC receiver restarting on a warm reboot), the firmware brings up no HDMI output and
- * the kext falls back to the 1024x768 RAM framebuffer that nothing scans out. So a thread watches
+ * the kext falls back to a RAM framebuffer that nothing scans out: 1920x1080 (offscreen_desktop), or the
+ * packer's 1024x768 with malum_dual_hdmi=0 or without our mode setting. So a thread watches
  * the DDC bus (display_hotplug.hpp). When a monitor answers it reads the EDID, asks the firmware for a framebuffer in the monitor's preferred
  * mode, moves the IOMFB, the hardware cursor and the two-buffer scanout onto it, republishes the
  * EDID and the mode list, and sends the IOMobileFramebuffer hot-plug callout (state 1). When the
  * monitor goes away it sends state 0. Without a monitor, GetDigitalOutState is 0 (as on a Mac
- * mini without display).
+ * mini without display), except while an add-on reads the desktop (hold_for_addon, follow_addon).
  * ========================================================================= */
 namespace {
 
@@ -4136,6 +4292,28 @@ void hp_set_connection(uint64_t state) noexcept {
     send_hotplug(g_primary, state);
 }
 
+// The monitor has gone, but an add-on still shows the desktop: macOS must keep drawing it.
+bool hold_for_addon() noexcept {
+    if (!addon_watching()) return false;
+    klog("[malum:hotplug] no monitor, but an add-on shows the desktop: staying connected\n");
+    malum::hdmi_audio::invalidate_link(g_primary.port);
+    __atomic_store_n(&g_addon_holds, true, __ATOMIC_RELEASE);
+    return true;
+}
+
+// Connects a display without a monitor when an add-on starts showing it, until it stops.
+void follow_addon(const hotplug::Monitor &monitor) noexcept {
+    if (monitor.state == hotplug::State::kConnected)
+        __atomic_store_n(&g_addon_holds, monitor.stand_in(), __ATOMIC_RELEASE);
+    if (monitor.state != hotplug::State::kAbsent) return;
+    const bool watched = addon_watching();
+    const bool connected = __atomic_load_n(&g_primary.digital_out_state, __ATOMIC_ACQUIRE) != 0u;
+    if (watched == g_addon_holds || (watched && connected)) return;
+    klog("[malum:hotplug] add-on %s the desktop\n", watched ? "shows" : "no longer shows");
+    __atomic_store_n(&g_addon_holds, watched, __ATOMIC_RELEASE);
+    hp_set_connection(watched ? 1u : 0u);
+}
+
 /* Moves the IOMFB onto a new firmware framebuffer. The previous mapping stays valid until the
  * change after this one (a two-buffer setup may still be copying from it). */
 bool hp_switch_fb(const mbox::FramebufferInfo &fbi) noexcept {
@@ -4164,6 +4342,7 @@ bool hp_switch_fb(const mbox::FramebufferInfo &fbi) noexcept {
     g_primary.fb_double_buffered = (fbi.virtual_height >= fbi.height * 2u) && (fbi.size >= frame * 2u);
     g_primary.fb_back_idx = g_primary.fb_double_buffered ? 1u : 0u;
     g_primary.fb_is_firmware = true;
+    g_primary.offscreen = false;
     __atomic_store_n(&g_primary.fb_dram, false, __ATOMIC_RELEASE);
     g_primary.active_refresh_mhz = 60000u;
     /* the cursor display list and the two-buffer scanout refer to the old buffer and channel:
@@ -4281,10 +4460,13 @@ bool hp_connect(ConnectKind kind, uint32_t port, hotplug::EdidId &out_id) noexce
             g_primary.fb.width, g_primary.fb.height);
         realloc = true;
     }
-    if (kind == ConnectKind::kSwap && __atomic_load_n(&g_primary.digital_out_state, __ATOMIC_ACQUIRE) != 0u) {
-        /* another monitor replaced this one between two polls: macOS first sees the old one go,
-         * as with a real unplug, and stops presenting before the framebuffer may change */
+    if ((kind == ConnectKind::kSwap || g_addon_holds) &&
+        __atomic_load_n(&g_primary.digital_out_state, __ATOMIC_ACQUIRE) != 0u) {
+        /* another monitor replaced this one between two polls, or the display an add-on held: macOS first
+         * sees the old one go, as with a real unplug, and stops presenting before the framebuffer may
+         * change */
         klog("[malum:hotplug] monitor replaced: reporting the old one removed first\n");
+        __atomic_store_n(&g_addon_holds, false, __ATOMIC_RELEASE);
         hp_set_connection(0u);
         kpi_IOSleep(1000u);
     }
@@ -4415,26 +4597,54 @@ bool hp_connect(ConnectKind kind, uint32_t port, hotplug::EdidId &out_id) noexce
     return true;
 }
 
+// With no monitor here, the one on the add-on's card stands in for it: this port runs at its size with nothing
+// plugged in. Not when the desktop has that size already, so that pulling a cable changes nothing.
+bool addon_stands_in(const DisplayState &d, const hotplug::Monitor &monitor) noexcept {
+    const uint8_t *e = g_addon_edid;
+    if (d.secondary || !e || !d.fb_dram || !addon_watching() || !hdmi_kms::is_supported()) return false;
+    // A monitor that has shown the picture since the start, but never gave an EDID, may well be there.
+    if (monitor.state == hotplug::State::kConnected && !monitor.ddc_seen && !d.offscreen) return false;
+    return monitor.stand_in() || hotplug::edid_width(e) != d.fb.width ||
+           hotplug::edid_height(e) != d.fb.height;
+}
+
 void poll_dual_connector(DisplayState &d, hotplug::Monitor &monitor, uint32_t interval) noexcept {
     uint8_t head[32];
     const bool present = mbox::probe_ddc(d.port, head) == mbox::DdcProbe::kEdid;
-    const auto id = present ? hotplug::edid_id_from(head, d.port) : hotplug::EdidId{};
-    const auto event = monitor.on_probe(present, id, interval);
+    const bool stand_in = !present && addon_stands_in(d, monitor);
+    const uint32_t id_port = d.port + (stand_in ? hotplug::kStandInPorts : 0u);
+    const auto id = present || stand_in ? hotplug::edid_id_from(stand_in ? g_addon_edid : head, id_port)
+                                        : hotplug::EdidId{};
+    const auto event = monitor.on_probe(present || id.valid, id, interval);
     if (event == hotplug::Event::kNone) return;
+    ModeGuard mode_guard(d);
     auto *service = static_cast<IOService *>(d.mfb_instance);
-    if (event == hotplug::Event::kDisconnect || event == hotplug::Event::kChanged) {
+    if (event == hotplug::Event::kDisconnect && !d.secondary && hold_for_addon()) return;
+    // A monitor that replaces the held display: macOS sees that one go first.
+    const bool held = !d.secondary && g_addon_holds;
+    if (event == hotplug::Event::kDisconnect || event == hotplug::Event::kChanged || held) {
         __atomic_store_n(&d.digital_out_state, 0u, __ATOMIC_RELEASE);
         kpi_IORegistryEntry_setPropBool(service, "MalumDisplayConnected", false);
         malum::hdmi_audio::invalidate_link(d.port);
         send_hotplug(d, 0u);
+        if (held) __atomic_store_n(&g_addon_holds, false, __ATOMIC_RELEASE);
         if (event == hotplug::Event::kDisconnect) return;
+        if (held) kpi_IOSleep(1000u);
     }
 
+    const auto failed = [&]() noexcept {
+        monitor.scanout_failed(id);
+        if (!stand_in) return;
+        g_addon_edid = nullptr; // follow_addon() connects the desktop again, at its old size
+        monitor.disconnected();
+    };
     uint8_t raw[mbox::kEdidMaxBytes];
     uint32_t len = 0u;
     mbox::EdidMode mode;
-    if (!mbox::read_ddc_edid_on_port(d.port, raw, &len) || !mbox::parse_edid_full(raw, len, mode)) {
-        monitor.scanout_failed(id);
+    if (stand_in) mem_copy(raw, g_addon_edid, len = 128u);
+    if ((!stand_in && !mbox::read_ddc_edid_on_port(d.port, raw, &len)) ||
+        !mbox::parse_edid_full(raw, len, mode)) {
+        failed();
         return;
     }
 
@@ -4448,6 +4658,9 @@ void poll_dual_connector(DisplayState &d, hotplug::Monitor &monitor, uint32_t in
         const uint32_t old_w = d.fb.width;
         const uint32_t old_h = d.fb.height;
         const bool was_kms = d.kms_active;
+        uint8_t old_raw[mbox::kEdidMaxBytes];
+        const uint32_t old_len = d.has_edid ? d.edid_len : 0u;
+        mem_copy(old_raw, d.edid_raw, old_len);
         mem_copy(d.edid_raw, raw, len);
         mem_copy(&d.edid_mode, &mode, sizeof(mode));
         d.edid_len = len;
@@ -4482,7 +4695,14 @@ void poll_dual_connector(DisplayState &d, hotplug::Monitor &monitor, uint32_t in
             kms_ok = kms_apply_mode(d, fb_t);
         }
         if (!kms_ok) {
-            monitor.scanout_failed(id);
+            // The mode that is left is the old monitor's. With the new EDID kept, the next try would take the one
+            // for the other's, and the desktop that comes back for an add-on would have the wrong EDID.
+            if (g_addon_edid) {
+                mem_copy(d.edid_raw, old_raw, old_len);
+                d.edid_len = old_len;
+                d.has_edid = old_len && mbox::parse_edid_full(d.edid_raw, old_len, d.edid_mode);
+            }
+            failed();
             return;
         }
         if (!d.cursor_memory.valid() || !d.hvs_cursor_ready) {
@@ -4505,7 +4725,7 @@ void poll_dual_connector(DisplayState &d, hotplug::Monitor &monitor, uint32_t in
                                 plane.width == d.fb.width && plane.height == d.fb.height;
         kpi_IOLockUnlock(d.fb_lock);
         if (!has_buffer) {
-            monitor.scanout_failed(id);
+            failed();
             return;
         }
         mem_copy(d.edid_raw, raw, len);
@@ -4517,16 +4737,17 @@ void poll_dual_connector(DisplayState &d, hotplug::Monitor &monitor, uint32_t in
     __atomic_store_n(&d.digital_out_state, 1u, __ATOMIC_RELEASE);
     kpi_IORegistryEntry_setPropBool(service, "MalumDisplayConnected", true);
     audio_sink_ready(d.port, raw, len);
-    monitor.connected(hotplug::edid_id_from(raw, d.port));
+    monitor.connected(hotplug::edid_id_from(raw, id_port));
     send_hotplug(d, 1u);
 }
 
 struct DisplayWatchGuard {
+    IOLock *const lock = g_dual_lock; // an add-on may come here before the display has started
     DisplayWatchGuard() noexcept {
-        if (g_dual_lock) kpi_IOLockLock(g_dual_lock);
+        if (lock) kpi_IOLockLock(lock);
     }
     ~DisplayWatchGuard() {
-        if (g_dual_lock) kpi_IOLockUnlock(g_dual_lock);
+        if (lock) kpi_IOLockUnlock(lock);
     }
 };
 
@@ -4544,6 +4765,11 @@ void hp_thread(void *) noexcept {
         const uint32_t interval = dual_started ? hotplug::Monitor::kPollAbsentMs : g_mon.poll_interval_ms();
         kpi_IOSleep(interval);
         DisplayWatchGuard guard;
+        if (g_notify_lock) {
+            kpi_IOLockLock(g_notify_lock);
+            resend_hotplug_locked();
+            kpi_IOLockUnlock(g_notify_lock);
+        }
         if (dual_displays_published()) {
             if (!dual_started) {
                 const bool pri_conn = __atomic_load_n(&g_primary.digital_out_state, __ATOMIC_ACQUIRE) != 0u;
@@ -4560,6 +4786,7 @@ void hp_thread(void *) noexcept {
             }
             poll_dual_connector(g_primary, per_port[g_primary.port], interval);
             poll_dual_connector(g_secondary, per_port[g_secondary.port], interval);
+            follow_addon(per_port[g_primary.port]);
             continue;
         }
         hotplug::EdidId seen{};
@@ -4574,11 +4801,15 @@ void hp_thread(void *) noexcept {
             last_answer = answered;
         }
         const hotplug::Event ev = g_mon.on_probe(answered, seen, interval);
-        if (ev == hotplug::Event::kNone) continue;
+        if (ev == hotplug::Event::kNone) {
+            follow_addon(g_mon);
+            continue;
+        }
         if (ev != hotplug::Event::kRetry || g_hp_quiet_logs < 6u) {
             klog("[malum:hotplug] event %s\n", hotplug::event_name(ev));
         }
         hotplug::EdidId id{};
+        ModeGuard mode_guard(g_primary);
         switch (ev) {
         case hotplug::Event::kConnect:
         case hotplug::Event::kRetry:
@@ -4612,6 +4843,7 @@ void hp_thread(void *) noexcept {
             break;
         }
         case hotplug::Event::kDisconnect:
+            if (hold_for_addon()) break;
             klog("[malum:hotplug] monitor removed (DDC silent for %u polls): display disconnected\n",
                  hotplug::Monitor::kRemoveConfirm);
             hp_set_connection(0u);
@@ -4623,6 +4855,13 @@ void hp_thread(void *) noexcept {
 }
 
 } // namespace
+
+void addon_monitor(const uint8_t *edid) noexcept {
+    static uint8_t copy[128];
+    DisplayWatchGuard guard;
+    if (edid) mem_copy(copy, edid, sizeof(copy));
+    g_addon_edid = edid ? copy : nullptr;
+}
 
 void start_hotplug_monitor(uint32_t mode_arg, bool edid_from_ddc, uint32_t ddc_port,
                            bool firmware_port_known) noexcept {

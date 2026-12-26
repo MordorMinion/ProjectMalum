@@ -1,13 +1,12 @@
 # Installing Malum
 
-> [!NOTE]
-> This is the by-hand way, for people who like to tinker. We haven't confirmed yet that a card written by `malum-install`
-> starts a Pi. If you try it, please [open an issue](https://github.com/Cam396/ProjectMalum/issues/new) and tell us how it
-> goes, good or bad. A tested installer that needs one command on a Mac is on the way.
+`malum-install` puts macOS 27.2.1 (26B131) for a Raspberry Pi 5 on an SD card or into an image file. An Apple silicon
+Mac does all of it: it downloads macOS from Apple, builds the kernel and the disk, and writes the card. Linux can
+write a base image that a Mac built.
 
-`malum-install` puts macOS 27.2.1 (26B131) for a Raspberry Pi 5 on an image file or on an SD card. USB
-and NVMe drives aren't supported for now. An Apple silicon Mac builds the disk. Linux
-writes a base image a Mac built, with its own boot files on it.
+**Use an SD card.** That's what we test with. The installer can also write a USB drive, or an NVMe drive in a USB
+enclosure. The [NVMe driver](STATUS.md#nvme) is in, but we have no drive to test it with, and nobody has tried a USB
+stick or a USB SSD as the start drive. The installer says so before it erases one.
 
 The installer follows Pectin's guided installer (github.com/Cosmo/pectin) and is used with its
 author's permission.
@@ -22,34 +21,79 @@ This is an experimental port. Use a spare drive and a Pi with nothing on it you 
 
 ## Quick start
 
-On an Apple silicon Mac, from the repository root:
+On an Apple silicon Mac, paste this line into Terminal:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Cam396/ProjectMalum/main/install.sh | bash
+```
+
+**The installer is new.** It was tested on disk images, and an image built only on a Mac started a Pi 5 over the network
+and reached the desktop, once. Nobody has started a Pi from a card it made yet, so please
+[tell us](https://github.com/Cam396/ProjectMalum/issues/new) how it goes, good or bad.
+
+It downloads the current release into `~/Malum`, checks its SHA-256 and starts `malum-install`. That checks the Mac,
+asks for the drive, a name and an account, shows the whole plan and starts only after you've confirmed it.
+
+- Read the script first: `curl -fsSL https://raw.githubusercontent.com/Cam396/ProjectMalum/main/install.sh | less`
+- Pass options to `malum-install`: put them after `bash -s --`, for example `... | bash -s -- --dry-run`.
+- Stop with Ctrl-C whenever you like, or lose the network. The same line goes on with what is finished.
+- If Apple's command line tools are missing, macOS opens a window to install them. It can be hidden behind the Terminal
+  window; its icon in the Dock is a white arrow on blue.
+- With a card or a USB drive connected, macOS asks whether Terminal may access files on a removable volume. That's Malum
+  looking at the drive, so click Allow. If you clicked "Don't Allow", see [When something fails](#when-something-fails).
+- Your Mac password is asked for once, right before the disk image is built. The question waits for you.
+- The Mac doesn't go to sleep by itself while the installer works. A closed lid still puts it to sleep.
+- Remove everything: `rm -rf ~/Malum`. That's the downloads and the finished image too, about 60 GB.
+  If an install was stopped while it built the image, use `sudo rm -rf ~/Malum`.
+
+Or use a checkout, which builds from what you have there:
+
+```bash
+git clone https://github.com/Cam396/ProjectMalum.git && cd ProjectMalum
+./malum-install
+```
+
+The answers can also be options:
 
 ```bash
 ./malum-install doctor
 ./malum-install list-drives
-./malum-install --disk disk4 --account cam --ssh-key ~/.ssh/id_ed25519.pub --hostname malum \
-  --metal-bundle MalumV3DMetal.bundle
+./malum-install --disk disk4 --account cam --ssh-key ~/.ssh/id_ed25519.pub --hostname malum
 ```
 
-`--metal-bundle` is for the graphics desktop. Section 1 says where the bundle comes from.
+That's the whole install. The Mac needs only the Xcode command line tools, no other computer and nothing from
+Homebrew. The first run downloads 25.6 GB from Apple; building the kernel and the image took two minutes on
+an M1 with everything downloaded. The Pi's first start is slow, because macOS sets itself up: in our test over the
+network it took seven minutes to the desktop. Give it 20 minutes before you call it stuck.
 
 On Linux, build a base image on a Mac first, then copy it and its `.json` manifest over:
 
 ```bash
 # on the Mac
-./malum-install --out ~/malum-base.img --size 29g --account cam --ssh-key ~/.ssh/id_ed25519.pub --hostname malum
+./malum-install --out ~/malum-base.img --size 28g --account cam --ssh-key ~/.ssh/id_ed25519.pub --hostname malum
 gzip -1 -k ~/malum-base.img          # optional; the installer unpacks .gz and .xz
 
 # on Linux
 ./malum-install doctor --base-image ~/malum-base.img.gz
 ./malum-install list-drives
-./malum-install --base-image ~/malum-base.img.gz --disk sdb
+./malum-install --base-image ~/malum-base.img.gz --disk sdb --boot-from-base
 ```
 
-`--base-image` also takes an `http://`, `https://` or `file://` URL. The manifest is looked up next
+`--boot-from-base` takes the kernel, armstub and `config.txt` that the Mac put on the base image. Without it
+Linux uses its own (section 1). `--base-image` also takes an `http://`, `https://` or `file://` URL. The manifest is looked up next
 to it (`<image>.json`, without the `.gz`/`.xz`), or pass `--base-manifest`.
 
+In a terminal, `malum-install` shows its steps with a picture. `--plain` or `NO_COLOR` gives plain text, and scripts
+always get that. With VoiceOver on or in a small window there's no picture. Every run in a terminal also writes
+everything to `<cache>/logs/<time>-install.log`.
+
 Add `--dry-run` to any command to see every step and every disk it would touch.
+
+**Old Intel (x86_64) apps don't run after the install.** The kernel is ready for Apple's Rosetta 2, but the installer
+doesn't add Apple's Rosetta files yet. By hand you copy the Rosetta runtime from your own Mac and the Intel system
+libraries out of the macOS download onto the Pi. For correct floating-point results you also patch the translator,
+start a kernel that trusts it and translate the system libraries again on a Mac. [ROSETTA.md](ROSETTA.md) has the
+steps, what has been tested and how slow it is. Apps for Apple silicon don't need any of this.
 
 ## What runs where
 
@@ -58,6 +102,7 @@ Add `--dry-run` to any command to see every step and every disk it would touch.
 | Download and check the IPSW, decrypt the images | yes | not needed |
 | Build the APFS volumes: System, Data, Preboot, VM, the iSC container, xART role, System+Data group | yes | no |
 | Account, SSH keys, host name, time zone, static IP, Metal bundle | yes | only what the base image has |
+| Build the kernel | yes, by itself | yes, by hand (section 1) |
 | Compose a drive image from a base: new GUIDs, iSC moved to the end, fresh BOOT | yes | yes |
 | BOOT with this machine's kernel, armstub, `config.txt`, device trees and `cmdline.txt` | yes | yes |
 | Write a drive and read it back | yes | yes |
@@ -102,8 +147,8 @@ your own machines.
 - reads it all back: GPT, BOOT contents, both containers and the xART role.
 
 The APFS container keeps the base image's size. On a bigger drive the rest is free space between it
-and the iSC container. Growing the container on the Pi hasn't been tried. A 29g base (31.1 GB)
-fits every drive the installer accepts and leaves about 12 GB free inside APFS. The base must be
+and the iSC container. Growing the container on the Pi hasn't been tried. A 28g base (30.1 GB)
+fits every drive the installer accepts and leaves about 10 GB free inside APFS. The base must be
 no bigger than the drive.
 
 ## What you need
@@ -112,9 +157,13 @@ On the Mac:
 
 - The Xcode command line tools (`xcode-select --install`). The installer uses the system
   `/usr/bin/python3`, `aea`, `openssl`, `curl`, `hdiutil`, `diskutil`, `newfs_msdos` and `clang`, and
-  stops if one is missing. Nothing from Homebrew or pip. It has been run on macOS 27.4 beta only.
-- About 100 GB free: 25.6 GB for the IPSW, up to 40 GB while the images are decrypted (17 GB stay)
-  and up to 30 GB for the built disk.
+  stops if one is missing. It links the kernel's own parts with `malum-xlate/elflink.py`, because Apple's
+  linker can't write ELF. Nothing from Homebrew or pip.
+- macOS 26.6.2 or 27.4 beta, to be on the safe side. The installer has run completely on 27.4 beta (a real Mac, onto a
+  disk image) and on 26.6.2 (a virtual Mac, onto a virtual USB drive, with every question answered in Terminal). Older
+  versions haven't been tried yet, and neither has a real SD card.
+- About 100 GB free: 25.6 GB for the IPSW, up to 40 GB while the images are decrypted (17 GB stay) and up to
+  30 GB for the built disk.
 - Network access. Apple's key server provides the image keys even if you already have the IPSW.
 - `sudo`. The build mounts and edits disk images as root.
 
@@ -126,16 +175,27 @@ On Linux:
   or by URL.
 - Network access for the five device trees and the radio firmware, unless they're cached or you pass
   `--boot-from-base`.
+- A kernel and armstub (next section), unless you use `--boot-from-base`.
 
 Both:
 
-- A kernel and armstub built on Linux (next section), unless you use `--boot-from-base`.
-- For a drive install, a drive of at least 32 GB with 512-byte sectors.
+- A Raspberry Pi 5 with 8 GB of memory. [Other sizes](STATUS.md#known-problems)
+- For a drive install, a drive sold as 32 GB or more, with 512-byte sectors. Such cards often hold a little less;
+  the exact limit is 28 GiB (30.1 GB).
 
-## 1. Build the kernel and armstub on Linux
+## 1. Building the kernel by hand
 
-The kernel translator, the driver suite and the armstub need an `aarch64-linux-gnu` toolchain, so
-they are built on Linux (a Raspberry Pi running Raspberry Pi OS works). Follow
+**Skip this section on a Mac.** `malum-install` builds the kernel there from its own checkout and the IPSW, and
+uses the armstub that comes with the checkout (`malum-xlate/rpi5/`, with its source revision, SHA-256 and
+licences; a test rebuilds it and compares). The Mac build takes:
+
+- `--console debug` for a serial console on the 3-pin debug connector instead of GPIO14/15.
+- `--boot-args "..."` for more XNU boot-args. They're added to `malum_pi5=1 malum_sdhci_rw=1 fips_mode=4`; a word
+  with the same name replaces the default.
+- `--kernel PATH` and `--armstub PATH` for your own kernel instead.
+
+On Linux, or for your own kernel, you need an `aarch64-linux-gnu` toolchain (a Raspberry Pi running Raspberry
+Pi OS works). Follow
 [malum-xlate/README.md](../malum-xlate/README.md#preparing-the-kernelcache-from-a-local-ipsw), steps
 1 to 3 and 5. Then pack the kernel without `--root-dev` and without `-s`:
 
@@ -148,15 +208,10 @@ python3 malum-xlate/malum_pack.py --trustcaches "$(ls build/macos27-rootfs/*.tru
 on later, so an install on an SD card needs it packed in. `fips_mode=4` skips the self-test of Apple's crypto library in
 every program that starts. Add `malum_hdmi_audio=1` if you want HDMI sound.
 
-Add `pi5_pcie_gen=3` to `--extra-args` for an NVMe drive. For the graphics desktop, add the Metal
+An NVMe drive runs at PCIe Gen 2. For Gen 3, which Raspberry Pi doesn't certify, add `dtparam=pciex1_gen=3` to
+`config.txt` or `pi5_pcie_gen=3` to `--extra-args`. For the graphics desktop, add the Metal
 plug-in to the trust cache as described in step 4 there, and pass the bundle to the Mac build with
-`--metal-bundle`. You don't have to build it: [the v0.3.0 release](https://github.com/Cam396/ProjectMalum/releases/tag/v0.3.0) has it
-ready made. Use the same bundle on both computers:
-
-```bash
-curl -fLO https://github.com/Cam396/ProjectMalum/releases/download/v0.3.0/MalumV3DMetal.bundle.tar.gz
-tar -xzf MalumV3DMetal.bundle.tar.gz
-```
+`--metal-bundle`.
 
 The kernel finds its root volume from `root=PARTUUID=` in `cmdline.txt` on the BOOT partition. A
 kernel packed with `--root-dev system` ignores that line and picks the first System volume it sees.
@@ -168,8 +223,11 @@ The installer looks for these in `build/work/` (or pass `--kernel` and `--armstu
 - `malum-24mhz.bin`
 - `malum-24mhz-notices.txt`
 
-On a Mac, copy them over from the Linux machine. Build them from the same commit as the checkout
-that runs the installer: it refuses an armstub whose notices file differs from the checkout's.
+Build them from the same commit as the checkout that runs the installer: it refuses an armstub whose notices
+file differs from the checkout's.
+
+`python3 malum-xlate/metal_plugin.py fetch` downloads the released Metal plug-in, checks it and prints its path.
+It's the one the Mac build uses, so a kernel for a base image has to trust the same file.
 
 ## 2. What a run does
 
@@ -180,22 +238,28 @@ On the Mac without `--base-image`:
    an IPSW you already have.
 2. Decrypts the OS, SystemOS and AppOS images with `/usr/bin/aea` and checks each against a pinned
    SHA-256.
-3. Fetches the five Pi 5 device trees from raspberrypi/firmware at a pinned commit and checks
+3. Downloads the Metal plug-in, which draws the desktop on the Pi's GPU, from this project's release (20 MB) and
+   checks its SHA-256. `--metal-bundle PATH` uses one you built (see [malum-metal](../malum-metal/README.md)),
+   `--no-metal-bundle` leaves it out. The installer then turns off WindowServer, the part of macOS that draws the
+   desktop, on the new drive.
+4. Builds the kernel: translates the kernelcache from the IPSW, adds the shim and drivers from this checkout and
+   packs it with the trust caches and the plug-in's code hashes (log in `<cache>/logs/`).
+5. Fetches the five Pi 5 device trees from raspberrypi/firmware at a pinned commit and checks
    their SHA-256.
-4. Stages BOOT: the kernel as `kernel_2712.img`, the armstub and its notices, `config.txt` from
+6. Stages BOOT: the kernel as `kernel_2712.img`, the armstub and its notices, `config.txt` from
    `config/pi5-usb.txt` (change it with `--config`) and the device trees. It downloads the Wi-Fi and
    Bluetooth firmware that Raspberry Pi OS uses (0.7 MB, pinned commits and SHA-256s) and writes it
    into the staged kernel. See [Wi-Fi and Bluetooth](#wi-fi-and-bluetooth).
-5. Builds the disk image with `sudo` and `malum-xlate/build_nvme_image.py` (log in
+7. Builds the disk image with `sudo` and `malum-xlate/build_nvme_image.py` (log in
    `<cache>/logs/`). This sets the xART volume role and the System+Data volume group on the Mac, so
-   the Pi needs no single-user pass. It formats the first partition as FAT32 `BOOT`, copies the
+   the Pi needs no single-user pass. It writes the first partition as FAT32 `BOOT` (`fat32.py`) with the
    staged files and writes `cmdline.txt` with `root=PARTUUID=` set to the new APFS partition.
-6. For `--out`, hashes the image and writes `<image>.json`, the manifest Linux needs.
-7. For a drive, writes the image, reads it back and ejects the drive.
-8. Writes a receipt to `<cache>/receipts/` and to `BOOT/malum-install.json`.
+8. For `--out`, hashes the image and writes `<image>.json`, the manifest Linux needs.
+9. For a drive, writes the image, reads it back and ejects the drive.
+10. Writes a receipt to `<cache>/receipts/` and to `BOOT/malum-install.json`.
 
 With `--base-image` (Linux, or a Mac that skips the build): check the base (size, SHA-256 once,
-layout, xART role, System+Data group), fetch the device trees, stage BOOT, compose, then steps 6 to 8.
+layout, xART role, System+Data group), fetch the device trees, stage BOOT, compose, then steps 8 to 10.
 
 ## Wi-Fi and Bluetooth
 
@@ -217,8 +281,8 @@ built. The files keep their vendor's licence, see [THIRD_PARTY_NOTICES.md](../TH
 These are Mac build options. With `--base-image` they're an error (exit 2): they change what's
 inside APFS, so pass them when you build the base.
 
-`--account NAME` creates an administrator (uid 501) and skips Setup Assistant. The installer asks
-for the password twice and never prints it. For scripts, `--password-file PATH` reads the first line
+`--account NAME` creates an administrator (uid 501) and skips Setup Assistant. Without it, the installer
+asks for a name. It asks for the password twice and never prints it. For scripts, `--password-file PATH` reads the first line
 of a file, and `--password-file -` reads it from stdin. The password is never stored in the receipt,
 the manifest, the logs or the JSON output. The Mac stages a salted hash in a private directory under
 the cache and removes it when the build ends.
@@ -237,7 +301,7 @@ for what they do and for the other changes the build makes to the system.
 ## Which drives can be written
 
 `list-drives` shows the drives the installer accepts and why it refuses the others. Every platform
-needs a whole disk that's writable, uses 512-byte sectors, holds at least 32 GB, and doesn't hold the
+needs a whole disk that's writable, uses 512-byte sectors, holds at least 28 GiB (sold as 32 GB), and doesn't hold the
 running system, the cache, the IPSW or the base image.
 
 On macOS it also has to be a physical disk, not a disk image or APFS container, and external or the
@@ -370,7 +434,7 @@ in the bootloader configuration decides which one starts. The installer does not
 
 For a serial console, connect a 3.3 V adapter at 115200 8N1. The UART is chosen when the kernel is
 packed: `--console rp1` (default) uses GPIO14/15 on the 40-pin header, `--console debug` uses the
-3-pin debug connector. The wiring is in
+3-pin debug connector. A Mac build takes the same option. The wiring is in
 [malum-xlate/README.md](../malum-xlate/README.md#booting-from-raspberry-pi-os-with-tryboot). Changing
 the console means repacking the kernel; `cmdline.txt` does not select it, but `quiet` there turns
 the macOS serial log off. To capture a boot log,
@@ -407,7 +471,7 @@ the running kernel uses it and `--reset` empties it. Without the file the kext w
 
 ## When something fails
 
-- `no kernel at ...`: build and copy the kernel (step 1), or pass `--kernel`.
+- `no kernel at ...`: on Linux, pass `--boot-from-base`, or build the kernel (section 1) or pass `--kernel`.
 - `... does not match this checkout's notices`: rebuild the armstub from the same commit as the
   checkout.
 - `... is single-user`: the kernel was packed with `-s`. Repack without it.
@@ -416,6 +480,15 @@ the running kernel uses it and `--reset` empties it. Without the file the kext w
 - `<disk> can't be used: ...`: the reason is the rule from the drive list above that the drive fails.
 - `<disk> is now a different disk`: the drive was swapped or reconnected after you chose it. Nothing
   was written. Run the command again.
+- `macOS didn't let Malum open the drive`, `macOS didn't let Terminal open <disk>`, or `Operation not permitted` while
+  writing: most likely macOS's question about files on a removable volume was answered with "Don't Allow". macOS doesn't
+  ask twice. There are two ways out:
+  1. Make it ask again: `tccutil reset SystemPolicyRemovableVolumes com.apple.Terminal`. Then start the installer
+     again and click Allow. For another terminal app the installer prints the line with that app's ID.
+  2. Or turn on Terminal in System Settings > Privacy & Security > Full Disk Access and start the installer again. This
+     opens the whole disk to Terminal, so turn it off again afterwards.
+
+  A locked card or a Mac that a company manages can give the same error.
 - `writing <disk> failed`: run the same command again. The composed or built image is reused.
 - A checksum mismatch on the IPSW, an image or the base: delete that file and its `.verified` file
   and run again, or copy the base again.
@@ -423,10 +496,11 @@ the running kernel uses it and `--reset` empties it. Without the file the kext w
 
 ## Not covered or not tried
 
-- Building the kernel or armstub on the Mac.
-- Writing a physical drive. The drive code ran against attached disk images (macOS) and file-backed
-  loop devices (Linux) only. Real USB, SD and NVMe-enclosure drives are covered by tests with fake
+- Starting a Pi from a drive that a Mac alone built and wrote.
+- Starting from an installed SD card alone. In our tests the kernel came over the network and macOS from the card.
+- Starting from a USB stick or USB SSD, and from NVMe with the current driver ([what we know](STATUS.md#nvme)).
+- Writing a real SD card or drive. The drive code ran against attached disk images and a virtual USB drive in a virtual Mac
+  (macOS) and file-backed loop devices (Linux) only. Real USB, SD and NVMe-enclosure drives are covered by tests with fake
   `diskutil` and `lsblk` output.
 - Booting a composed or Linux-written drive on a Pi, and growing its APFS container there.
 - Setup Assistant on the Pi. Use `--account` or `--root-ssh-key` so there is a way to sign in.
-- The interactive prompts (target menu, password, `ERASE`, `Continue?`) in a terminal.

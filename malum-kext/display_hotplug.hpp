@@ -56,6 +56,18 @@ inline EdidId edid_id_from(const uint8_t *edid32, uint32_t port) noexcept {
     return id;
 }
 
+/* Added to the port of a monitor that is on another GPU and stands in for one on this port. The same monitor,
+ * moved here, is then another one. */
+inline constexpr uint32_t kStandInPorts = 2u;
+
+/* Size of the first detailed timing. */
+inline uint32_t edid_width(const uint8_t *edid) noexcept {
+    return edid[56] | (edid[58] & 0xf0u) << 4;
+}
+inline uint32_t edid_height(const uint8_t *edid) noexcept {
+    return edid[59] | (edid[61] & 0xf0u) << 4;
+}
+
 inline bool same_id(const EdidId &a, const EdidId &b) noexcept {
     if (a.valid != b.valid) return false;
     if (!a.valid) return true;
@@ -135,6 +147,8 @@ struct Monitor {
         fail_streak = 0u;
         since_retry_ms = 0u;
     }
+
+    bool stand_in() const noexcept { return id.valid && id.port >= kStandInPorts; }
 
     uint32_t poll_interval_ms() const noexcept {
         return (state == State::kConnected) ? kPollConnectedMs : kPollAbsentMs;
@@ -314,6 +328,35 @@ struct InfoClient {
     uint32_t tags;    /* the values it wants */
     uint64_t last;    /* time in the last message */
     uint64_t ref[8];
+};
+
+/* A mode of the monitor's own list that the port and the monitor can both run. */
+constexpr bool can_switch_to(bool detailed, uint32_t pclk_hz, bool scrambling) noexcept {
+    return detailed && pclk_hz >= 25000000u && pclk_hz <= 600000000u && (pclk_hz <= 340000000u || scrambling);
+}
+
+/* At startup the firmware can drive both outputs. The first mode change divides the shared line memory
+ * anew, so the second output has to stand still then, and it is switched as well afterwards. */
+constexpr bool stop_second_first(bool firmware_runs_second, bool first_switches,
+                                 bool second_can_switch) noexcept {
+    return firmware_runs_second && first_switches && second_can_switch;
+}
+
+/* The connection state a client knows. One that read the state before a change, but armed its
+ * callout after it, or whose message was dropped, has to be told again. */
+struct KnownState {
+    static constexpr uint32_t kNothing = 0u, kDropped = UINT32_MAX;
+    uint32_t word; /* state + 1, or one of the above */
+
+    void learned(uint64_t state) noexcept {
+        __atomic_store_n(&word, static_cast<uint32_t>(state) + 1u, __ATOMIC_RELEASE);
+    }
+    void dropped() noexcept { __atomic_store_n(&word, kDropped, __ATOMIC_RELEASE); }
+    /* A client that never asked has nothing to correct. */
+    bool outdated(uint64_t state) const noexcept {
+        const uint32_t w = __atomic_load_n(&word, __ATOMIC_ACQUIRE);
+        return w != kNothing && w != static_cast<uint32_t>(state) + 1u;
+    }
 };
 
 template <typename Port> struct NotifyClient {

@@ -1,7 +1,8 @@
 # What works, in detail
 
 Tested on an 8 GB Raspberry Pi 5 with macOS 27.2.1 (`26B131`). Speeds are from an overclocked board (3.1 GHz) unless
-the row says otherwise. "Works" means that we saw it work on a Pi with the code on `main`.
+the row says otherwise. "Works" means that we saw it work on a Pi with the code on `main`. "Built in" means that the
+code is there and passes its tests on a PC, but we haven't seen it work on a Pi.
 
 ## Desktop and apps
 
@@ -29,19 +30,43 @@ Safari only loads our Metal plug-in from the System volume. New drives have it t
 [`scripts/malum-plugin-install.sh`](../scripts/malum-plugin-install.sh). Without it, Safari draws without the GPU and
 leaves out some icons and button backgrounds, YouTube's player controls for example.
 
-With the plug-in in that place, our test page showed every icon correctly on a Pi, and WebGL, canvas and video ran. In
-one of two test runs on 23 December WebKit reported a process as unresponsive, so it isn't dependable yet.
+With the plug-in in that place, our test page showed every icon correctly on a Pi, and WebGL, canvas and video ran. On a
+very slow disk, WebKit can report a process as unresponsive or restart its graphics process once when Safari opens its
+first page. If the page stays blank, open it again. Google Maps draws the map, but not its controls.
 
 ## Network and storage
 
 | Feature | Status | Notes |
 |---|---|---|
 | Ethernet | Works | 941 Mbit/s one way, about 910 Mbit/s each way at once. |
-| Wi-Fi | Works | WPA2 from the normal Wi-Fi menu, 113 to 135 Mbit/s. WPA3 is built but not tested yet. |
+| Wi-Fi | Works | WPA2 from the normal Wi-Fi menu, 113 to 135 Mbit/s. After a start it joins your saved network by itself, which can take about a minute. [If it doesn't join](#if-wi-fi-doesnt-join-after-a-start). WPA3 is built in, but off until we've tested it (`malum_wifi_wpa3=1`). |
 | Bluetooth | Partly | Starts and shows up in macOS. Mice and headsets need more testing. |
 | USB | Works | Keyboards, mice, hubs and drives. |
 | SD card | Works | As the system disk. 55 to 59 MiB/s sequential reads. |
-| NVMe | Needs a new test | Worked as the system disk in mid-December, at 90 MB/s read and 40 MB/s write. The driver was reworked on 21 December for more speed. That version has run on an Ampere Altra, but not on a Pi with a drive yet. |
+| NVMe | Built in, not measured | Up to 63 commands at once, host memory buffer, TRIM and drive health. [More below](#nvme) |
+| Start over the network | Experimental | macOS comes from a disk image on another computer over Ethernet (`malum_netdisk=2`). One Pi 5 has reached the desktop that way, once. |
+
+### If Wi-Fi doesn't join after a start
+
+Sometimes macOS is ready before the Wi-Fi driver is, and then it didn't join the saved network by itself. v0.3.3 has a
+fix: in 11 test starts, nine of them with the driver late on purpose, Wi-Fi joined by itself every time.
+
+If you still aren't connected two minutes after the desktop appears, switch Wi-Fi off and on in the menu, then try
+picking your network there, then a restart. We haven't seen it fail with the fix, so we don't know which of these helps.
+Please [open an issue](https://github.com/Cam396/ProjectMalum/issues/new) and tell us what you saw.
+
+### NVMe
+
+An earlier version of the driver ran the system disk in mid-December, at 90 MB/s read and 40 MB/s write. We reworked it
+on 21 December for more speed. We have no drive to test the new version with, and no measurement from a Pi. Pectin's
+driver is similar. With it, Jeff Geerling [measured](https://github.com/Cosmo/pectin/pull/9) 590 MB/s on a Pi 5 with a
+PCIe HAT at Gen 3, and 363 MB/s at Gen 2.
+
+Malum starts the link at Gen 2. `dtparam=pciex1_gen=3` in `config.txt` allows Gen 3. Raspberry Pi doesn't certify the
+Pi 5 for it, and some adapters and cables don't work at that speed, so have a backup. If the firmware has already started
+the link, Malum keeps the firmware's speed.
+
+Do you have a drive? [Tell us](https://github.com/Cam396/ProjectMalum/issues/new) the model, Gen 2 or Gen 3, and how fast it reads.
 
 ## Raspberry Pi hardware
 
@@ -50,6 +75,7 @@ one of two test runs on 23 December WebKit reported a process as unresponsive, s
 | Fan, temperature, clock | Works | Fan speed follows the chip's temperature. |
 | Power button, restart, shut down | Works | Hold the button about 2.5 s for the dialog. |
 | 40-pin header | Opt-in | GPIO, I²C, SPI and serial with `malum_header=1`. |
+| Compute Module 5 | Not confirmed | [SirBryan](https://github.com/Cam396/ProjectMalum/pull/51) reached the desktop on one in one test. In the latest one, with an NVMe drive, the start stopped halfway. The cause isn't known yet. SirBryan's fix for its Ethernet is in, but not confirmed on a CM5 yet. We don't have one. |
 | Camera | Not yet | |
 | Sleep | Not yet | |
 
@@ -61,6 +87,18 @@ one of two test runs on 23 December WebKit reported a process as unresponsive, s
   that discards the audio.
 - The desktop can stop for up to about two and a half seconds and then carry on, mostly the first time something opens.
   Versions before v0.3.0 could stop for up to half a minute.
+- Metal shaders that read the vertex or instance number, but not their first vertex input, can draw the wrong picture.
+- Metal shaders that use atomic compare-exchange get the wrong result back: a loop that repeats it may never finish, a
+  lock doesn't hold, and shaders that use it on `atomic<float>` don't compile.
+- Metal shaders that read memory in a loop can get wrong values after it when their threads leave the loop at
+  different times. We don't know of an app where this shows.
+- Programs that count visible pixels (occlusion queries, used by some games and WebGL 2 pages) can cause wrong drawing
+  afterwards, also in other apps, even after the program has quit. Restarting the Pi clears it. Jeff Geerling found this
+  while adding occlusion queries to Pectin, and our code has the same fault. We haven't seen it happen on Malum.
+- An app can hang or crash if the code it runs at the end of a GPU job needs a lock or queue that the app is still
+  holding while it starts that job. We haven't seen this in an app yet.
+- Boards with less than 8 GB of memory aren't supported yet and probably won't start. A 16 GB board should work, but
+  macOS uses only about 7 GB of it. We've only tested 8 GB.
 - An "XProtect is damaged" alert shows up on the desktop. You can dismiss it.
 - The first boot after setup is slow on an SD card while Spotlight indexes and caches get built. Later boots are
   much faster. `sudo mdutil -a -i off` helps.

@@ -242,6 +242,42 @@ static void test_monitor_port_change() {
     CHECK("HDMI1 remains connected", probe(m, true, hdmi1) == Event::kNone);
 }
 
+/* The monitor on an add-on's card stands in for one on this port. */
+static void test_stand_in() {
+    uint8_t edid[128];
+    make_head(edid, 0x5b11, 7u);
+    // 2560x1440, as in bytes 54 to 71 of a monitor's EDID
+    static const uint8_t timing[] = {0x56, 0x5e, 0x00, 0xa0, 0xa0, 0xa0, 0x29, 0x50};
+    memcpy(edid + 54, timing, sizeof timing);
+    CHECK("width of the first timing", edid_width(edid) == 2560u);
+    CHECK("height of the first timing", edid_height(edid) == 1440u);
+
+    const EdidId card = edid_id_from(edid, kStandInPorts), here = edid_id_from(edid, 0u);
+    Monitor m;
+    m.boot(false, false, kNone);
+    CHECK("no monitor is no stand-in", !m.stand_in());
+    CHECK("stand-in seen once", probe(m, true, card) == Event::kNone);
+    CHECK("stand-in connects", probe(m, true, card) == Event::kConnect);
+    m.connected(card);
+    CHECK("the card's monitor stands in", m.stand_in());
+    CHECK("it stays", probe(m, true, card) == Event::kNone);
+    make_head(edid, 0x5b11, 8u);
+    const EdidId resized = edid_id_from(edid, kStandInPorts);
+    CHECK("another identity, seen once", probe(m, true, resized) == Event::kNone);
+    CHECK("another identity is another size", probe(m, true, resized) == Event::kChanged);
+    m.connected(card);
+    CHECK("the same monitor on the Pi's port, seen once", probe(m, true, here) == Event::kNone);
+    CHECK("the same monitor on the Pi's port is another one", probe(m, true, here) == Event::kChanged);
+    m.connected(here);
+    CHECK("a real monitor is no stand-in", !m.stand_in());
+    CHECK("one missed answer keeps the real one",
+          probe(m, true, card) == Event::kNone && probe(m, true, here) == Event::kNone && !m.stand_in());
+    m.connected(card);
+    for (unsigned i = 1; i < Monitor::kRemoveConfirm; ++i)
+        (void)probe(m, false);
+    CHECK("gone with the add-on", probe(m, false) == Event::kDisconnect && !m.stand_in());
+}
+
 /* Monitor answers but the firmware gives no framebuffer: retries every 5 s. */
 static void test_no_scanout_retry() {
     Monitor m;
@@ -294,6 +330,32 @@ static void test_modes() {
     CHECK("RAM fallback always needs scanout", needs_new_scanout(false, 1920, 1080, {1920, 1080}));
     CHECK("firmware fb of right size kept", !needs_new_scanout(true, 1920, 1080, {1920, 1080}));
     CHECK("firmware fb of other size replaced", needs_new_scanout(true, 1024, 768, {1920, 1080}));
+}
+
+static void test_boot_takeover() {
+    CHECK("1080p60", can_switch_to(true, 148500000u, false));
+    CHECK("4K60 needs scrambling",
+          !can_switch_to(true, 594000000u, false) && can_switch_to(true, 594000000u, true));
+    CHECK("too fast or without timings",
+          !can_switch_to(true, 655000000u, true) && !can_switch_to(false, 148500000u, true));
+    CHECK("both from the firmware", stop_second_first(true, true, true));
+    CHECK("second is dark already", !stop_second_first(false, true, true));
+    CHECK("first keeps the firmware's picture", !stop_second_first(true, false, true));
+    CHECK("second would stay dark", !stop_second_first(true, true, false));
+}
+
+static void test_known_state() {
+    KnownState k{};
+    CHECK("a client that never asked is left alone", !k.outdated(0) && !k.outdated(1));
+    k.learned(0); /* read "no display"; the monitor comes up before it arms its callout */
+    CHECK("missed connect", k.outdated(1) && !k.outdated(0));
+    k.learned(1);
+    CHECK("told once, not again", !k.outdated(1));
+    CHECK("missed disconnect", k.outdated(0));
+    k.dropped(); /* also with an unchanged state: the modes may be new */
+    CHECK("dropped message is repeated", k.outdated(0) && k.outdated(1));
+    k.learned(1);
+    CHECK("repeat arrived", !k.outdated(1));
 }
 
 struct FakePort { int id; };
@@ -362,9 +424,12 @@ int main() {
     test_firmware_display_without_ddc();
     test_monitor_swap();
     test_monitor_port_change();
+    test_stand_in();
     test_no_scanout_retry();
     test_boot_edid_but_no_fb();
     test_modes();
+    test_known_state();
+    test_boot_takeover();
     test_notify_table();
     printf("failures: %d\n", g_fail);
     return g_fail;

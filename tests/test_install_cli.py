@@ -12,11 +12,16 @@ import hashlib
 import io
 import json
 import os
+import signal
 import struct
+import subprocess
 import sys
 import tempfile
+import textwrap
+import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -165,6 +170,29 @@ class TestComposeRuns(Contract):
         code, ev, _ = run_cli(self.base_args("--out", str(out), "--size", "96m", "--rebuild"))
         self.assertEqual(code, events.REFUSED)
 
+    def test_receipt_does_not_name_the_account_that_built_it(self) -> None:
+        """The receipt is on BOOT, so it goes along when an image is passed on."""
+        home = self.dir / "Users" / "firstname.lastname"
+        home.mkdir(parents=True)
+        self.cache, out = home / "cache", home / "drive.img"
+        code, ev, err = run_cli(self.base_args("--out", str(out), "--size", "96m"))
+        self.assertEqual(code, 0, err)
+        with out.open("rb") as f:
+            boot = fat32.read_files(f, gpt.partitions(f)[0]["first_lba"] * 512)
+        self.assertEqual(json.loads(boot["malum-install.json"])["target"], {"file": "drive.img", "size": 96 * MIB})
+        saved = Path(self.check_stream(ev, 0)["data"]["receipt"]).read_text()
+        manifest = compose.manifest_path(out).read_text()
+        for text in (*(data.decode("latin-1") for data in boot.values()), saved, manifest):
+            self.assertNotIn("firstname.lastname", text)
+            self.assertNotIn(str(self.dir), text)
+
+    def test_target_record(self) -> None:
+        plan = SimpleNamespace(drive=None, size=5)
+        self.assertEqual(mi.target_record(plan, Path("/Users/someone/x.img")), {"file": "x.img", "size": 5})
+        plan.drive = SimpleNamespace(name="disk4", model="Reader", size=7)
+        self.assertEqual(mi.target_record(plan, Path("/Users/someone/x.img")),
+                         {"disk": "disk4", "model": "Reader", "size": 7})
+
     def test_stale_partial_is_replaced(self) -> None:
         out = self.dir / "p.img"
         partial = out.with_name(out.name + ".malum-partial")
@@ -288,6 +316,97 @@ class TestComposeRuns(Contract):
         self.assertIn("SHA-256", self.check_stream(ev, code)["message"])
         self.assertEqual(list(self.dir.glob("bad.img*")), [])  # nothing left of it
 
+    def test_a_failed_write_keeps_the_image(self) -> None:
+        """The image for a drive has no checksum, only a stamp. The next run has to take it all the same."""
+        plan = mi.Plan()
+        plan.inputs, plan.drive = {"a": 1}, object()
+        image = self.dir / "disk4.img"
+        image.write_bytes(b"image")
+        mi.finish_manifest(mock.Mock(), image, {"layout": 1}, plan)
+        self.assertEqual(compose.reusable(image, {"a": 1})["receipt"], {"layout": 1})
+        self.assertIsNone(compose.reusable(image, {"a": 2}))
+        with self.assertRaises(compose.ComposeError):  # but it's no base for other computers
+            compose.load_manifest(compose.manifest_path(image))
+        image.write_bytes(b"other")
+        self.assertIsNone(compose.reusable(image, {"a": 1}))
+
+    def test_a_dry_run_needs_no_target(self) -> None:
+        code, ev, err = run_cli(self.base_args("--dry-run"))
+        self.assertEqual(code, 0, err)
+        self.assertIn("the plan for an image file", json.dumps(ev))
+        self.assertFalse((self.cache / "malum.img").exists())
+
+    def test_what_a_pi_may_not_start_from(self) -> None:
+        for bus, said in (("USB", 1), ("SD", 0), ("Secure Digital", 0)):
+            drive = drv.Drive("disk4", 32 * 10 ** 9, "Card", bus, (), "f" * 16)
+            rep = mock.Mock(pretty=False)
+            mi.confirm_erase(drive, SimpleNamespace(confirm_erase="disk4", confirm=None, interactive=False), rep)
+            self.assertEqual(rep.warning.call_count, said, bus)
+
+    def test_a_stopped_helper_tidies_up_first(self) -> None:
+        """Ctrl-C reaches the image builder too. The installer waits until it has detached its disk images."""
+        helper = self.dir / "helper.py"
+        helper.write_text(textwrap.dedent(f"""\
+            import os, signal, sys, time
+            sys.path.insert(0, {str(Path(mi.__file__).parent)!r})
+            import build_nvme_image as b
+            for n in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                signal.signal(n, b.stop_once)
+            print("[NVME-IMG] ready", flush=True)
+            try:
+                time.sleep(30)
+            finally:
+                time.sleep(0.5)
+                b.run("touch", sys.argv[1])
+            """))
+        for closed in (False, True):  # and also if nobody reads its output any more
+            done = self.dir / f"detached{closed}"
+            proc = subprocess.Popen([sys.executable, str(helper), str(done)], stdout=subprocess.PIPE, text=True)
+            self.assertIn("ready", proc.stdout.readline())
+            if closed:
+                proc.stdout.close()
+            proc.send_signal(signal.SIGHUP if closed else signal.SIGINT)
+            time.sleep(0.2)
+            proc.send_signal(signal.SIGINT)  # impatience changes nothing
+            self.assertEqual(proc.wait(20), 128 + (signal.SIGHUP if closed else signal.SIGINT))
+            if not closed:
+                proc.stdout.close()
+            self.assertTrue(done.exists())
+
+        done, pids = self.dir / "waited", []
+
+        class Rep(mock.Mock):
+            json = False
+
+            def info(self, *_):
+                raise KeyboardInterrupt
+
+            def stopping(self):
+                os.kill(pids[0], signal.SIGINT)
+        popen = subprocess.Popen
+
+        def start(*args, **options):
+            proc = popen(*args, **options)
+            pids.append(proc.pid)
+            return proc
+        with mock.patch.object(mi.subprocess, "Popen", start), self.assertRaises(KeyboardInterrupt):
+            mi.run_logged([sys.executable, str(helper), str(done)], self.dir / "x.log", Rep(), "build", False)
+        self.assertTrue(done.exists())
+        self.assertIn("+ touch", (self.dir / "x.log").read_text())
+
+    def test_a_stopped_checksum_keeps_the_image(self) -> None:
+        plan = mi.Plan()
+        plan.inputs = {"a": 1}
+        image = self.dir / "mac.img"
+        image.write_bytes(b"image")
+        with mock.patch.object(compose, "sha256_file", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            mi.finish_manifest(mock.Mock(), image, {"layout": 1}, plan)
+        plan.reuse, plan.image = compose.reusable(image, {"a": 1}), image
+        self.assertTrue(compose.unhashed(plan.reuse))
+        self.assertEqual(mi.build_flow(SimpleNamespace(cache=self.dir, account=None), mock.Mock(), plan), ({"layout": 1}, image))
+        self.assertEqual(compose.reusable(image, {"a": 1})["image"]["sha256"],
+                         "sha256:" + hashlib.sha256(b"image").hexdigest())
+
     def test_missing_kernel_is_a_preflight_failure(self) -> None:
         argv = ["--base-image", str(self.base), "--cache", str(self.cache), "--json", "--out",
                 str(self.dir / "k.img"), "--size", "96m", "--kernel", str(self.dir / "nope.img")]
@@ -332,7 +451,7 @@ class TestDriveSafety(Contract):
             ran.append(cmd)
             return mock.Mock(returncode=events.WRITE)
 
-        rep = mock.Mock(json=False)
+        rep = mock.Mock(json=False, pretty=False)
         drive = drv.Drive("sdb", 1, "m", "USB", (), "f")
         with mock.patch.dict(os.environ, {"HOME": str(self.dir)}), mock.patch.object(mi.subprocess, "run", run), \
                 self.assertRaises(mi.InstallError):

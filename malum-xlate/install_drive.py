@@ -5,8 +5,8 @@ The macOS selection rules and the privilege handling follow Pectin's drive write
 apfs.py, github.com/Cosmo/pectin, 093ac1c) by Cosmo; used with permission. The Linux rules (lsblk)
 are Malum's own and apply the same idea.
 
-Only whole disks with 512-byte sectors and at least 32 GB are offered, and never a disk that holds
-the running system or a protected path (the cache, the IPSW, the base image).
+Only whole disks with 512-byte sectors and at least 28 GiB (cards sold as 32 GB) are offered, and never
+a disk that holds the running system or a protected path (the cache, the IPSW, the base image).
 - macOS: physical and external, or a Mac's built-in SD reader.
 - Linux: on a USB bus (sticks, card readers, NVMe enclosures) or an SD card in a built-in reader,
   and with nothing on it mounted or in use by LVM, RAID or disk encryption.
@@ -35,7 +35,9 @@ import gpt
 import install_events as events
 
 DISKUTIL = "/usr/sbin/diskutil"
-MIN_BYTES = 32_000_000_000
+# Cards sold as 32 GB hold less than 32,000,000,000 bytes: 31,914,983,424 is common, 30,908,350,464 exists.
+# 28 GiB takes them all, and a base image made with --size 28g fits every drive that is accepted.
+MIN_BYTES = 28 << 30
 SECTOR = 512
 MIB = 1 << 20
 CHUNK = 4 * MIB
@@ -100,6 +102,60 @@ def normalize(name: str) -> str:
 
 def device_path(name: str) -> str:
     return f"/dev/r{name}" if host() == "darwin" else f"/dev/{name}"
+
+
+# ---- macOS's question about removable volumes ------------------------------------------------
+
+TERMINALS = {"com.apple.Terminal": "Terminal", "com.googlecode.iterm2": "iTerm", "com.mitchellh.ghostty": "Ghostty",
+             "com.microsoft.VSCode": "Visual Studio Code"}
+NOT_LET = "macOS didn't let "  # how the message of check_access starts; installer_ui looks for it
+LIKELY = "Most likely its question about files on a removable volume was answered with \"Don't Allow\""
+
+
+def asking_app(env=None) -> tuple:
+    """(bundle ID, name) of the terminal app this runs in, which is the one macOS asks about. None: not known."""
+    env = os.environ if env is None else env
+    found = "" if "SSH_CONNECTION" in env or "SSH_TTY" in env else env.get("__CFBundleIdentifier", "")
+    if len(found) > 155 or not re.fullmatch(r"[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+", found):
+        return None, None
+    return found, TERMINALS.get(found)
+
+
+def question_note(env=None) -> str:
+    return (f"If macOS asks whether {asking_app(env)[1] or 'your terminal app'} may access files on a removable volume, "
+            "that's Malum looking at your drive: click Allow.")
+
+
+def ask_again_command(env=None) -> str | None:
+    """Makes macOS ask once more. It needs no password and changes only this answer of this app."""
+    app = asking_app(env)[0]
+    return f"tccutil reset SystemPolicyRemovableVolumes {app}" if app else None
+
+
+def refusal(name: str) -> str | None:
+    """The system's words if macOS keeps this app away from the drive. Even root can't open it then.
+
+    Opened for reading and without sudo: that writes nothing and asks for no password. After "Don't Allow" it's EPERM.
+    Otherwise it opens, or it's EACCES, which is only the ordinary protection that sudo gets past."""
+    if host() != "darwin":
+        return None
+    try:
+        os.close(os.open(device_path(name), os.O_RDONLY | os.O_NONBLOCK))
+    except OSError as error:
+        return error.strerror if error.errno == errno.EPERM else None
+    return None
+
+
+def check_access(name: str, code: int = events.PREFLIGHT) -> None:
+    words = refusal(name)
+    if words is None:
+        return
+    command = ask_again_command()
+    raise events.InstallError(
+        f"{NOT_LET}{asking_app()[1] or 'your terminal app'} open {name}. {LIKELY}. The system says: {words}", code,
+        f"{command}   brings the question back. Then start the installer again and click Allow" if command else
+        "turn on the app you're using in System Settings > Privacy & Security > Full Disk Access, start the installer "
+        "again, and turn it off afterwards")
 
 
 # ---- macOS (diskutil) ------------------------------------------------------------------------

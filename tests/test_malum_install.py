@@ -14,14 +14,78 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "malum-xlate"))
 
 import malum_install as mi  # noqa: E402
+import metal_plugin  # noqa: E402
 
 
-def kernel(args: bytes = b"debug=0x14e serial=3 -v keepsyms=1 malum_pi5=1", extra: bytes = b"") -> bytes:
+def kernel(args: bytes = b"debug=0x14e serial=3 -v keepsyms=1 malum_pi5=1 malum_sdhci_rw=1", extra: bytes = b"") -> bytes:
     data = bytearray(0x10000)
     data[0x38:0x3C] = b"ARM\x64"
     data[0x4000:0x4000 + len(args) + 1] = args + b"\0"
     data[0x6000:0x6000 + len(extra)] = extra
     return bytes(data)
+
+
+class TestCard(unittest.TestCase):
+    """A kernel without malum_sdhci_rw=1 opens the microSD card read-only."""
+
+    def check(self, bus: str, words: str, **options) -> None:
+        args = mock.Mock(boot_from_base=False, build_kernel=False, **options)
+        mi.check_card(args, mock.Mock(drive=mock.Mock(bus=bus), kernel={"boot_args": words}, manifest=None))
+
+    def test_card(self):
+        for bus in ("Secure Digital", "SD"):
+            self.check(bus, "malum_pi5=1 malum_sdhci_rw=1")
+            with self.assertRaisesRegex(mi.InstallError, "is an SD card.*malum_sdhci_rw=1"):
+                self.check(bus, "malum_pi5=1 malum_sdhci_rw=0")
+        self.check("USB", "malum_pi5=1")
+
+    def test_kernel_warning(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "kernel"
+            path.write_bytes(kernel(b"debug=0x14e serial=3 malum_pi5=1"))
+            self.assertIn("read-only", mi.check_kernel(path)["warnings"][0])
+
+
+class TestMetalPlugin(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        self.bundle = self.dir / "in" / metal_plugin.NAME
+        for name in metal_plugin.FILES:
+            (self.bundle / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.bundle / name).write_text(name)
+
+    def test_fetch(self):
+        release = self.dir / "release.tar.gz"
+        release.write_bytes(metal_plugin.pack(self.bundle))
+        self.assertEqual(release.read_bytes(), metal_plugin.pack(self.bundle))
+        digest = hashlib.sha256(release.read_bytes()).hexdigest()
+        cache = self.dir / "cache"
+        with mock.patch.multiple(metal_plugin, URL=release.as_uri(), SHA256=digest, BYTES=release.stat().st_size):
+            for _ in range(2):
+                got = mi.media.fetch_plugin(cache)
+                for name, mode in metal_plugin.FILES.items():
+                    self.assertEqual((got / name).read_text(), name)
+                    self.assertEqual((got / name).stat().st_mode & 0o777, mode)
+        with mock.patch.multiple(metal_plugin, URL=release.as_uri(), SHA256="0" * 64, BYTES=release.stat().st_size):
+            with self.assertRaisesRegex(mi.media.MediaError, "pinned SHA-256"):
+                mi.media.fetch_plugin(cache)
+
+    def test_only_these_files(self):
+        (self.bundle / "Contents/more").write_text("")
+        with self.assertRaises(ValueError):
+            metal_plugin.pack(self.bundle)
+
+
+class TestBootArgs(unittest.TestCase):
+    def test_words_are_added_or_replaced(self):
+        merged = mi.build_kernel.merged_boot_args
+        default = mi.build_kernel.DEFAULT_BOOT_ARGS
+        self.assertIn("malum_sdhci_rw=1", default.split())  # a microSD card is read-only without it
+        self.assertEqual(merged(None), default)
+        self.assertEqual(merged("pi5_pcie_gen=3"), default + " pi5_pcie_gen=3")
+        self.assertEqual(merged("fips_mode=0"), default.replace(" fips_mode=4", "") + " fips_mode=0")
 
 
 class TestKernelCheck(unittest.TestCase):
@@ -35,7 +99,7 @@ class TestKernelCheck(unittest.TestCase):
     def test_reads_boot_args_and_hash(self) -> None:
         self.path.write_bytes(kernel())
         info = mi.check_kernel(self.path)
-        self.assertEqual(info["boot_args"], "debug=0x14e serial=3 -v keepsyms=1 malum_pi5=1")
+        self.assertEqual(info["boot_args"], "debug=0x14e serial=3 -v keepsyms=1 malum_pi5=1 malum_sdhci_rw=1")
         self.assertEqual(info["warnings"], [])
         self.assertEqual(len(info["sha256"]), 64)
 
@@ -65,7 +129,7 @@ class TestKernelCheck(unittest.TestCase):
         packed = gzip.compress(kernel(extra=b"<dict>" + mi.ROOT_MATCH_SYSTEM + b"</dict>"))
         self.path.write_bytes(packed)
         info = mi.check_kernel(self.path)
-        self.assertEqual(info["boot_args"], "debug=0x14e serial=3 -v keepsyms=1 malum_pi5=1")
+        self.assertEqual(info["boot_args"], "debug=0x14e serial=3 -v keepsyms=1 malum_pi5=1 malum_sdhci_rw=1")
         self.assertEqual(info["sha256"], hashlib.sha256(packed).hexdigest())
         self.assertEqual(len(info["warnings"]), 1)
 
@@ -73,6 +137,9 @@ class TestKernelCheck(unittest.TestCase):
 class TestOptions(unittest.TestCase):
     def test_sizes(self) -> None:
         self.assertEqual(mi.parse_size("64g"), 64 << 30)
+        # The size for a base image that fits any drive must be the smallest drive the installer takes.
+        self.assertEqual(mi.parse_size("28g"), mi.install_drive.MIN_BYTES)
+        self.assertLessEqual(mi.MIN_OUT, mi.install_drive.MIN_BYTES)
         self.assertEqual(mi.parse_size("1t"), 1 << 40)
         self.assertEqual(mi.parse_size("4096"), 4096)
         for bad in ("64 GB", "-1g", "g"):
@@ -130,6 +197,67 @@ class TestOptions(unittest.TestCase):
         args.cache, args.interactive = Path("/cache"), False
         cmd = mi.build_command(args, Path("/x.img"), "1", Path("/b"), Path("/w"), None)
         self.assertEqual(cmd[:3], ["/usr/bin/sudo", "-n", "--"])
+
+
+class TestRemovableVolumeQuestion(unittest.TestCase):
+    def test_note_then_drives_then_stop_before_any_password(self) -> None:
+        order = []
+        args = mi.build_parser().parse_args(["--disk", "disk4", "--account", "cam"])
+        args.build_kernel, args.interactive = True, True
+        args.kernel, args.armstub = Path("kernel.img"), Path("armstub.bin")
+        rep = mock.Mock(before_question=lambda note: order.append(note))
+        drive = mock.Mock(bus="USB", size=32 * 10**9)
+        drive.name = "disk4"
+        refused = mock.Mock(side_effect=lambda name: order.append("open " + name) or "Operation not permitted")
+        with mock.patch.object(mi, "check_host", return_value="26.6.2"), \
+                mock.patch.object(mi.install_drive, "host", return_value="darwin"), \
+                mock.patch.object(mi.install_drive, "drives", side_effect=lambda p: order.append("diskutil") or ([drive], [])), \
+                mock.patch.object(mi.install_drive, "refusal", refused), \
+                mock.patch.object(mi.build_kernel, "identity", return_value={}), \
+                mock.patch.object(mi.os, "geteuid", return_value=501), \
+                mock.patch.object(mi, "ask_account") as account, mock.patch.object(mi, "require_sudo") as sudo, \
+                self.assertRaises(mi.InstallError) as caught:
+            mi.prepare(args, rep, "build")
+        self.assertIn("click Allow", order[0])
+        self.assertEqual(order[1:], ["diskutil", "open disk4"])
+        self.assertTrue(str(caught.exception).startswith(mi.install_drive.NOT_LET))
+        self.assertEqual(caught.exception.code, mi.events.PREFLIGHT)
+        account.assert_not_called()
+        sudo.assert_not_called()
+
+
+class TestAccountQuestion(unittest.TestCase):
+    def ask(self, argv, answers=(), interactive=True):
+        """The account after ask_account(), and what it said."""
+        args = mi.build_parser().parse_args(argv)
+        args.interactive = interactive
+        out = io.StringIO()
+        with mock.patch("builtins.input", side_effect=list(answers)) as question:
+            mi.ask_account(args, mi.events.Reporter(False, out, out))
+        self.assertEqual(question.call_count, len(answers))
+        return args.account, out.getvalue()
+
+    def test_a_person_is_asked(self) -> None:
+        self.assertEqual(self.ask(["--plain"], ["cam"])[0], "cam")
+        self.assertEqual(self.ask(["--disk", "disk4"], [""])[0], "malum")
+        account, said = self.ask(["--plain"], ["Cam P", "root", "cam"])
+        self.assertEqual((account, said.count("doesn't work")), ("cam", 2))
+
+    def test_nobody_is_asked_twice(self) -> None:
+        self.assertEqual(self.ask(["--account", "cam"]), ("cam", ""))
+        self.assertEqual(self.ask(["--root-ssh-key", "key.pub"]), (None, ""))
+
+    def test_scripts_get_a_warning(self) -> None:
+        for argv, interactive in ((["--dry-run"], True), (["--yes"], True), (["--non-interactive"], False)):
+            account, said = self.ask(argv, interactive=interactive)
+            self.assertIsNone(account)
+            self.assertIn("nobody will be able to sign in", said)
+
+    def test_it_comes_before_the_image_is_chosen(self) -> None:
+        """An image with another account isn't the same image."""
+        source = Path(mi.__file__).read_text(encoding="utf-8")
+        body = source[source.index("def prepare("):]
+        self.assertLess(body.index("ask_account(args, rep)"), body.index("p.inputs = inputs_for("))
 
 
 if __name__ == "__main__":

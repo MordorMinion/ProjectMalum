@@ -84,17 +84,24 @@ Tested on an 8 GB Pi 5 with macOS 27.2.1 (`26B131`).
 | Xcode | Write a SwiftUI app, press Run, and it runs. |
 | iPhone Simulator | Boots iOS 27.3 and runs apps. It takes its time, and many of its background services have to be off. |
 | Metal apps | SpriteKit and SceneKit draw. Other apps are hit and miss, and Weather still crashes. |
-| Safari | Pages, JavaScript and video. Not always stable with the GPU yet. |
+| Safari | Pages, JavaScript, WebGL and video, drawn by the GPU. Google Maps is missing its controls. |
 | Spotify, Firefox | Spotify's Mac app plays your music once HDMI sound is on. Firefox plays Widevine video. |
 | Minecraft: Java Edition | Yes, really. In a small window and with mods, for now. We changed one of the mods for the Pi, and that version isn't published yet. |
 | Intel apps | Old Intel Mac apps run through Rosetta 2. Slowly. You add Apple's Rosetta yourself, by hand. [Details](docs/ROSETTA.md) |
-| Ethernet and Wi-Fi | Gigabit over the cable, and WPA2 Wi-Fi from the normal menu. |
-| Storage | macOS starts from an SD card. NVMe worked in mid-December; the driver has changed since and needs a new test. |
+| Two displays | Each gets its own desktop. A faster way of drawing is in, but off until we've tested it with two monitors. |
+| TVs that cut off the edges | There's an Underscan slider in System Settings. |
+| HDMI sound | Off until you turn it on with `malum_hdmi_audio=1`. We'd like to hear from more TVs. |
+| Ethernet and Wi-Fi | Gigabit over the cable, and WPA2 Wi-Fi from the normal menu. WPA3 is built in, but off until we've tested it. |
+| Bluetooth | It starts and shows up in macOS. Mice and headsets need more testing. |
+| Storage | macOS starts from an SD card. NVMe is in too: up to 63 commands at once, host memory buffer, and PCIe Gen 2, or Gen 3 with one line in `config.txt`. [Pectin](https://github.com/Cosmo/pectin) reads at over 500 MB/s with a similar driver. We don't have a drive to test Malum's with, so [tell us your number](https://github.com/Cam396/ProjectMalum/issues/new). |
+| Start over the network | macOS can come from another computer over Ethernet. One Pi 5 has reached the desktop that way, once. We're still testing it. |
 | USB | Keyboards, mice, hubs and drives. Plug them in and they work. |
+| 40-pin header | GPIO, I²C, SPI and serial. Off until you turn it on with `malum_header=1`. |
 | Fan, clock, power button | All there. Restart and shut down work too. |
+| Remote Login (SSH) | Give the installer your SSH key and it's on from the first start. |
+| Compute Module 5 | [SirBryan](https://github.com/Cam396/ProjectMalum/pull/51) reached the desktop on one in one test. In the latest one, with an NVMe drive, the start stopped halfway. The cause isn't known yet. SirBryan's fix for its Ethernet is in, but not confirmed on a CM5 yet. |
 
-Off until you turn it on: HDMI sound (`malum_hdmi_audio=1`) and the 40-pin header (`malum_header=1`).
-Bluetooth starts, but mice and headsets need more testing. [The full list](docs/STATUS.md) has the details.
+[The full list](docs/STATUS.md) has the details.
 
 </details>
 
@@ -113,13 +120,30 @@ Want one of these gone? That's what [Help out](#help-out) is for. The rest is in
 
 ## Install
 
-**One command on a Mac. That's next.**
+**One command on a Mac. That's the whole setup.**
 
-The new installer runs on an Apple silicon Mac. No Linux, no Xcode, no Homebrew. Next we try it on real cards, and it comes out as soon as a card it made has started a Pi.
+1. Open Terminal on an Apple silicon Mac and paste this:
 
-**[Watch the releases](https://github.com/Cam396/ProjectMalum/releases)** to get it first: Watch → Custom → Releases.
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/Cam396/ProjectMalum/main/install.sh | bash
+   ```
 
-Can't wait? **[Build it by hand →](docs/INSTALL.md)** You need a Linux machine, an Apple silicon Mac with about 100 GB free, a Raspberry Pi 5 with the official 27 W supply, a spare SD card of 32 GB or more, and some patience.
+2. Answer a few questions and pick the SD card. The mascot does the rest.
+3. When it says "is ready: put it in the Pi", put the card in the Pi and plug in the power.
+
+It takes about 30 minutes on a fast connection, most of it Apple's 25.6 GB download, plus the time to write the card.
+
+**The installer is new.** It was tested on disk images, and an image built only on a Mac started a Pi 5 over the network
+and reached the desktop, once. Nobody has started a Pi from a card it made yet, so please
+[tell us](https://github.com/Cam396/ProjectMalum/issues/new) how it goes, good or bad.
+
+No Linux machine, no Xcode, no Homebrew. macOS comes straight from Apple, and nothing from Apple is in this repo.
+
+You need an Apple silicon Mac with about 100 GB free, a Raspberry Pi 5 with 8 GB of memory and the official 27 W supply, and a spare SD card of 32 GB or more. **The card gets erased**, but only after you've typed its name. The installer can write an NVMe drive in a USB enclosure too, but [we haven't tested starting from one](docs/STATUS.md#nvme).
+
+Want to look before you run it? [Read the script](install.sh), or [clone the repo and start it yourself](docs/INSTALL.md).
+
+**[The full install guide →](docs/INSTALL.md)**
 
 > [!WARNING]
 > Don't install macOS updates. They replace the kernel and system files Malum boots with. New images don't fetch them
@@ -200,8 +224,8 @@ With two, we can try different ideas at the same time and keep what works best.
 
 ![Two block figures finish a heart made of blocks in many colors: Thank you. For every PR, every test and every bug report.](docs/assets/thanks.webp)
 
-With Cosmo's permission, Bluetooth, the Wi-Fi menu, the 40-pin header, CM5 and Pi 500+ support and most of the sensor
-work came from [Pectin](https://github.com/Cosmo/pectin). Pectin
+With Cosmo's permission, Bluetooth, the Wi-Fi menu, the 40-pin header, the groundwork for the CM5 and Pi 500+ and most
+of the sensor work came from [Pectin](https://github.com/Cosmo/pectin). Pectin
 [builds on Malum's work](https://github.com/Cosmo/pectin/blob/main/ACKNOWLEDGMENTS.md) in turn.
 
 Thanks to everyone who has sent PRs or tested on their own boards. The full list is on the

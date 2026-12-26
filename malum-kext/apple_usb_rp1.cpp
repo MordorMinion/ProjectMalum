@@ -72,7 +72,7 @@ struct Controller {
     bool msi;
     bool level; /* RP1 waits for its IACK between messages */
 };
-Controller g_hc[kFunctions];
+constinit Controller g_hc[kFunctions]{};
 MmioRegion g_gicd;
 
 /* Boot-arg malum_usb_level=0 goes back to edge messages. */

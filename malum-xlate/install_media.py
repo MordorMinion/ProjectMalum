@@ -29,6 +29,7 @@ from pathlib import Path
 
 import fetch_macos27_rootfs as wkms
 import install_events as events
+import metal_plugin  # noqa: E402
 import radio_firmware
 
 BUILD = "26B131"
@@ -217,17 +218,45 @@ def fetch(url: str, part: Path, total: int | None, label: str) -> None:
     if sys.platform != "darwin" or not Path(CURL).exists() or not url.startswith("https://"):
         _urllib_fetch(url, part, total, label)
         return
+    have = lambda: part.stat().st_size if part.exists() else 0  # noqa: E731
+    best, since, pause = have(), time.monotonic(), 1
+    while total is None or have() != total:
+        code, status = _curl(url, part, total, label)
+        if code == 0:
+            return
+        if code not in LOST and not (code == 22 and status in ("408", "429", "500", "502", "503", "504")):
+            raise MediaError(f"the download of {url} stopped (curl exit {code}, HTTP {status}). Run the same command "
+                             "to resume")
+        now = time.monotonic()
+        if have() > best:
+            best, since, pause = have(), now, 1
+        if now - since > (PATIENCE if total else 60):
+            raise MediaError(f"the download of {url} stopped, and there was no connection for "
+                             f"{round((now - since) / 60)} min (curl exit {code}). Run the same command to resume")
+        events.CURRENT.info(STEP, f"Connection lost (curl exit {code}, HTTP {status}), trying again in {pause} s")
+        if total:
+            events.CURRENT.progress(STEP, min(have(), total), total, label, 0.0)
+        time.sleep(pause)
+        pause = min(2 * pause, 30)
+
+
+# curl's exit codes for a network that is gone: no DNS, no connection, cut off, too slow (--speed-time), TLS cut off.
+LOST = (5, 6, 7, 16, 18, 28, 35, 52, 55, 56, 92)
+PATIENCE = 900  # seconds without a single new byte before a download is given up
+
+
+def _curl(url: str, part: Path, total: int | None, label: str) -> tuple:
+    """One try, continuing what is there: (exit code, HTTP status)."""
     stop = threading.Event()
-    watcher = threading.Thread(target=_watch, args=(part, total, label, stop), daemon=True) if total else None
-    if watcher:
-        watcher.start()
+    if total:
+        threading.Thread(target=_watch, args=(part, total, label, stop), daemon=True).start()
     try:
-        r = subprocess.run([CURL, "-q", "-sS", "--fail", "--location", "--proto", "=https", "--retry", "5",
-                            "--continue-at", "-", "--output", str(part), url])
+        r = subprocess.run([CURL, "-q", "-sS", "--fail", "--location", "--proto", "=https", "--connect-timeout", "30",
+                            "--speed-limit", "1000", "--speed-time", "45", "--continue-at", "-", "--output", str(part),
+                            "--write-out", "%{http_code}", url], stdout=subprocess.PIPE, text=True)
     finally:
         stop.set()
-    if r.returncode:
-        raise MediaError(f"the download of {url} stopped (curl exit {r.returncode}). Run the same command to resume")
+    return r.returncode, r.stdout.strip()[-3:]
 
 
 def reachable(url: str, timeout: int = 10) -> str | None:
@@ -249,6 +278,13 @@ def reachable(url: str, timeout: int = 10) -> str | None:
 
 def ipsw_path(cache: Path) -> Path:
     return cache / "ipsw" / IPSW_NAME
+
+
+def ipsw_left(cache: Path) -> int:
+    """Bytes of the IPSW that still have to be downloaded."""
+    final = ipsw_path(cache)
+    part = final.with_name(final.name + ".part")
+    return 0 if final.exists() else max(0, IPSW_BYTES - (part.stat().st_size if part.exists() else 0))
 
 
 def check_ipsw(path: Path) -> Path:
@@ -465,6 +501,24 @@ def fetch_radio(directory: Path) -> Path:
             raise MediaError(f"could not fetch {name}: {error}") from None
         publish(part, out, "sha256:" + sha)
     return directory
+
+
+def fetch_plugin(directory: Path) -> Path:
+    """The Metal plug-in's release file, cached in directory, and the bundle unpacked from it."""
+    directory.mkdir(parents=True, exist_ok=True)
+    out = directory / metal_plugin.URL.rsplit("/", 1)[1]
+    part, digest = out.with_name(out.name + ".part"), "sha256:" + metal_plugin.SHA256
+    if not verified(out, digest, out.name):
+        part.unlink(missing_ok=True)
+        try:
+            fetch(metal_plugin.URL, part, metal_plugin.BYTES, out.name)
+            if not verified(part, digest, out.name):
+                raise MediaError("it doesn't match its pinned SHA-256")
+        except MediaError as error:
+            part.unlink(missing_ok=True)
+            raise MediaError(f"could not fetch the Metal plug-in from {metal_plugin.URL}: {error}") from None
+        publish(part, out, digest)
+    return metal_plugin.unpack(out, directory)
 
 
 def dtbs_cached(directory: Path) -> bool:

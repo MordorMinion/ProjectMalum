@@ -7,6 +7,7 @@
  * SMART/Health telemetry, TRIM/DSM, HMB capability reporting, and CSTS.CFS reset recovery.
  */
 
+#include "irq_wait.hpp"
 #include "nvme_smart.hpp"
 #include <stdint.h>
 
@@ -39,6 +40,9 @@ bool register_nvme() noexcept;
 /* Built with MALUM_NVME_ONLY, instead of register_nvme: for a controller that the bootloader left configured (link up, BAR0 assigned, bus mastering on) behind a
  * root complex without inbound address translation, e.g. the RK3588 after U-Boot's `nvme scan`. */
 bool register_nvme_at(uint64_t bar0_pa) noexcept;
+/* With malum_nvme_irq=1, I/O waits sleep until the drive's MSI-X interrupt instead of polling. */
+bool enable_interrupt() noexcept;
+WaitStats wait_stats() noexcept;
 void root_device_resolved() noexcept;
 bool is_online() noexcept;
 void query_info(ControllerInfo &out) noexcept;

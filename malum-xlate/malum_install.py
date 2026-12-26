@@ -12,6 +12,8 @@ used with permission.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import copy
 import getpass
 import gzip
 import hashlib
@@ -37,12 +39,15 @@ ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 
 import build_armstub  # noqa: E402
+import build_kernel  # noqa: E402
 import fat32  # noqa: E402
 import install_compose as compose  # noqa: E402
 import install_drive  # noqa: E402
 import install_events as events  # noqa: E402
 import install_media as media  # noqa: E402
+import installer_ui  # noqa: E402
 import macos_account  # noqa: E402
+import metal_plugin  # noqa: E402
 import radio_firmware  # noqa: E402
 from install_events import InstallError, usage  # noqa: E402
 
@@ -55,16 +60,18 @@ ROOT_MATCH_SYSTEM = b"<key>Role</key><array><string>System</string></array>"
 HOST_TOOLS = ("/usr/bin/aea", "/usr/bin/openssl", "/usr/bin/curl", "/usr/bin/hdiutil", "/usr/sbin/diskutil",
               "/usr/bin/codesign", "/usr/bin/clang", "/sbin/newfs_msdos", "/usr/bin/sudo")
 SUDO = "/usr/bin/sudo"
+CAFFEINATE = "/usr/bin/caffeinate"
 SPACE_IMAGES = 40e9  # decrypted OS, SystemOS and AppOS images, with headroom
 SPACE_BUILD = 30e9  # allocated blocks of the built disk image
 SPACE_COMPOSE_MIN = 2e9
-# Smallest --out image: the build writes about 18 GB, so 24g leaves a little room. A 29g base (31.1 GB) fits
-# every drive the installer accepts (32 GB and up).
+# Smallest --out image: the build writes about 18 GB, so 24g leaves a little room. A 28g base (30.1 GB) fits
+# every drive the installer accepts (install_drive.MIN_BYTES).
 MIN_OUT = 24 << 30
 COMMANDS = ("install", "doctor", "list-drives", "clean")
 # Options that change what goes inside APFS. Only a Mac build can apply them.
+CARD_WRITES = "malum_sdhci_rw=1"  # without this boot-arg the microSD driver is read-only
 BUILD_ONLY = ("ipsw", "account", "password_file", "auto_login", "ssh_key", "root_ssh_key", "hostname", "timezone",
-              "ip", "ntp_server", "no_ntp", "metal_bundle")
+              "ip", "ntp_server", "no_ntp", "metal_bundle", "no_metal_bundle")
 CODE_FILES = ("build_nvme_image.py", "macos_account.py", "apfs_xart.py", "gpt.py", "fat32.py", "install_compose.py")
 WKMS_HOST = "https://wkms-public.apple.com/"
 
@@ -96,7 +103,7 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("--out", type=Path, help="write a disk image file")
     t.add_argument("--disk", help="erase and write this drive: disk4 on macOS, sdb on Linux (see list-drives)")
     t.add_argument("--size", help="size of the --out image (default 64g on a Mac, the base image's size with "
-                                  "--base-image); at least 24g, 29g for a base image that fits any drive")
+                                  "--base-image); at least 24g, 28g for a base image that fits any drive")
     t.add_argument("--list-drives", action="store_true", help=argparse.SUPPRESS)
     c = ap.add_argument_group("prompts and output")
     c.add_argument("--confirm-erase", metavar="DISK", help="confirm erasing DISK; must match --disk")
@@ -107,6 +114,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="never prompt; stop with exit 2 naming the missing flag instead. Implied by --json and "
                         "by stdin not being a terminal")
     c.add_argument("--json", action="store_true", help="JSON events on stdout, one per line (docs/INSTALL.md)")
+    c.add_argument("--plain", action="store_true", help="plain text instead of the screens with the logo; also used "
+                                                        "with NO_COLOR and when the output isn't a terminal")
     c.add_argument("--dry-run", action="store_true", help="check everything, print each step and every disk it "
                                                           "would touch, then stop")
     c.add_argument("-v", "--verbose", action="store_true", help="show the image build's own output")
@@ -130,10 +139,15 @@ def build_parser() -> argparse.ArgumentParser:
     bi.add_argument("--boot-from-base", action="store_true",
                     help="reuse the base image's kernel, armstub, config.txt and device trees instead of "
                          "--kernel/--armstub/--config")
-    b = ap.add_argument_group("boot files (built with malum_pack.py and build_armstub.py)")
-    b.add_argument("--kernel", type=Path, default=DEFAULT_KERNEL)
-    b.add_argument("--armstub", type=Path, default=DEFAULT_ARMSTUB, help=f"{build_armstub.STUB}, with "
-                   f"{build_armstub.NOTICES} next to it")
+    b = ap.add_argument_group("boot files (a Mac build makes the kernel from this checkout and the IPSW)")
+    b.add_argument("--console", choices=("rp1", "debug"),
+                   help="Mac build: serial console on GPIO14/15 (rp1, the default) or the 3-pin debug connector")
+    b.add_argument("--boot-args", help=f"Mac build: more XNU boot-args, e.g. pi5_pcie_gen=3 for an NVMe drive; they "
+                                       f"are added to {build_kernel.DEFAULT_BOOT_ARGS}")
+    b.add_argument("--kernel", type=Path, help="use this image from malum_pack.py instead of building one (with "
+                                               "--base-image the default is build/work/kernel_2712_macos27.img)")
+    b.add_argument("--armstub", type=Path, help=f"with --kernel or --base-image: {build_armstub.STUB}, with "
+                   f"{build_armstub.NOTICES} next to it (default: build/work)")
     b.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="config.txt for BOOT")
     b.add_argument("--radio-firmware", type=Path, metavar="DIR",
                    help="take the Wi-Fi and Bluetooth firmware (" + ", ".join(radio_firmware.SOURCES) + ") from DIR "
@@ -153,7 +167,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--ip", help="static en0 address, e.g. 10.0.2.250/24")
     s.add_argument("--ntp-server")
     s.add_argument("--no-ntp", action="store_true")
-    s.add_argument("--metal-bundle", type=Path, help="MalumV3DMetal.bundle; its CDHashes must be in the kernel")
+    s.add_argument("--metal-bundle", type=Path, help="use this MalumV3DMetal.bundle instead of the release's; a "
+                                                     "kernel given with --kernel must trust its CDHashes")
+    s.add_argument("--no-metal-bundle", action="store_true",
+                   help="leave the graphics driver out; the desktop is then turned off on the drive")
     w = ap.add_argument_group("drive writes")
     w.add_argument("--skip-verify", action="store_true", help="skip reading the drive back after writing")
     w.add_argument("--keep-image", action="store_true", help="keep the work image after writing a drive")
@@ -189,17 +206,32 @@ def validate(args) -> None:
         given = [f"--{k.replace('_', '-')}" for k in BUILD_ONLY if getattr(args, k)]
         if given:
             raise usage(f"{', '.join(given)} change what's inside APFS, which only a Mac build can write. Pass them "
-                        "when you build the base image on the Mac", "malum-install --out base.img --size 29g ...")
+                        "when you build the base image on the Mac", "malum-install --out base.img --size 28g ...")
     if args.radio_firmware and args.no_radio_firmware:
         raise usage("pass --radio-firmware or --no-radio-firmware, not both")
+    if args.metal_bundle and args.no_metal_bundle:
+        raise usage("pass --metal-bundle or --no-metal-bundle, not both")
     if args.boot_from_base and (args.radio_firmware or args.no_radio_firmware):
         raise usage("--boot-from-base keeps the base image's kernel, with or without radio firmware as it was built")
     if not args.base_image and (args.keep_guids or args.boot_from_base or args.base_manifest):
         raise usage("--keep-guids, --boot-from-base and --base-manifest go with --base-image")
+    # A Mac build makes the kernel itself unless it is given one.
+    args.build_kernel = not args.base_image and args.kernel is None
+    if args.build_kernel and args.armstub:
+        raise usage("--armstub goes with --kernel or --base-image")
+    given = [f for f, v in (("--console", args.console), ("--boot-args", args.boot_args)) if v is not None]
+    if given and not args.build_kernel:
+        raise usage(f"{' and '.join(given)} only work when this run builds the kernel; a finished kernel has its "
+                    "console and boot-args packed in")
+    if "-s" in (args.boot_args or "").split():
+        raise usage("--boot-args with -s boots single-user; the installer sets xART on the Mac, so leave it out")
+    args.console = args.console or "rp1"
+    args.boot_args = build_kernel.merged_boot_args(args.boot_args)
+    args.kernel, args.armstub = args.kernel or DEFAULT_KERNEL, args.armstub or DEFAULT_ARMSTUB
     if args.size is not None:
         size = parse_size(args.size)
         if size < min(MIN_OUT, install_drive.MIN_BYTES):
-            raise usage("--size must be at least 24g", "--size 29g")
+            raise usage("--size must be at least 24g", "--size 28g")
     clean_only = args.clean and not (args.out or args.disk)
     if args.command == "install" and not args.base_image and not clean_only and install_drive.host() != "darwin":
         raise usage("this machine can't build the macOS volumes (that needs an Apple silicon Mac). Build a base "
@@ -273,8 +305,25 @@ def check_kernel(path: Path) -> dict:
         warnings.append("this kernel was packed with --root-dev system, so it ignores root=PARTUUID= in "
                         "cmdline.txt and mounts the first System volume it finds. Repack without --root-dev "
                         "to boot the drive named on BOOT")
+    if CARD_WRITES not in args.split():
+        warnings.append(f"this kernel opens microSD cards read-only, so it only starts macOS from USB or NVMe. For a "
+                        f"card, repack with {CARD_WRITES} in --extra-args")
     return {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest(), "boot_args": args,
             "warnings": warnings}
+
+
+def check_card(args, p) -> None:
+    """macOS can't start from an SD card that its kernel opens read-only."""
+    if not p.drive or p.drive.bus not in ("Secure Digital", "SD"):
+        return
+    if args.boot_from_base:
+        words = ((p.manifest or {}).get("receipt") or {}).get("kernel", {}).get("boot_args", CARD_WRITES)
+    else:
+        words = args.boot_args if args.build_kernel else p.kernel["boot_args"]
+    if CARD_WRITES not in words.split():
+        raise InstallError(f"{p.drive.name} is an SD card, and this kernel was packed without {CARD_WRITES}. It would "
+                           "open the card read-only, and macOS can't start from that. Pack the kernel again with "
+                           f"{CARD_WRITES} in --extra-args", events.PREFLIGHT, f"--extra-args \"malum_pi5=1 {CARD_WRITES}\"")
 
 
 def check_armstub(path: Path) -> None:
@@ -305,8 +354,17 @@ def bundle_cdhashes(bundle: Path) -> list:
     return found
 
 
+def check_trusts(kernel: Path, cdhashes: list) -> None:
+    data = kernel_bytes(kernel)
+    if not all(bytes.fromhex(h) in data for h in cdhashes):
+        raise InstallError("the kernel's TrustCache lacks the Metal bundle's CDHashes. Repack with "
+                           "--extra-bins <bundle executable> (malum-xlate/README.md)", events.PREFLIGHT)
+
+
 def read_password(args) -> str:
     try:
+        if getattr(args, "password", None):  # already asked for by installer_ui
+            return macos_account.check_password(args.password)
         if args.password_file:
             text = sys.stdin.readline() if args.password_file == "-" else Path(args.password_file).read_text()
             lines = text.splitlines()
@@ -346,8 +404,18 @@ def choose_target(args, drives: list) -> None:
         raise usage("no target chosen. Nothing was changed", "--out FILE or --disk DISK")
 
 
+# What macOS has started from on a Pi. A Mac shows a card in a USB reader as a USB drive, so this is said for all of those.
+USB_START = ("so far macOS has only run from an SD card on the Pi. If this is a card in a USB reader, that's fine. Nobody "
+             "has tried a USB stick or a USB SSD as the start drive, and we have no NVMe drive to test with: the Pi may not "
+             "start from it")
+
+
 def confirm_erase(drive, args, rep) -> None:
     phrase = f"ERASE {drive.name}"
+    if drive.bus not in ("SD", "Secure Digital"):
+        rep.warning("drive", USB_START)
+    if rep.pretty:
+        rep.erase_box(drive)
     rep.say(f"\n{drive.label}\nPartitions now: {', '.join(drive.volumes) or 'none'}")
     rep.say(f"Everything on {drive.name} will be erased.")
     if args.confirm_erase is not None:
@@ -362,15 +430,31 @@ def confirm_erase(drive, args, rep) -> None:
         return
     if not args.interactive:
         raise usage(f"erasing {drive.name} needs confirmation", f"--confirm-erase {drive.name}")
-    answer = input(f"Type {phrase} to continue, or press Return to cancel: ").strip()
+    answer = rep.read(f"Type {phrase} to continue, or press Return to cancel: ").strip()
     if answer != phrase:
         raise InstallError("cancelled. Nothing was changed", events.REFUSED)
+
+
+def ask_account(args, rep) -> None:
+    """Nobody can sign in on a drive without an account, so a person at a terminal is asked for a name. The screens with
+    the logo have done that already."""
+    if args.account or args.root_ssh_key:
+        return
+    if args.dry_run or args.yes or not args.interactive:
+        rep.warning("account", "no --account NAME, so nobody will be able to sign in on this drive")
+        return
+    while not args.account:
+        name = rep.read("Account name, the one you sign in with [malum]: ").strip() or "malum"
+        try:
+            args.account = macos_account.check_name(name)
+        except ValueError as error:
+            rep.warning("account", f"That name doesn't work: {error}")
 
 
 def ask_continue(args) -> None:
     if args.yes or not args.interactive:
         return
-    if input("Continue? [y/N] ").strip().lower() not in ("y", "yes"):
+    if events.CURRENT.read("Continue? [y/N] ").strip().lower() not in ("y", "yes"):
         raise InstallError("cancelled. Nothing was changed", events.REFUSED)
 
 
@@ -477,7 +561,17 @@ def stage_radio(kernel: Path, args) -> str:
     return "pinned"
 
 
+def target_record(p, image: Path) -> dict:
+    """What the receipt says about the target. No folder: it would tell the account name to whoever gets the image."""
+    if p.drive:
+        return {"disk": p.drive.name, "model": p.drive.model, "size": p.drive.size}
+    return {"file": image.name, "size": p.size}
+
+
 def git_commit() -> str | None:
+    archived = (HERE / "COMMIT").read_text().strip()  # filled in by git archive
+    if re.fullmatch(r"[0-9a-f]{40}", archived):
+        return archived
     r = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True)
     return r.stdout.strip() if r.returncode == 0 else None
 
@@ -487,14 +581,17 @@ def sha256_text(text: str | bytes) -> str:
 
 
 def inputs_for(args, mode: str, kernel: dict | None, size: int, base_digest: str | None = None,
-               cdhashes: list = ()) -> dict:
+               cdhashes: list = (), kernel_source: str | None = None) -> dict:
     """What a built image depends on. An image with equal inputs is reused instead of rebuilt."""
     files = {"code": sha256_text(b"".join((HERE / n).read_bytes() for n in CODE_FILES)),
              "cmdline_template": sha256_text((ROOT / "config/cmdline.txt").read_bytes())}
-    if kernel:
+    if kernel_source:
+        files.update(kernel_source=kernel_source)
+    elif kernel:
         files.update(kernel=kernel["sha256"], armstub=sha256_text(args.armstub.read_bytes()),
-                     notices=sha256_text(args.armstub.with_name(build_armstub.NOTICES).read_bytes()),
-                     config=sha256_text(args.config.read_bytes()), dtbs=media.DTBS,
+                     notices=sha256_text(args.armstub.with_name(build_armstub.NOTICES).read_bytes()))
+    if kernel_source or kernel:
+        files.update(config=sha256_text(args.config.read_bytes()), dtbs=media.DTBS,
                      radio="none" if args.no_radio_firmware else "pinned")
     if mode == "compose":
         return {"mode": mode, "size": size, "base": base_digest, "keep_guids": args.keep_guids,
@@ -541,18 +638,24 @@ def pick_drive(args, protect: list):
     return drive
 
 
-def run_logged(cmd: list, log: Path, rep, step: str, verbose: bool) -> int:
-    """Run a helper with its output in log; [NVME-IMG] lines become events."""
+def run_logged(cmd: list, log: Path, rep, step: str, verbose: bool, tag: str = "[NVME-IMG]") -> int:
+    """Run a helper with its output in log; lines that start with tag become events."""
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("w") as lf:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
-        for line in proc.stdout:
-            lf.write(line)
-            lf.flush()
-            if line.startswith("[NVME-IMG]"):
-                rep.info(step, line[len("[NVME-IMG]"):].strip())
-            elif verbose and not rep.json:
-                sys.stderr.write(line)
+        try:
+            for line in proc.stdout:
+                lf.write(line)
+                lf.flush()
+                if line.startswith(tag):
+                    rep.info(step, line[len(tag):].strip())
+                elif verbose and not rep.json:
+                    sys.stderr.write(line)
+        except KeyboardInterrupt:  # the helper got it too, and still has to detach its disk images
+            rep.stopping()
+            with contextlib.suppress(subprocess.TimeoutExpired, ValueError, KeyboardInterrupt):
+                lf.write(proc.communicate(timeout=60)[0] or "")
+            raise
         return proc.wait()
 
 
@@ -576,27 +679,34 @@ def write_drive(args, rep, drive, image: Path) -> dict:
         cmd.append("--skip-verify")
     if os.environ.get(install_drive.TEST_IMAGES_ENV) == "1":
         cmd.append("--test-disk-images")
-    if rep.json:
+    if rep.json or rep.pretty:
         cmd.append("--json")
     rep.start("write", f"Writing {drive.name}")
-    if rep.json:
+    rep.before_sudo("Writing the drive needs administrator rights.")
+    if rep.json or rep.pretty:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, errors="replace")
-        for line in proc.stdout:
-            try:
-                event = json.loads(line)
-            except ValueError:
-                event = None
-            if isinstance(event, dict) and event.get("step") == "result":
-                if event.get("exit_code"):
-                    rep.failed("write", event.get("message", ""))
-                continue
-            rep.raw(line)
+        try:
+            for line in proc.stdout:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    event = None
+                if isinstance(event, dict) and event.get("step") == "result":
+                    if event.get("exit_code"):
+                        rep.failed("write", event.get("message", ""))
+                    continue
+                rep.raw(line)
+        except KeyboardInterrupt:
+            if rep.pretty:  # it says what state the drive is in, so let the writer end first
+                rep.wait_for(proc)
+            raise
         code = proc.wait()
     else:
         code = subprocess.run(cmd).returncode
     if code:
         known = code in events.KINDS and code not in (events.OK, events.ERROR)
-        raise InstallError(f"writing {drive.name} failed" + ("" if rep.json else "; see above") +
+        install_drive.check_access(drive.name, code if known else events.WRITE)
+        raise InstallError(f"writing {drive.name} failed" + ("" if rep.json or rep.pretty else "; see above") +
                            ". Run the same command again; the built image is reused",
                            code if known else events.WRITE)
     written = json.loads(result.read_text())
@@ -624,6 +734,9 @@ def save_receipt(args, receipt: dict) -> Path:
 
 # ---- install ---------------------------------------------------------------------------------
 
+NO_DRIVER = "The drive gets no graphics driver, so the desktop is turned off on it"
+
+
 class Plan:
     """What a run will do, resolved before anything changes."""
 
@@ -634,7 +747,9 @@ class Plan:
         self.size = 0
         self.reuse = None
         self.kernel = None
+        self.kernel_source = None  # build_kernel.identity() when this run builds the kernel
         self.cdhashes = []
+        self.fetch_plugin = False  # take the Metal plug-in from the release
         self.inputs = None
         self.manifest = None
         self.base_local = None
@@ -649,18 +764,27 @@ def prepare(args, rep, mode: str) -> Plan:
     elif install_drive.host() not in ("darwin", "linux"):
         raise InstallError(f"{sys.platform} isn't supported; use Linux or macOS", events.PREFLIGHT)
     if not args.boot_from_base:
-        p.kernel = check_kernel(args.kernel)
-        check_armstub(args.armstub)
+        if not args.build_kernel:
+            p.kernel = check_kernel(args.kernel)
+            check_armstub(args.armstub)
+            for w in p.kernel["warnings"]:
+                rep.warning("kernel", w)
         if not args.config.is_file():
             raise InstallError(f"no config.txt at {args.config}", events.PREFLIGHT, "--config PATH")
-        for w in p.kernel["warnings"]:
-            rep.warning("kernel", w)
     if args.metal_bundle:
         p.cdhashes = bundle_cdhashes(args.metal_bundle)
-        data = kernel_bytes(args.kernel)
-        if not all(bytes.fromhex(h) in data for h in p.cdhashes):
-            raise InstallError("the kernel's TrustCache lacks the Metal bundle's CDHashes. Repack with "
-                               "--extra-bins <bundle executable> (malum-xlate/README.md)", events.PREFLIGHT)
+        if not args.build_kernel:
+            check_trusts(args.kernel, p.cdhashes)
+    elif mode == "build" and not args.no_metal_bundle:
+        data = b"" if args.build_kernel else kernel_bytes(args.kernel)
+        if args.build_kernel or all(bytes.fromhex(h) in data for h in metal_plugin.CDHASHES):
+            p.fetch_plugin, p.cdhashes = True, list(metal_plugin.CDHASHES)
+        else:
+            rep.warning("metal", "this kernel doesn't trust the release's Metal plug-in. " + NO_DRIVER)
+    elif mode == "build":
+        rep.warning("metal", "--no-metal-bundle: " + NO_DRIVER)
+    if args.build_kernel:
+        p.kernel_source = build_kernel.identity(args.console, args.boot_args, p.cdhashes)
     if mode == "compose":
         msrc = compose.manifest_source(args.base_image, args.base_manifest)
         if compose.is_url(msrc):
@@ -669,16 +793,27 @@ def prepare(args, rep, mode: str) -> Plan:
         else:
             p.manifest = compose.load_manifest(Path(msrc).expanduser())
     protect = protect_paths(args)
+    if args.dry_run and not args.out and not args.disk:
+        rep.info("target", "No drive or file given, so this is the plan for an image file. For a drive add --disk DISK "
+                 "(malum-install list-drives)")
+        args.out = args.cache / "malum.img"
+    if install_drive.host() == "darwin" and (args.disk or args.interactive and not args.out):
+        rep.before_question(install_drive.question_note())  # before the first diskutil, which makes macOS ask
     if not args.out and not args.disk:
-        if not args.interactive or args.dry_run:
+        if not args.interactive:
             raise usage("pick a target", "--out FILE or --disk DISK (see malum-install list-drives)")
-        choose_target(args, install_drive.drives(protect)[0])
+        if events.CURRENT.pretty:
+            events.CURRENT.choose_drive(protect)
+        else:
+            choose_target(args, install_drive.drives(protect)[0])
         protect = protect_paths(args)
     if args.disk:
         if os.geteuid() == 0:
             raise InstallError("run as your own user; the installer asks for sudo to write the drive",
                                events.PREFLIGHT)
         p.drive = pick_drive(args, protect)
+        install_drive.check_access(p.drive.name)  # now, not after the download and the build
+        check_card(args, p)
         p.size = p.drive.size
         p.image = args.cache / "work" / f"{p.drive.name}.img"
     else:
@@ -693,10 +828,12 @@ def prepare(args, rep, mode: str) -> Plan:
     if mode == "compose" and p.manifest and p.size < p.manifest["image"]["size"]:
         raise InstallError(f"the target ({p.size / 1e9:.1f} GB) is smaller than the base image "
                            f"({p.manifest['image']['size'] / 1e9:.1f} GB)", events.REFUSED,
-                           "build a smaller base on the Mac: --size 29g")
+                           "build a smaller base on the Mac: --size 28g")
+    if mode == "build":
+        ask_account(args, rep)
     if p.manifest or mode == "build":
         p.inputs = inputs_for(args, mode, p.kernel, p.size, p.manifest["image"]["sha256"] if p.manifest else None,
-                              p.cdhashes)
+                              p.cdhashes, p.kernel_source)
     if p.inputs and not args.rebuild:
         p.reuse = compose.reusable(p.image, p.inputs)
     if args.out and args.out.exists() and not p.reuse:
@@ -707,10 +844,8 @@ def prepare(args, rep, mode: str) -> Plan:
     # Free space: the cache needs the downloads, the image's directory the image's allocated blocks.
     need_cache = 0
     if mode == "build" and not p.reuse:
-        ipsw = Path(args.ipsw).expanduser() if args.ipsw else media.ipsw_path(args.cache)
-        if not args.ipsw and not ipsw.exists():
-            part = ipsw.with_name(ipsw.name + ".part")
-            need_cache += media.IPSW_BYTES - (part.stat().st_size if part.exists() else 0)
+        if not args.ipsw:
+            need_cache += media.ipsw_left(args.cache)
         if not all((args.cache / "images" / n).is_file() for n, _ in media.IMAGES.values()):
             need_cache += SPACE_IMAGES
     need_image = 0 if p.reuse else (SPACE_BUILD if mode == "build" else SPACE_COMPOSE_MIN)
@@ -732,6 +867,12 @@ def radio_plan(args) -> str:
     return f"Radio: put the Wi-Fi and Bluetooth firmware from {source} into the staged kernel"
 
 
+def stay_awake() -> None:
+    """A Mac left alone would go to sleep in the middle of the download. The display may still turn off."""
+    if Path(CAFFEINATE).exists():
+        subprocess.Popen([CAFFEINATE, "-i", "-w", str(os.getpid())], stdin=subprocess.DEVNULL)
+
+
 def describe(args, p: Plan, mode: str) -> list:
     """(step, text) pairs for the plan."""
     steps = []
@@ -749,10 +890,16 @@ def describe(args, p: Plan, mode: str) -> list:
         else:
             steps += [
                 ("ipsw", f"IPSW: {get} ({media.IPSW_BYTES / 1e9:.1f} GB) and check its SHA-256 and BuildManifest"),
+                *([("kernel", "Kernel: read the kernelcache, DeviceTree and trust caches from the IPSW, translate the "
+                              f"kernelcache, build the shim and drivers from this checkout, pack {build_kernel.KERNEL} "
+                              f"(console {args.console}, boot-args \"{args.boot_args}\")")] if args.build_kernel else []),
+                *([("metal", f"Metal: fetch {metal_plugin.URL} into {args.cache / 'metal'} and check its SHA-256")]
+                  if p.fetch_plugin else []),
                 ("images", f"Images: decrypt {', '.join(n for n, _ in media.IMAGES.values())} into "
                            f"{args.cache / 'images'} with /usr/bin/aea and check their pinned digests"),
                 ("dtbs", f"DTBs: fetch {len(media.DTBS)} pinned device trees into {args.cache / 'firmware'}"),
-                ("boot", f"BOOT: stage kernel ({p.kernel['sha256'][:16]}..., boot-args \"{p.kernel['boot_args']}\"), "
+                ("boot", ("BOOT: stage that kernel, " if args.build_kernel else
+                          f"BOOT: stage kernel ({p.kernel['sha256'][:16]}..., boot-args \"{p.kernel['boot_args']}\"), ") +
                          f"{build_armstub.STUB}, notices, config.txt from {args.config} and the DTBs"),
                 ("radio", radio_plan(args)),
                 ("account", "Account: " + (f"{args.account}{' with automatic login' if args.auto_login else ''}"
@@ -810,6 +957,8 @@ def install(args, rep) -> int:
     rep.say(f"Malum installer on {host_label()}, {'building on the Mac' if mode == 'build' else 'from a base image'}."
             f" Cache: {args.cache}")
     steps = describe(args, p, mode)
+    if rep.pretty:
+        rep.plan(args, p, mode)
     for i, (step, text) in enumerate(steps, 1):
         rep.planned(step, i, text)
     touches = [p.drive.name] if p.drive else []
@@ -831,6 +980,7 @@ def install(args, rep) -> int:
     if p.drive:
         confirm_erase(p.drive, args, rep)
     ask_continue(args)
+    stay_awake()
     if mode == "build":
         receipt, image = build_flow(args, rep, p)
     else:
@@ -860,6 +1010,8 @@ def build_flow(args, rep, p: Plan) -> tuple:
         rep.skipped("build", f"{image} was already built from the same inputs; reusing it"
                     + (" (its account password is the one given when it was built; --rebuild to change it)"
                        if args.account else ""))
+        if compose.unhashed(p.reuse) and not p.drive:  # stopped while its checksum was taken
+            finish_manifest(rep, image, p.reuse["receipt"], p)
         return p.reuse["receipt"], image
     secret = read_password(args) if args.account else None
     with media.Lock(args.cache):
@@ -882,6 +1034,15 @@ def build_flow(args, rep, p: Plan) -> tuple:
             ipsw = media.check_ipsw(Path(args.ipsw).expanduser().resolve()) if args.ipsw else \
                 media.download_ipsw(args.cache)
             rep.done("ipsw", f"IPSW verified: {ipsw}")
+            if p.fetch_plugin:
+                media.STEP = "metal"
+                rep.start("metal", "Checking the Metal plug-in")
+                args.metal_bundle = media.fetch_plugin(args.cache / "metal")
+                if bundle_cdhashes(args.metal_bundle) != p.cdhashes:
+                    raise InstallError(f"{args.metal_bundle} doesn't have the pinned CDHashes", events.MEDIA)
+                rep.done("metal", f"Metal plug-in verified: {args.metal_bundle}")
+            if args.build_kernel:
+                make_kernel(args, rep, p, ipsw, work / "kernel")
             media.STEP = "images"
             rep.start("images", "Checking the decrypted images")
             images = media.extract_images(ipsw, args.cache / "images")
@@ -900,8 +1061,7 @@ def build_flow(args, rep, p: Plan) -> tuple:
                        "images": images, "kernel": {k: p.kernel[k] for k in ("sha256", "boot_args")},
                        "staged_boot_files": boot_files, "radio_firmware": radio,
                        "metal_bundle_cdhashes": p.cdhashes,
-                       "target": {"disk": p.drive.name, "model": p.drive.model, "size": p.drive.size} if p.drive
-                       else {"file": str(image), "size": p.size},
+                       "target": target_record(p, image),
                        "options": {"account": args.account, "auto_login": args.auto_login,
                                    "ssh_user_key": bool(args.ssh_key), "ssh_root_key": bool(args.root_ssh_key),
                                    "hostname": args.hostname, "timezone": args.timezone, "ip": args.ip}}
@@ -910,12 +1070,17 @@ def build_flow(args, rep, p: Plan) -> tuple:
             log = args.cache / "logs" / (time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-build.log")
             rep.start("build", f"Building the disk image (about 5 minutes; log: {log}). sudo may ask for your "
                                "Mac password")
+            rep.before_sudo("Building the image needs administrator rights on this Mac: it attaches and formats a disk "
+                            "image. Your own drives aren't touched.")
             code = run_logged(cmd, log, rep, "build", args.verbose)
             if code:
                 raise InstallError(f"the image build failed (exit {code}). Last lines of {log}:\n{tail(log)}",
                                    events.BUILD, "fix the cause in the log, then run the same command; finished "
                                    "downloads are reused")
             partial.replace(image)
+        except KeyboardInterrupt:
+            partial.unlink(missing_ok=True)
+            raise
         finally:
             if private:
                 shutil.rmtree(private, ignore_errors=True)
@@ -925,13 +1090,32 @@ def build_flow(args, rep, p: Plan) -> tuple:
     return receipt, image
 
 
+def make_kernel(args, rep, p: Plan, ipsw: Path, out: Path) -> None:
+    """Build the kernel from this checkout into out and point args.kernel and args.armstub at it."""
+    if not args.rebuild and build_kernel.finished(out, p.kernel_source):
+        rep.skipped("kernel", f"The kernel in {out} was already built from the same sources")
+    else:
+        log = args.cache / "logs" / (time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-kernel.log")
+        rep.start("kernel", f"Building the kernel (about 2 minutes; log: {log})")
+        cmd = [sys.executable, str(HERE / "build_kernel.py"), str(ipsw), "--out-dir", str(out), "--console",
+               args.console, "--boot-args", args.boot_args, "--cdhashes", ",".join(p.cdhashes)]
+        if run_logged(cmd, log, rep, "kernel", args.verbose, "[KERNEL]"):
+            raise InstallError(f"the kernel build failed. Last lines of {log}:\n{tail(log)}", events.BUILD)
+    args.kernel, args.armstub = out / build_kernel.KERNEL, out / build_armstub.STUB
+    p.kernel = check_kernel(args.kernel)
+    check_armstub(args.armstub)
+    check_trusts(args.kernel, p.cdhashes)
+    rep.done("kernel", f"Kernel ready: sha256 {p.kernel['sha256'][:16]}..., boot-args \"{p.kernel['boot_args']}\"")
+
+
 def finish_manifest(rep, image: Path, receipt: dict, p: Plan, digest: str | None = None) -> None:
     """--out images get a SHA-256 (they may travel to another machine as a base), unless digest already is it;
     drive work images only a stamp, since hashing a whole drive's worth of holes takes minutes."""
     media.STEP = "hash"
-    if p.drive:
+    if p.drive or not digest:  # also before hashing, so that the next run finds the image if this one is stopped
         compose.write_manifest(image, receipt, p.inputs, "unhashed:" + sha256_text(json.dumps(p.inputs,
                                                                                               sort_keys=True)))
+    if p.drive:
         return
     rep.start("hash", f"Writing the manifest of {image.name}" if digest else f"Hashing {image.name}")
     m = compose.write_manifest(image, receipt, p.inputs, digest)
@@ -1011,8 +1195,7 @@ def compose_flow(args, rep, p: Plan) -> tuple:
                    "kernel": {k: p.kernel[k] for k in ("sha256", "boot_args")} if p.kernel else
                    {"sha256": hashlib.sha256(files["kernel_2712.img"]).hexdigest(), "from": "base image"},
                    "staged_boot_files": sorted(files), "radio_firmware": radio,
-                   "target": {"disk": p.drive.name, "model": p.drive.model, "size": p.drive.size} if p.drive
-                   else {"file": str(image), "size": p.size},
+                   "target": target_record(p, image),
                    "xart_role_set": True, "system_data_grouped": True, "keep_guids": args.keep_guids}
         partial = image.with_name(image.name + ".malum-partial")
         for stale in (partial, *(([image]) if p.drive else [])):
@@ -1050,7 +1233,7 @@ def list_command(args, rep) -> int:
     for name, why in refusals:
         rep.say(f"{name}: not offered ({why})")
     message = f"{len(drives)} drive(s) can be written." if drives else \
-        "No drive can be written. Connect an SD card, USB or NVMe drive of 32 GB or more."
+        "No drive can be written. Connect an SD card of 32 GB or more."
     rep.result(events.OK, message, drives=[d.as_dict() for d in drives],
                refused=[{"name": n, "reason": r} for n, r in refusals])
     return events.OK
@@ -1122,8 +1305,7 @@ def doctor(args, rep) -> int:
     free = shutil.disk_usage(existing).free
     need = 0
     if mode == "build":
-        if state["ipsw"] != "verified":
-            need += media.IPSW_BYTES
+        need += media.ipsw_left(args.cache)
         if any(v == "missing" for v in state["images"].values()):
             need += SPACE_IMAGES
         need += SPACE_BUILD
@@ -1159,6 +1341,8 @@ def doctor(args, rep) -> int:
           f"{len(state['work_images'])} work images", **state)
     if args.boot_from_base:
         check("boot", "skip", "BOOT files come from the base image (--boot-from-base)")
+    elif mode == "build" and args.build_kernel:
+        check("boot", "ok", "the run builds the kernel from this checkout and the IPSW; the armstub comes with it")
     else:
         try:
             kernel = check_kernel(args.kernel)
@@ -1252,6 +1436,17 @@ class _nothing:
 
 # ---- entry -----------------------------------------------------------------------------------
 
+def guide(args, rep) -> None:
+    """./malum-install alone in a terminal: installer_ui asks for the options."""
+    def checked(options):
+        options = copy.copy(options)  # validate fills in defaults, and run() calls it again
+        validate(options)
+        options.cache = options.cache.expanduser().resolve()
+        return options
+
+    rep.guide(lambda quiet: doctor(checked(args), quiet), lambda a: protect_paths(checked(a)))
+
+
 def run(args, rep=None) -> int:
     rep = rep or events.CURRENT
     validate(args)
@@ -1273,6 +1468,10 @@ def main(argv: list | None = None) -> int:
     rep = events.set_reporter(events.Reporter("--json" in argv))
     try:
         args = build_parser().parse_args(argv)
+        if installer_ui.wanted(args):
+            rep = events.set_reporter(installer_ui.Screen(args))
+            if not argv:
+                guide(args, rep)
         return run(args, rep)
     except InstallError as error:
         rep.result(error.code, str(error), error.hint)
@@ -1284,7 +1483,7 @@ def main(argv: list | None = None) -> int:
         rep.result(events.INTERRUPTED, "interrupted. Downloads resume on the next run")
         return events.INTERRUPTED
     except Exception as error:  # noqa: BLE001 - the contract promises a result line for every exit
-        traceback.print_exc(file=sys.stderr)
+        traceback.print_exc(file=rep.trace)
         rep.result(events.ERROR, f"unexpected error: {type(error).__name__}: {error}")
         return events.ERROR
 
