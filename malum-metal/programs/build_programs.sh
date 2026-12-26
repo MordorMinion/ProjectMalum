@@ -31,7 +31,7 @@ done
 patch -s -d "$SRC" -p1 < "$HERE/dtv-metal.patch"
 # the library's own header, not the older copy beside the driver
 cp "$MESA_SRC/src/compiler/air/air_metal.h" "$SRC/air_metal.h"
-cp "$HERE"/{heap,indirect,mesh,accel,opengl,reflection,gldrawable}.[mh] "$HERE"/accel_tree.[ch] "$SRC/"
+cp "$HERE"/{heap,indirect,mesh,accel,opengl,reflection,gldrawable,present}.[mh] "$HERE"/accel_tree.[ch] "$SRC/"
 # the driver's own fragment shaders, as arrays in the header that it includes
 for f in rw_null rw_depth_only; do
     "$LLVM_AS" "$HERE/$f.ll" -o "$SRC/$f.air"
@@ -43,11 +43,11 @@ done > "$SRC/rw_null_air.h"
 
 T=(--target=arm64-apple-macos15.0 -isysroot "$MACOS_SDK" -fobjc-runtime=macosx-15.0 -fblocks)
 L=(-arch arm64 -platform_version macos 15.0 15.0 -syslibroot "$MACOS_SDK" -fixup_chains -adhoc_codesign)
-for f in DtvMetalDevice.m drawable.m heap.m indirect.m mesh.m accel.m opengl.m reflection.m gldrawable.m accel_tree.c; do
+for f in DtvMetalDevice.m drawable.m heap.m indirect.m mesh.m accel.m opengl.m reflection.m gldrawable.m present.m accel_tree.c; do
     "$CLANG" "${T[@]}" -O2 -mcpu=cortex-a76 -w -c "$SRC/$f" -o "$OUT/obj/${f%.*}.o"
 done
 # -undefined: classes of Metal that the SDK does not list
-"$LD64" "${L[@]}" -bundle -undefined dynamic_lookup "$OUT/obj/"{DtvMetalDevice,drawable,heap,indirect,mesh,accel,opengl,reflection,gldrawable,accel_tree}.o -lSystem -lobjc \
+"$LD64" "${L[@]}" -bundle -undefined dynamic_lookup "$OUT/obj/"{DtvMetalDevice,drawable,heap,indirect,mesh,accel,opengl,reflection,gldrawable,present,accel_tree}.o -lSystem -lobjc \
     -framework Foundation -framework CoreFoundation -framework IOKit -framework IOSurface -framework Metal \
     -o "$OUT/MalumMaliMetal"
 

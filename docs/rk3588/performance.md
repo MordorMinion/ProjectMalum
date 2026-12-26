@@ -11,10 +11,10 @@ Pictures per second, 26 December 2026, the same 16 GB board with a heatsink and 
 | Doom 3's demo, a recorded tour of 28 places (dhewm3 1.5.5) | 1280x720 | 138 | 80 | 58 % |
 | OpenArena, recorded match, OpenGL 1 renderer | 1280x720 | 172.9 | 117 to 122 | 69 % |
 | OpenArena, recorded match, OpenGL 2 renderer | 1280x720 | 61.2 | 45.9 | 75 % |
-| SuperTuxKart 1.5, its benchmark, Vulkan | 1280x720 | 105 | 75 | 71 % |
+| SuperTuxKart 1.5, its benchmark, Vulkan | 1280x720 | 105 | 79 | 75 % |
 | SuperTuxKart 1.5, its benchmark, OpenGL | 1280x720 | 91 | 40 | 44 % |
-| vkQuake 1.37.0, demos 1 to 3 of the free Quake 1.06, Vulkan | 1280x720 | 125, 125, 121 | 100, 103, 99 | 81 % |
-| the same, demo 1, without its ambient occlusion (`r_ssao 0`) | 1280x720 | 391 | 113 | 29 % |
+| vkQuake 1.37.0, demos 1 to 3 of the free Quake 1.06, Vulkan | 1280x720 | 125, 125, 121 | 116, 120, 114 | 94 % |
+| the same, demo 1, without its ambient occlusion (`r_ssao 0`) | 1280x720 | 391 | 260 | 66 % |
 | Luanti, standing at the start of one world, view range 200 | 1024x600 | 202 | 119 | 59 % |
 
 The day before, with 786 MHz in Linux and 750 MHz in macOS, these were 173, 60.2, 87.9, 78.5 and 205 for Linux and 112, 44.0,
@@ -54,9 +54,11 @@ What was not:
 - **SuperTuxKart with OpenGL**: more than half of the time of its main thread is `dynamic_cast`, with which the game looks at each
   object of the track for each picture: about 25 ms of it. In Linux a whole picture takes 13, so GCC's C++ library must be much
   quicker at that than Apple's. The driver is idle nine tenths of the time. The game's Vulkan renderer does not do that.
-- **vkQuake** never has more than about 115 pictures a second in macOS, however little it draws, where Linux has 400 to 500. With two
-  pictures for its window it had exactly 30: one is on the screen, and `-[CAMetalLayer nextDrawable]` waits until it is given back.
-  OpenArena (121) and Luanti (119) may be held at the same line, twice the screen's 60 Hz.
+- **vkQuake** never had more than about 115 pictures a second, however little it drew, where Linux has 400 to 500. A window with three
+  pictures got two of them back at each refresh of the screen, so 120 was the most for any program that draws with Metal. The driver
+  now takes back what the window server has passed over (`malum-metal/programs/present.m`): a window that is only cleared went from
+  120 to 4300 a second, vkQuake from 100 to 116, and from 113 to 260 without ambient occlusion. With vsync it stays at 60. A window
+  with two pictures stays at 60, too, as one of them is on the screen; vkQuake asks for two.
 - With four samples it has 45. Multisampling alone costs 6 %; together with ambient occlusion and sorted transparency, which break up
   the pass, all samples go to memory and back several times.
 - **SuperTuxKart with Vulkan** waits for its pictures. Its main thread needs 7.6 ms of processor time for each in macOS and 6.95

@@ -5,10 +5,11 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
 
 ## Next
 
-- [ ] **Games are slower than in Linux** (44 to 82 %, [performance.md](performance.md)). vkQuake is the game to measure with: it is the
+- [ ] **Games are slower than in Linux** (44 to 94 %, [performance.md](performance.md)). vkQuake is the game to measure with: it is the
       same source on both systems and works the GPU. To find out, in this order:
-  - [ ] **No program shows more than about 120 pictures a second**, with vsync off, too: `-[CAMetalLayer nextDrawable]` waits for the
-        screen to give a picture back. Linux has 400 in vkQuake where macOS has 113. With two pictures per window it is 60 or 30.
+  - [ ] The OpenGL games, which are furthest behind: Doom 3 80 of 138, OpenArena 122 of 173, Luanti 119 of 202
+  - [ ] vkQuake without ambient occlusion: 260 of 391
+  - [ ] Multisampling together with effects that break up the pass: all samples go to memory and back
   - [ ] How many GPU cycles a picture takes in macOS, for the game and for WindowServer's drawing
   - [ ] What WindowServer and `malum_gpud` read and write for each picture: beside a game they slow memory by 20 % more than Weston
   - [ ] SuperTuxKart with OpenGL: half of the main thread is `dynamic_cast` of Apple's C++ library. Of the game's own making, so last.
