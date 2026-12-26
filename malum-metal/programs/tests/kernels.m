@@ -14,6 +14,14 @@ static NSString *const src =
      "threadgroup_barrier(mem_flags::mem_threadgroup); if(l==0) t[0]=s; "
      "threadgroup_barrier(mem_flags::mem_threadgroup); "
      "o[g]=t[0]+l*1000; }\n"
+     /* only one variant uses its first threadgroup buffer */
+     "constant bool both[[function_constant(0)]];\n"
+     "kernel void variant(device uint*o[[buffer(0)]],threadgroup uint*t[[threadgroup(0)]],threadgroup "
+     "uint*u[[threadgroup(1)]],uint g[[thread_position_in_grid]],uint "
+     "l[[thread_position_in_threadgroup]],uint "
+     "n[[threads_per_threadgroup]]){ u[l]=g; if(both) t[l]=g; "
+     "threadgroup_barrier(mem_flags::mem_threadgroup); "
+     "o[g]=u[n-1-l]+(both?t[n-1-l]:0u); }\n"
      "kernel void texels(texture_buffer<float> from[[texture(0)]],texture_buffer<uint,access::write> "
      "to[[texture(1)]],uint "
      "g[[thread_position_in_grid]]){ to.write(uint4(from.read(g)*255+.5),g); if(g==0) "
@@ -79,6 +87,31 @@ int main(void) {
         say(has(told.arguments, @"o", MTLArgumentTypeBuffer, 0) &&
                 has(told.arguments, @"t", MTLArgumentTypeThreadgroupMemory, 0),
             "reflection of the kernel");
+
+        ok = YES;
+        for (int both = 0; both < 2; both++) {
+            const bool value = both;
+            MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
+            [constants setConstantValue:&value type:MTLDataTypeBool atIndex:0];
+            id<MTLFunction> f = [lib newFunctionWithName:@"variant" constantValues:constants error:&e];
+            p = f ? [d newComputePipelineStateWithFunction:f error:&e] : nil;
+            if (!p) return printf("FAIL %s\n", e.localizedDescription.UTF8String), 1;
+            id<MTLCommandBuffer> c = [q commandBuffer];
+            id<MTLComputeCommandEncoder> x = [c computeCommandEncoder];
+            memset(out.contents, 0xaa, out.length);
+            [x setComputePipelineState:p];
+            [x setBuffer:out offset:0 atIndex:0];
+            /* Metal wants a length for what a kernel uses, not for what it could */
+            if (both) [x setThreadgroupMemoryLength:64 atIndex:0];
+            [x setThreadgroupMemoryLength:64 atIndex:1];
+            [x dispatchThreads:MTLSizeMake(256, 1, 1) threadsPerThreadgroup:MTLSizeMake(16, 1, 1)];
+            [x endEncoding];
+            [c commit];
+            [c waitUntilCompleted];
+            for (uint32_t i = 0; i < 256; i++)
+                ok &= ((uint32_t *)out.contents)[i] == (i / 16 * 16 + 15 - i % 16) * (both + 1);
+        }
+        say(ok, "a kernel that does not use all of its threadgroup buffers");
 
         id<MTLBuffer> from = [d newBufferWithLength:1024 options:0], to = [d newBufferWithLength:1024
                                                                                          options:0];
