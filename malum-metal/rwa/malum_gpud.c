@@ -1355,7 +1355,6 @@ static void reset_state(void) {
 }
 
 /* ---- transport ---------------------------------------------------------------------------------------------------- */
-#define MG_MAX_MESSAGE (96u << 20)
 
 static int read_full(int fd, void *buf, size_t n) {
     uint8_t *p = buf;

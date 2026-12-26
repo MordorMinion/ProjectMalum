@@ -141,6 +141,25 @@ struct ModeTable {
         return nullptr;
     }
 
+    /* For a display controller that scales: the monitor always gets its own timing, and the desktop may have any of these sizes.
+     * Only those of the monitor's shape, up to a third more in each direction. The first is the monitor's own. */
+    void build_scaled(uint32_t width, uint32_t height, uint32_t refresh_mhz, const uint8_t *edid128,
+                      uint32_t base_id = kTimingIdBase) noexcept {
+        build(width, height, refresh_mhz, edid128, false, base_id);
+        static constexpr struct {
+            uint32_t w, h;
+        } kSizes[] = {{3840u, 2160u}, {3200u, 1800u}, {2560u, 1440u}, {2048u, 1152u}, {1920u, 1080u},
+                      {1600u, 900u},  {1280u, 720u},  {2560u, 1600u}, {1920u, 1200u}, {1680u, 1050u},
+                      {1440u, 900u},  {1280u, 800u},  {2560u, 1080u}, {1720u, 720u},  {1280u, 1024u},
+                      {1280u, 960u},  {1024u, 768u}};
+        for (const auto &m : kSizes) {
+            const uint64_t a = static_cast<uint64_t>(m.w) * height, b = static_cast<uint64_t>(m.h) * width;
+            const uint64_t apart = a > b ? a - b : b - a;
+            if (apart * 100u <= b && m.w * 3u <= width * 4u && count != 0u)
+                add(m.w, m.h, entries[0].refresh_mhz, false);
+        }
+    }
+
     /* Build mode table from active framebuffer size + optional 128-byte EDID block 0.
      * Index 0 is always the active firmware/virtual framebuffer resolution (preferred=true).
      * When multi_mode is false, only the single active mode is published. */

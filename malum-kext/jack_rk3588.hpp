@@ -9,6 +9,7 @@ namespace malum::jack {
 
 /* Once, before all others: finds the codec. Does nothing without the boot-arg malum_jack=1. `gpll_hz`: the PLL's rate. */
 void prepare(uint32_t gpll_hz) noexcept;
+bool ready() noexcept;
 
 /* Plays the ring from byte `start` on. `code` (96 bytes) is for the DMA's program. */
 void start(uint32_t rate_hz, uint32_t ring, uint32_t ring_bytes, uint32_t start, uintptr_t code,

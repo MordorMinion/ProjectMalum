@@ -616,6 +616,7 @@ typedef struct {
     uint64_t _gpuTok;
     uint32_t _writes;             /* how often this plug-in has changed _contents */
     uint64_t _hash, _hashOfFrame; /* of a buffer's memory, which the app writes to without a word */
+    uint64_t _hashParts[8];
 }
 - (NSUInteger)width;
 - (NSUInteger)height;
@@ -1879,12 +1880,14 @@ MALUM_RESOLVE_FALLBACK
     tex->_height = h;
     tex->_pitch = pitch;
     tex->_pixelFormat = pf;
-    tex->_bytesLen = (off < _length) ? (_length - off) : 0;
-    if (_contents && off < _length && pitch * h <= tex->_bytesLen) {
+    /* The last row ends with its pixels: a part of a wider picture, as Core Animation makes them of large ones, begins somewhere
+     * in the rows, and the buffer ends before the rest of the last one. */
+    const NSUInteger need = pitch * (h - 1) + w * bpp;
+    if (_contents && off < _length && w * bpp <= pitch && need <= _length - off) {
         tex->_parentBuf = [self retain];
         tex->_parentBufOff = off;
         tex->_contents = (uint8_t *)_contents + off;
-        tex->_bytesLen = pitch * h;
+        tex->_bytesLen = need;
     } else {
         tex->_contents = calloc(1, pitch * h ? pitch * h : 4096);
         tex->_bytesLen = pitch * h;
@@ -4572,6 +4575,7 @@ static int malum_gpu_ring_put(const uint8_t *p, size_t n) {
         gGpuHead += part;
         p += part;
         n -= part;
+        deadline = 0; /* when it is full again, the daemon has to hear of this part too */
     }
     return 0;
 }
@@ -4768,7 +4772,22 @@ static uint64_t malum_gpu_token(MalumV3DMTLTexture *t) {
     if (!t->_parentBuf) return 2ull << 62 | t->_writes;
     /* Large ones only once for each frame: they would cost milliseconds for every draw. */
     const uint64_t frame = (uint64_t)gMalumPresentSeq + 1;
-    if (t->_bytesLen <= (1u << 20) || t->_hashOfFrame != frame) {
+    if (t->_bytesLen > (16u << 20) && t->_hashOfFrame != frame) {
+        /* and of very large ones only an eighth, in blocks of 64 KiB, so that a change shows after eight frames at the latest */
+        const int all = t->_hashOfFrame == 0;
+        for (unsigned part = 0; part < 8; part++) {
+            if (!all && part != frame % 8) continue;
+            uint64_t hash = part;
+            for (size_t at = (size_t)part << 16; at < t->_bytesLen; at += 8u << 16)
+                hash =
+                    hash * 0x9e3779b97f4a7c15ull ^
+                    malum_gpu_hash(t->_contents + at,
+                                   (t->_bytesLen - at < (1u << 16) ? t->_bytesLen - at : (1u << 16)) & ~7ull);
+            t->_hashParts[part] = hash;
+        }
+        t->_hash = malum_gpu_hash(t->_hashParts, sizeof t->_hashParts);
+        t->_hashOfFrame = frame;
+    } else if (t->_bytesLen <= (1u << 20) || t->_hashOfFrame != frame) {
         t->_hash = malum_gpu_hash(t->_contents, t->_bytesLen & ~7ull);
         t->_hashOfFrame = frame;
     }
@@ -4831,10 +4850,18 @@ static int malum_gpu_ycbcr(MalumV3DMTLTexture *t) {
            malum_gpu_wr(chroma, pitch * rows) || malum_gpu_end();
 }
 
+static int malum_gpu_zeros(size_t n) {
+    static const uint8_t none[4096];
+    for (; n; n -= n < sizeof none ? n : sizeof none)
+        if (malum_gpu_wr(none, n < sizeof none ? n : sizeof none)) return -1;
+    return 0;
+}
+
 /* make sure the daemon has t, either as a target it rendered or as texture contents of the moment; 1 target, 2 texture, 0 no */
 static int malum_gpu_texture(MalumV3DMTLTexture *t) {
     if (t->_gpuRT == gGpuEpoch) return 1;
-    if (!t->_contents || !t->_bytesLen || t->_bytesLen > (48u << 20)) return 0;
+    if (!t->_contents || !t->_bytesLen || t->_bytesLen > MG_MAX_MESSAGE / 4 * 3)
+        return 0; /* its levels need a third more */
     const uint64_t tok = malum_gpu_token(t);
     if (t->_gpuTX == gGpuEpoch && t->_gpuTok == tok) return 2;
     if (malum_ycbcr_metal(t->_pixelFormat)) {
@@ -4855,15 +4882,18 @@ static int malum_gpu_texture(MalumV3DMTLTexture *t) {
     m.fmt = (uint32_t)t->_pixelFormat;
     m.pitch = (uint32_t)t->_pitch;
     m.sw = t->_swizzle;
-    m.len = (uint32_t)t->_bytesLen;
+    /* The daemon wants whole rows. */
+    const size_t rows = (size_t)t->_pitch * t->_height,
+                 rest = rows > t->_bytesLen && rows - t->_bytesLen < t->_pitch ? rows - t->_bytesLen : 0;
+    m.len = (uint32_t)(t->_bytesLen + rest);
     while (root->_mips && m.levels + 1 < root->_levels && (root->_mipsSet >> (m.levels + 1) & 1u))
         ++m.levels;
     const size_t mips = m.levels ? malum_mip_offset(root, m.levels + 1) : 0;
     if (mips) ++m.levels; /* with level 0 */
-    const struct mg_hdr h = {MG_MAGIC, MG_TEX, (uint32_t)(sizeof m + t->_bytesLen + mips), ++gGpuSeq};
+    const struct mg_hdr h = {MG_MAGIC, MG_TEX, (uint32_t)(sizeof m + m.len + mips), ++gGpuSeq};
     if (malum_gpu_wr(&h, sizeof h) || malum_gpu_wr(&m, sizeof m) ||
-        malum_gpu_wr(t->_contents, t->_bytesLen) || (mips && malum_gpu_wr(root->_mips, mips)) ||
-        malum_gpu_end())
+        malum_gpu_wr(t->_contents, t->_bytesLen) || malum_gpu_zeros(rest) ||
+        (mips && malum_gpu_wr(root->_mips, mips)) || malum_gpu_end())
         return 0;
     t->_gpuTX = gGpuEpoch;
     t->_gpuTok = tok;
@@ -4914,7 +4944,8 @@ static uint32_t malum_gpu_pass(MalumV3DMTLTexture *tex, NSUInteger level, NSUInt
     m.clear[3] = (float)a;
     const void *init = NULL;
     if (tex->_gpuRT != gGpuEpoch && (load == 1 || level) && tex->_contents &&
-        tex->_pitch * tex->_height <= tex->_bytesLen && tex->_pitch * tex->_height <= (64u << 20)) {
+        tex->_pitch * tex->_height <= tex->_bytesLen &&
+        tex->_pitch * tex->_height <= MG_MAX_MESSAGE / 4 * 3) {
         init = tex->_contents;
         m.init_len = (uint32_t)(tex->_pitch * tex->_height);
     }

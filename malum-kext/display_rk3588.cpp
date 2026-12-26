@@ -4,15 +4,20 @@
  * picture's size and address back from the window registers, gives them to iomfb_rk3588.cpp, and supplies the
  * vertical sync and the page flip. Register layout: Linux rockchip_drm_vop2.h.
  *
+ * The desktop may have another size than the monitor's picture: the window is stretched then (vop_scale.hpp), and the signal
+ * stays the same.
+ *
  * What the monitor is comes from its EDID (hdmi_rk3588.cpp), also when another one is plugged in. The mode stays the
  * bootloader's: that one chooses what the monitor prefers. */
 
 #include "display_rk3588.hpp"
 #include "display_edid.hpp"
+#include "hdmi_audio_bcm2712.hpp"
 #include "hdmi_rk3588.hpp"
 #include "iomfb_rk3588.hpp"
 #include "malum_platform.hpp"
 #include "vma2_kpi.hpp"
+#include "vop_scale.hpp"
 
 namespace malum::display {
 
@@ -29,6 +34,9 @@ constexpr uint32_t kWinAddress = 0x1814u;
 constexpr uint32_t kWinStride = 0x181cu; // bits 15:0, 32-bit words
 constexpr uint32_t kWinSize = 0x1820u;   // (height - 1) << 16 | (width - 1)
 
+constexpr uint32_t kWinShown = 0x1824u; // the same on the monitor
+constexpr uint32_t kWinScale = 0x1830u, kWinFactors = 0x1834u;
+
 constexpr uint32_t kRk3588Version = 0x40176786u;
 constexpr uint32_t kFrameStart = 1u << 0;
 constexpr uint32_t kVp0Standby = 1u << 31;
@@ -40,6 +48,9 @@ constexpr uint32_t kProviderSize = 0x180u;
 MmioRegion g_vop{};
 uint32_t g_base = 0u;
 uint32_t g_frame_bytes = 0u;
+bool g_resized = false; /* to be taken over by the next flip */
+uint32_t g_size = 0u, g_words = 0u;
+vop::Scale g_scale{};
 CustomMetaClass g_meta{};
 
 uint8_t g_edid[hdmi::kEdidBytes]{};
@@ -68,7 +79,31 @@ bool wait_vsync() noexcept {
     return false;
 }
 
+bool resize(uint32_t width, uint32_t height, uint32_t &stride) noexcept {
+    const uint32_t shown = g_vop.rd32(kWinShown), bytes = (width * 4u + 63u) & ~63u;
+    vop::Scale next{};
+    if (static_cast<uint64_t>(bytes) * height > g_frame_bytes ||
+        !vop::scale(width, height, (shown & 0x1fffu) + 1u, (shown >> 16 & 0x1fffu) + 1u, next))
+        return false;
+    g_scale = next;
+    g_size = (height - 1u) << 16 | (width - 1u);
+    g_words = bytes / 4u;
+    g_resized = true;
+    stride = bytes;
+    klog("[MALUM-RKDISP] desktop of %ux%u, shown in %ux%u\n", width, height, (shown & 0x1fffu) + 1u,
+         (shown >> 16 & 0x1fffu) + 1u);
+    return true;
+}
+
 void flip(uint32_t index) noexcept {
+    if (g_resized) { /* all of it takes effect together, at the next frame */
+        g_resized = false;
+        g_vop.wr32(kWinCtrl, (g_vop.rd32(kWinCtrl) & ~vop::kRegionMask) | g_scale.region);
+        g_vop.wr32(kWinStride, (g_vop.rd32(kWinStride) & 0xffff0000u) | g_words);
+        g_vop.wr32(kWinSize, g_size);
+        g_vop.wr32(kWinScale, g_scale.control);
+        g_vop.wr32(kWinFactors, g_scale.factors);
+    }
     g_vop.wr32(kWinAddress, g_base + index * g_frame_bytes);
     g_vop.wr32(kCfgDone, kCommitVp0);
 }
@@ -102,6 +137,7 @@ void watch_monitor(void *) noexcept {
         was = now;
         if (!now) {
             klog("[MALUM-RKDISP] monitor unplugged\n");
+            hdmi_audio::invalidate_link(0u);
             continue;
         }
         uint8_t edid[hdmi::kEdidBytes];
@@ -110,6 +146,7 @@ void watch_monitor(void *) noexcept {
         for (uint32_t i = 0u; i < bytes; ++i)
             same = same && edid[i] == g_edid[i];
         klog("[MALUM-RKDISP] %s monitor plugged in\n", same ? "the same" : "another");
+        hdmi_audio::sink_ready(0u, edid, bytes, 0u);
         if (same) continue;
         mem_copy(g_edid, edid, sizeof(edid));
         g_edid_bytes = bytes;
@@ -175,6 +212,7 @@ bool register_rk3588_display(uint64_t vop, uint64_t frames) noexcept {
               2ULL * g_frame_bytes <= kFramesBytes;
         if (two) {
             g_base = static_cast<uint32_t>(frames);
+            g_frame_bytes = static_cast<uint32_t>(kFramesBytes / 2u); /* room for a larger desktop */
         } else {
             klog("[MALUM-RKDISP] malum_vop_fb=0x%llx is not usable\n",
                  static_cast<unsigned long long>(frames));
@@ -199,6 +237,10 @@ bool register_rk3588_display(uint64_t vop, uint64_t frames) noexcept {
 
     const bool monitor = hdmi::start();
     if (monitor) g_edid_bytes = hdmi::read_edid(g_edid);
+    if (monitor && hdmi::connected())
+        hdmi_audio::capture_boot_sink(0u, g_edid, g_edid_bytes, 0u, nullptr);
+    else
+        hdmi_audio::invalidate_link(0u);
     iomfb::Scanout &so = g_scanout;
     describe_monitor(so);
     const uint32_t h_total = g_vop.rd32(kVp0HTotal) >> 16 & 0x1fffu,
@@ -221,6 +263,10 @@ bool register_rk3588_display(uint64_t vop, uint64_t frames) noexcept {
     so.double_buffered = two;
     so.threaded = true;
     so.flip = flip;
+    uint32_t scaled = 1u;
+    (void)kpi_PE_parse_boot_argn("malum_scaled", &scaled, sizeof(scaled));
+    so.resize = two && scaled != 0u ? resize : nullptr;
+    so.hidpi_modes = so.resize != nullptr;
     so.wait_vsync = wait_vsync;
     so.lock = kpi_IOLockAlloc();
     so.refresh_mhz = refresh >= 23000u && refresh <= 240000u ? refresh : 60000u;

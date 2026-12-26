@@ -53,10 +53,59 @@ struct rk_state {
     uint64_t area_phys = 0u;
     uint32_t gpll_hz = 0u;
     bool prepared = false, owned = false, quiesced = false;
+    bool to_monitor = false; /* the present stream */
+    uint64_t stream_key = 0u;
     hw_stream_info info = {};
 };
 rk_state g{};
-calc::lpcm_caps g_caps{};
+
+/* What the monitor takes. The display driver writes it when one comes or goes, the engine's work loop reads it: into the one of
+ * the two places that is not in use. */
+struct Sink {
+    calc::lpcm_caps caps; /* of the jack alone when the monitor takes no sound */
+    bool sound;           /* the monitor has some */
+    uint64_t key;         /* of its EDID */
+    char name[14];
+};
+Sink g_sinks[2]{};
+uint32_t g_sink = 0u;
+
+const Sink &sink() noexcept {
+    return g_sinks[__atomic_load_n(&g_sink, __ATOMIC_ACQUIRE)];
+}
+
+/* "Basic audio" of CTA-861, which all sinks take that take any, and more exact words: both are in the reach of the jack too. */
+void add_basic(calc::lpcm_caps &caps) noexcept {
+    calc::add_lpcm(caps, 1u << 3 | 1u, 0x07u, 0x07u);
+}
+
+/* Without an EDID the boot-arg malum_hdmi_audio=1 stands for a monitor with speakers. */
+void set_sink(bool there, const uint8_t *edid, size_t length) noexcept {
+    const uint32_t next = __atomic_load_n(&g_sink, __ATOMIC_RELAXED) ^ 1u;
+    Sink &s = g_sinks[next];
+    s = {};
+    if (there && length != 0u) {
+        s.caps = calc::parse_edid_lpcm(edid, length);
+        (void)calc::edid_monitor_name(edid, length, s.name, sizeof(s.name));
+        s.key = calc::edid_hash(edid, length);
+        s.sound = calc::format_rates(s.caps, calc::kPcmFormats[0], calc::kUnprovenWide) != 0u;
+    } else {
+        s.sound = there;
+    }
+    s.key |= 1u;
+    if (!s.sound || length == 0u) {
+        s.caps = {};
+        add_basic(s.caps);
+    }
+    __atomic_store_n(&g_sink, next, __ATOMIC_RELEASE);
+    klog("[MALUM-AUDIO] monitor %s: %s\n", there ? s.name[0] ? s.name : "without a name" : "unplugged",
+         s.sound ? "takes sound" : "no sound");
+}
+
+/* The monitor takes sound, and the picture's three clocks are on */
+bool monitor_ready() noexcept {
+    return g.prepared && sink().sound && (g.hdmi.rd32(kClockStatus) & 0x3fu) == 0x15u;
+}
 
 void cru_set(uint32_t reg, uint32_t mask, uint32_t value) noexcept {
     g.cru.wr32(reg, mask << 16 | value);
@@ -117,10 +166,16 @@ bool enabled() noexcept {
     return kpi_PE_parse_boot_argn("malum_hdmi_audio", &on, sizeof(on)) && on == 1u;
 }
 
-/* The display driver knows one fixed mode and no monitor, so nothing calls these on the RK3588. */
-void capture_boot_sink(uint32_t, const uint8_t *, size_t, uint32_t, const char *) noexcept {}
-void invalidate_link(uint32_t) noexcept {}
-void sink_ready(uint32_t, const uint8_t *, size_t, uint32_t) noexcept {}
+/* display_rk3588.cpp calls these: at the start, when the monitor is unplugged, and when one is plugged in. */
+void capture_boot_sink(uint32_t, const uint8_t *edid, size_t length, uint32_t, const char *) noexcept {
+    if (enabled()) set_sink(true, edid, length);
+}
+void invalidate_link(uint32_t) noexcept {
+    if (enabled()) set_sink(false, nullptr, 0u);
+}
+void sink_ready(uint32_t, const uint8_t *edid, size_t length, uint32_t) noexcept {
+    if (enabled()) set_sink(true, edid, length);
+}
 
 bool hw_prepare() noexcept {
     uint64_t area = 0u;
@@ -137,9 +192,6 @@ bool hw_prepare() noexcept {
              g.hdmi.rd32(0u), g.gpll_hz);
         return false;
     }
-    /* Every sink that takes audio at all takes this ("basic audio" of CTA-861). The EDID is not read, so the boot-arg
-     * malum_hdmi_audio=1 stands for a monitor with speakers. */
-    calc::add_lpcm(g_caps, 1u << 3 | 1u, 0x07u, 0x07u);
     g.info.tmds_hz = display::hdmi::g_pixel_khz * 1000ull;
     g.dma.request = kDmaRequest;
     g.prepared = true;
@@ -178,7 +230,9 @@ int32_t hw_start_stream(uint32_t rate_hz, resume_frame_fn resume, void *ctx) noe
     cru_set(kResetI2s, kResetI2sBits, 0u);
     kpi_IODelay(5u);
     set_format(g.i2s, kMclkPerFrame);
-    set_transmitter(rate_hz, *rate);
+    g.to_monitor = monitor_ready();
+    g.stream_key = hw_sink_key();
+    if (g.to_monitor) set_transmitter(rate_hz, *rate);
     g.i2s.wr32(kDmacr, kTxWatermark | kTxDma);
     const uint32_t start = (resume ? resume(ctx) : 0u) % kRingFrames * kBytesPerFrame;
     const auto ring = static_cast<uint32_t>(g.area_phys);
@@ -207,7 +261,7 @@ int32_t hw_stop_stream() noexcept {
         g.i2s.wr32(kDmacr, kTxWatermark);
         g.i2s.wr32(kXfer, 0u);
         /* the clock and its packets stay on, so that the sink does not lose its lock between two sounds */
-        g.hdmi.wr32(kPacketEnable, g.hdmi.rd32(kPacketEnable) & ~kPacketSamples);
+        if (g.to_monitor) g.hdmi.wr32(kPacketEnable, g.hdmi.rd32(kPacketEnable) & ~kPacketSamples);
         g.owned = false;
     }
     return stopped ? kIOReturnSuccess : kIOReturnIOError;
@@ -223,14 +277,15 @@ bool hw_unusable() noexcept {
     return g.dma.stuck || __atomic_load_n(&g.quiesced, __ATOMIC_ACQUIRE);
 }
 bool hw_link_ready() noexcept {
-    return g.prepared && (g.hdmi.rd32(kClockStatus) & 0x3fu) == 0x15u; /* the picture's three clocks are on */
+    return g.prepared && (monitor_ready() || jack::ready());
 }
 bool hw_stream_link_ok() noexcept { /* the engine asks each 10 ms while it plays */
     jack::tick();
-    return hw_link_ready();
+    return hw_link_ready() &&
+           hw_sink_key() == g.stream_key; /* else it starts anew, for another set of outputs */
 }
 uint64_t hw_sink_key() noexcept {
-    return hw_link_ready() ? 1u : 0u;
+    return monitor_ready() ? sink().key : jack::ready() ? 2u : 0u; /* keys of monitors are odd */
 }
 
 uint32_t hw_take_mai_errors() noexcept {
@@ -294,10 +349,10 @@ volatile uint64_t *hw_ring_base() noexcept {
     return reinterpret_cast<volatile uint64_t *>(g.area);
 }
 const char *hw_sink_name() noexcept {
-    return "HDMI";
+    return !sink().sound ? "Headphones" : sink().name[0] ? sink().name : "HDMI";
 }
 const calc::lpcm_caps &hw_sink_caps() noexcept {
-    return g_caps;
+    return sink().caps;
 }
 uint32_t hw_thr_override() noexcept {
     return 0u;

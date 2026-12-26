@@ -23,9 +23,12 @@ struct Scanout {
     uint32_t width;
     uint32_t height;
     uint32_t stride;      /* bytes per row */
-    uint32_t frame_bytes; /* stride * height */
+    uint32_t frame_bytes; /* stride * height, or more with resize */
     bool double_buffered; /* a second frame follows the first; flip() selects which one scans out */
     void (*flip)(uint32_t index) noexcept;
+    /* The display controller scales the picture to the monitor: from the next flip() on it has this size. Sets `stride`, in
+     * bytes. False: it cannot. Null: it never can. Frames are frame_bytes apart in any case. */
+    bool (*resize)(uint32_t width, uint32_t height, uint32_t &stride) noexcept;
     /* blocks until the next vertical blank; null: pace by the clock */
     bool (*wait_vsync)() noexcept;
     /* null: the output stays on */

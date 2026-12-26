@@ -165,6 +165,10 @@ void prepare(uint32_t gpll_hz) noexcept {
          g.ready ? "ES8388 at I2C 7, plays what HDMI plays" : "the codec does not answer");
 }
 
+bool ready() noexcept {
+    return g.ready;
+}
+
 void start(uint32_t rate_hz, uint32_t ring, uint32_t ring_bytes, uint32_t start, uintptr_t code,
            uint32_t code_phys) noexcept {
     uint32_t m = 0u, n = 0u;

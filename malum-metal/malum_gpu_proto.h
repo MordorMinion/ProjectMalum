@@ -61,6 +61,8 @@ enum {
 #define MG_RING "/private/tmp/malum-gpu.ring"
 #define MG_RING_DATA 0x4000u
 #define MG_RING_SIZE (32u << 20)
+/* The longest one: a texture of 8192 x 8192 with 4 bytes a pixel, or half of that with 8, and its smaller levels */
+#define MG_MAX_MESSAGE (344u << 20)
 struct mg_ring {
     uint64_t head; /* bytes written so far, by the client */
     uint8_t pad1[120];

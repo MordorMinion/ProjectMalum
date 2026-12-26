@@ -647,6 +647,18 @@ void wait_frame() noexcept {
     }
 }
 
+/* Draw in the size of the picture, if the display controller can stretch that. */
+void fit_output() noexcept {
+    if (!g_out.resize || !g_out.double_buffered || !g_l0 ||
+        (g_l0->width == g_out.width && g_l0->height == g_out.height))
+        return;
+    uint32_t stride = 0u;
+    if (!g_out.resize(g_l0->width, g_l0->height, stride)) return;
+    g_out.width = g_l0->width;
+    g_out.height = g_l0->height;
+    g_out.stride = stride;
+}
+
 /* What the swaps have changed since the last picture. Like everything about swaps it belongs to the work loop's gate,
  * except while g_showing, when it is the display thread's. */
 bool g_full = false, g_cursor = false;
@@ -657,6 +669,7 @@ void take_swap(void *req) noexcept {
     if (updates & 1u) {
         if (IOSurface *s = at<IOSurface *>(req, off::kLayer0Surface)) {
             set_layer0(s);
+            fit_output();
             g_full = true;
         }
     }
@@ -1126,8 +1139,12 @@ void publish_attributes(void *self) noexcept {
     prop(self, "Transport", transport);
 
     const uint32_t base_id = kTimingId + 32u * (g_mode_list_gen & 7u);
-    g_modes.build(g_out.width, g_out.height, g_out.refresh_mhz, g_has_edid ? g_edid : nullptr,
-                  g_out.hidpi_modes, base_id);
+    if (g_out.resize)
+        g_modes.build_scaled(g_out.width, g_out.height, g_out.refresh_mhz, g_has_edid ? g_edid : nullptr,
+                             base_id);
+    else
+        g_modes.build(g_out.width, g_out.height, g_out.refresh_mhz, g_has_edid ? g_edid : nullptr,
+                      g_out.hidpi_modes, base_id);
     g_logical_w = g_out.width;
     g_logical_h = g_out.height;
 

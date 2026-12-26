@@ -7,6 +7,7 @@ the result into [bringup-log.md](bringup-log.md).
 
 - [ ] Pull the HDMI cable of the monitor while macOS runs and plug it in again: the same picture, all windows in their places.
 - [ ] Plug in a different monitor while macOS runs: a picture if it takes the present mode; its name in System Settings, Displays.
+- [ ] System Settings, Displays: other resolutions (Show all resolutions), and back.
 - [ ] Restart with that monitor: its preferred resolution (up to 340 MHz, about 3440x1440 at 60 Hz; a 4K monitor gets less).
 - [ ] Sound over HDMI, on a monitor or television with speakers.
 
