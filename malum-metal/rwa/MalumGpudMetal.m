@@ -5375,6 +5375,9 @@ static int malum_gpu_present(MalumV3DMTLTexture *tex, uint32_t epoch) {
                 memcpy((uint8_t *)tex->_contents + (size_t)y * tex->_pitch + (size_t)r.x * bpp,
                        gGpuFb + (size_t)y * MG_FB_STRIDE + (size_t)r.x * bpp, (size_t)(x1 - r.x) * bpp);
         ok = 1;
+        /* The GPU has drawn into the surface itself: its seed tells the kernel that there is something new to show. */
+        if (tex->_iosurface && IOSurfaceLock(tex->_iosurface, 0u, NULL) == 0)
+            IOSurfaceUnlock(tex->_iosurface, 0u, NULL);
         if (((++gGpuStat[2]) % 20) == 1) {
             char b[160];
             snprintf(b, sizeof b, "gpu present #%u rect %u,%u %ux%u draws %u ok %u refused %u texsent %u",
