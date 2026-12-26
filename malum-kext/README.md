@@ -155,7 +155,7 @@ configure each device. `malum_quiesce`, `malum_pacrw`, `malum_trapstat` and `mal
 
 | Argument | Default | Effect |
 |---|---|---|
-| `malum_epoch` | none | Seconds since 1970 at boot, for boards without an RTC driver. Without it macOS starts in 1970, before every certificate is valid. |
+| `malum_epoch` | none | Seconds since 1970 at boot, for boards without an RTC driver. Without it macOS starts in 1970, before every certificate is valid, and only after a minute in which XNU waits for a clock. The date on which the image was made will do. |
 | `malum_eth_bar` | none | Address of the registers (BAR2) of an RTL8125B Ethernet controller that the bootloader left configured, for `en0`. On the Orange Pi 5 Plus U-Boot's `pci enum` puts the two at `0xf4300000` and `0xf3300000`. |
 | `malum_eth_bar2` | none | The same for a second controller (`en1`). |
 | `malum_nvme_bar` | none | Address of the registers (BAR0) of an NVMe controller that the bootloader left configured, e.g. by U-Boot's `pci enum; nvme scan`. |

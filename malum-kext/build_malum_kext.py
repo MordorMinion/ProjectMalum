@@ -52,6 +52,9 @@ KEXT_RW2_MAX = 0x3cc0
 HOST_KEXT = "com.apple.driver.FairPlayIOKit"
 HOOK_BL_VA = 0xfffffe000a474e8c
 HOOK_EXPECTED_INSN = 0x940d1847  # bl 0xfffffe000a7bafa8 (_IOFindBSDRoot)
+# Earlier in bsd_init, --nvme-only: XNU waits here for a clock, 30 seconds twice, so the one of rtc_boot.cpp has to be there
+TIME_BL_VA = 0xfffffe000a474b44
+TIME_VA = 0xfffffe000a6cf2e8  # IOKitInitializeTime
 BRK_DEAD_INSN = 0xd429a980  # brk #0x4d4c
 # inject_el1_shim.py replaces halt_all_cpus(reboot) with this. It never returns, and the 9 words after it are
 # the rest of the original function, so there is room for a call in front of it.
@@ -374,6 +377,15 @@ def enc_b(pc: int, target: int) -> int:
     return 0x14000000 | (delta & 0x3ffffff)
 
 
+def hook_initialize_time(kc: bytearray, target: int) -> None:
+    """bsd_init calls `target`, which calls IOKitInitializeTime itself."""
+    off = TIME_BL_VA - VIRT_BASE
+    found = struct.unpack_from("<I", kc, off)[0]
+    if found not in (enc_bl(TIME_BL_VA, TIME_VA), enc_bl(TIME_BL_VA, target)):
+        raise RuntimeError(f"Unexpected instruction at {TIME_BL_VA:#x}: {found:#010x}")
+    struct.pack_into("<I", kc, off, enc_bl(TIME_BL_VA, target))
+
+
 def hook_halt(kc: bytearray, hook_va: int, virt_base: int = VIRT_BASE) -> int | None:
     """Make the shim's halt_all_cpus call hook_va(reboot) before it asks PSCI for the power-off or reset.
 
@@ -455,6 +467,7 @@ def generate_linker_script(
 INCLUDE "{kpi_ld_path}"
 ENTRY(malum_pi5_before_find_bsd_root)
 malum_addon_slot = {ADDON_SLOT_VA:#x};
+kpi_IOKitInitializeTime = {TIME_VA:#x};
 SECTIONS {{
   . = {ro_va:#x};
   _ro_end = .;
@@ -491,6 +504,7 @@ SECTIONS {{
 INCLUDE "{kpi_ld_path}"
 ENTRY(malum_pi5_before_find_bsd_root)
 malum_addon_slot = {ADDON_SLOT_VA:#x};
+kpi_IOKitInitializeTime = {TIME_VA:#x};
 SECTIONS {{
   . = {ro_va:#x};
   .rodata : ALIGN(16) {{
@@ -799,6 +813,9 @@ def main() -> None:
     if cur_insn not in (HOOK_EXPECTED_INSN, new_insn) and not cur_is_kext_bl:
         raise RuntimeError(f"Unexpected instruction at {HOOK_BL_VA:#x}: {cur_insn:#010x}")
     struct.pack_into("<I", kc, hook_off, new_insn)
+
+    if args.nvme_only:
+        hook_initialize_time(kc, syms["malum_before_initialize_time"])
 
     import gen_vma2_kpi
 

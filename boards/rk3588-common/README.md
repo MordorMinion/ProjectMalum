@@ -34,7 +34,7 @@ with synthetic payloads.
 
 Run M1 (`bringup/hello-el2`) first: its memory report goes into `--reserved`.
 
-1. Copy the image to a partition U-Boot can read and open the serial console at 1,500,000 baud with logging.
+1. Copy the image to a partition U-Boot can read (from the SSD it takes 0.2 s, from an SD card 7) and open the serial console at 1,500,000 baud with logging.
 2. At the U-Boot prompt, check the load address. The image must lie entirely below `0x3ff80000` (or at or
    above the end of kernel memory, `0xeef04000`); stage 1 refuses to run otherwise:
 

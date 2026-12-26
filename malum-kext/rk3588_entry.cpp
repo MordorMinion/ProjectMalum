@@ -29,9 +29,11 @@ uint64_t arg(const char *name) noexcept {
 
 } // namespace
 
-void start_drivers() noexcept {
+void start_clock() noexcept {
     if (const uint64_t epoch = arg("malum_epoch")) (void)rtc::register_boot_clock(epoch);
+}
 
+void start_drivers() noexcept {
     if (const uint64_t bar = arg("malum_nvme_bar")) {
         if (nvme::register_nvme_at(bar)) udelay(300000u);
     }

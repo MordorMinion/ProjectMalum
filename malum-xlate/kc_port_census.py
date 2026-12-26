@@ -124,6 +124,7 @@ SITES = [
     ("el2.cpu_ttep", 0xFFFFFE0007930000, "data", None, "malum_el2.c:265 (PA, flushed blind)"),
     # build_malum_kext.py
     ("kext.bl_IOFindBSDRoot", 0xFFFFFE000A474E8C, "code", [0x940D1847], "build_malum_kext.py:35 (BL word)"),
+    ("kext.bl_IOKitInitializeTime", 0xFFFFFE000A474B44, "code", [0x940969E9], "build_malum_kext.py TIME_BL_VA (BL word)"),
 ]
 
 # ---------------------------------------------------------------- Mach-O helpers

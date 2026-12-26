@@ -7,5 +7,7 @@ namespace malum::rk3588 {
  * address in its boot-arg: malum_nvme_bar, malum_eth_bar, malum_eth_bar2, malum_xhci_bar, malum_xhci_bar2, malum_vop
  * and malum_mali_mem. */
 void start_drivers() noexcept;
+/* Before that, when the kernel sets its calendar: the clock that starts with malum_epoch */
+void start_clock() noexcept;
 
 } // namespace malum::rk3588

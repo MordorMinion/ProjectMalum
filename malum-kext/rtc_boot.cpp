@@ -96,7 +96,7 @@ bool register_boot_clock(uint64_t epoch) noexcept {
     kpi_IORegistryEntry_setName(svc, "MalumBootRTC", nullptr);
 
     /* The uptime counts from the board's reset, not from the loader's date, so the date is taken as now: the
-     * clock is behind by the time the kernel needed to get here, about a minute, and never ahead. */
+     * clock is behind by the time the kernel needed to get here, and never ahead. */
     set_calendar(epoch, 0u);
     kpi_IOService_start(svc, resources);
     kpi_IOService_registerService(svc, 0u);

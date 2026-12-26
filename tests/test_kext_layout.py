@@ -77,6 +77,26 @@ def _load_shim_mod():
     return mod
 
 
+class TestInitializeTimeHook(unittest.TestCase):
+    """The clock has to be there before bsd_init calls IOKitInitializeTime, which waits a minute for one."""
+
+    def test_call_is_replaced_once_and_nothing_else(self):
+        m = _load_build_mod()
+        off = m.TIME_BL_VA - m.VIRT_BASE
+        kc = bytearray(off + 64)
+        struct.pack_into("<I", kc, off, 0x940969E9)  # the word in 26B131
+        before = bytes(kc)
+        for target in (m.KEXT_RX_VA + 0x40, m.KEXT_RX_VA + 0x40):
+            m.hook_initialize_time(kc, target)
+            word = struct.unpack_from("<I", kc, off)[0]
+            self.assertEqual(word >> 26, 0x25)
+            offset = (word & 0x3FFFFFF) - ((word & 0x2000000) << 1)
+            self.assertEqual(m.TIME_BL_VA + 4 * offset, target)
+            self.assertEqual((kc[:off], kc[off + 4:]), (before[:off], before[off + 4:]))
+        with self.assertRaises(RuntimeError):
+            m.hook_initialize_time(bytearray(len(kc)), m.KEXT_RX_VA)
+
+
 class TestHaltHook(unittest.TestCase):
     """The kext must be called before the shim's halt_all_cpus powers the Pi off."""
 

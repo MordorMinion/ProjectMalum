@@ -90,6 +90,12 @@ __asm__(".text\n"
         "  ret\n");
 
 #ifdef MALUM_NVME_ONLY
+/* In place of bsd_init's call of IOKitInitializeTime, which waits half a minute for a clock, twice. */
+extern "C" __attribute__((section(".text.malum_hooks"), used)) void malum_before_initialize_time() {
+    malum::rk3588::start_clock();
+    kpi_IOKitInitializeTime();
+}
+
 extern "C" int malum_pi5_before_find_bsd_root(char *rootName, unsigned int rootNameSize, uint32_t *rootDev,
                                               uint32_t *flags) {
     static bool s_initialized = false;

@@ -1,0 +1,75 @@
+U-Boot v2026.10: a start without waiting
+
+Apply with patch -p1 after the three others here. `rkusb` starts the USB host controllers, which macOS needs, and leaves
+the search for devices to macOS: `usb start` takes 6.4 s for it. `rkhdmi` counts frames for a tenth of a second. The
+boot command that goes with it, with the kernel on the SSD (412 MiB/s, the SD card has 11) and the card as a second try;
+CONFIG_BOOTDELAY=0 is for a U-Boot that another one with a delay has started:
+
+  pci enum; nvme scan; rkusb; rkfan 40; rkcpu 2400 95 1000 || rkcpu 1608 95; rkcpu l3 1608 850;
+  regulator dev vdd_gpu_s0 && regulator value 800000; rkhdmi;
+  if load nvme 0:1 0x61000000 mali_csffw.bin && load nvme 0:1 0x2000000 malum-gpu.img; then go 0x2000000; fi;
+  if load mmc 1:1 0x61000000 mali_csffw.bin && load mmc 1:1 0x2000000 malum-gpu.img; then go 0x2000000; fi
+
+Without `dhcp` in it the RTL8125 keeps its own MAC address; U-Boot writes another one into it.
+
+diff -urN a/arch/arm/mach-rockchip/rk3588/Makefile b/arch/arm/mach-rockchip/rk3588/Makefile
+--- a/arch/arm/mach-rockchip/rk3588/Makefile
++++ b/arch/arm/mach-rockchip/rk3588/Makefile
+@@ -10,4 +10,5 @@
+ ifndef CONFIG_XPL_BUILD
+ obj-y += hdmi_fb.o
+ obj-y += rkcpu.o
++obj-y += rkusb.o
+ endif
+diff -urN a/arch/arm/mach-rockchip/rk3588/hdmi_fb.c b/arch/arm/mach-rockchip/rk3588/hdmi_fb.c
+--- a/arch/arm/mach-rockchip/rk3588/hdmi_fb.c
++++ b/arch/arm/mach-rockchip/rk3588/hdmi_fb.c
+@@ -258,13 +258,13 @@
+ 	writel(0xffffffff, VOP + 0xa4);
+ 	udelay(10);
+ 	start = get_timer(0);
+-	while (get_timer(start) < 1000)
++	while (get_timer(start) < 100)
+ 		if (readl(VOP + 0xac) & BIT(0)) {
+ 			writel(HI(BIT(0), BIT(0)), VOP + 0xa4);
+ 			frames++;
+ 			udelay(100);
+ 		}
+-	printf("PHY status %08x, frames in 1 s %u, VOP raw interrupts %08x\n",
++	printf("PHY status %08x, frames in 100 ms %u, VOP raw interrupts %08x\n",
+ 	       readl(PHY_GRF + 0x80), frames, readl(VOP + 0xac));
+ 	printf("HDMI CMU %08x, video %08x, monitor %08x %08x %08x %08x\n",
+ 	       readl(HDMI + 0xb0), readl(HDMI + 0x814), readl(HDMI + 0x884),
+diff -urN a/arch/arm/mach-rockchip/rk3588/rkusb.c b/arch/arm/mach-rockchip/rk3588/rkusb.c
+--- a/arch/arm/mach-rockchip/rk3588/rkusb.c
++++ b/arch/arm/mach-rockchip/rk3588/rkusb.c
+@@ -0,0 +1,29 @@
++// SPDX-License-Identifier: GPL-2.0+
++/*
++ * rkusb: start the USB host controllers, with their clocks, PHYs and supplies, for an operating system that finds the
++ * devices itself. `usb start` also searches every port, which takes six seconds.
++ */
++#include <command.h>
++#include <dm.h>
++#include <dm/device-internal.h>
++#include <stdio.h>
++
++static int do_rkusb(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
++{
++	struct udevice *bus;
++	struct uclass *uc;
++	int started = 0, failed = 0;
++
++	if (uclass_get(UCLASS_USB, &uc))
++		return CMD_RET_FAILURE;
++	uclass_foreach_dev(bus, uc) {
++		if (device_probe(bus))
++			failed++;
++		else
++			started++;
++	}
++	printf("%d USB controllers started, %d failed\n", started, failed);
++	return started ? CMD_RET_SUCCESS : CMD_RET_FAILURE;
++}
++
++U_BOOT_CMD(rkusb, 1, 0, do_rkusb, "start the USB controllers without looking for devices", "");

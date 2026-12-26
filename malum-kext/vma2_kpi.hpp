@@ -339,6 +339,7 @@ void kpi_IONVRAMController_ctor(malum::IOService *self, const malum::OSMetaClass
 void kpi_IONVRAMController_registerService(malum::IOService *self, malum::IOOptionBits options);
 bool kpi_IOService_terminate(malum::IOService *self, malum::IOOptionBits options);
 void kpi_clock_initialize_calendar(void);
+void kpi_IOKitInitializeTime(void); /* build_malum_kext.py: TIME_VA */
 malum::IORegistryEntry *kpi_IORegistryEntry_alloc(const malum::OSMetaClass *mc);
 bool kpi_IORegistryEntry_init(void *self, malum::OSDictionary *props);
 void kpi_IORegistryEntry_setName(void *self, const char *name, const malum::IORegistryPlane *plane);
