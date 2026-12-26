@@ -59,13 +59,12 @@ measured](docs/rk3588/performance.md)):
 
 ### To do
 
-- Find out why the games' own code takes longer in macOS than in Linux
-- Share the memory between processor and GPU as they need it. The split is fixed when the kernel image is made, and about 1.5 GB
-  that lie apart from the rest are not used at all
-- Start without an SD card, with the whole system on the M.2 drive. The RK3588 cannot start from NVMe by itself, so the
-  bootloader has to go into the board's SPI flash
-- The tests that need somebody at the board
-- The Radxa Rock 5B+, the second HDMI output, and the NPU
+- Find out why games are slower in macOS than in Linux
+- Share the memory between processor and GPU as they need it
+- Start without an SD card, with the whole system on the M.2 drive
+- The Radxa Rock 5B+, the second HDMI output, video decoding in hardware and the NPU
+
+[The whole list](docs/rk3588/todo.md), with known faults · [What needs somebody at the board](docs/rk3588/hands-on.md)
 
 <sub>Pictures of the board: Shenzhen Xunlong Software (Orange Pi), with this project's labels. Doom 3 is id Software's; its demo is
 not part of this repository.</sub>

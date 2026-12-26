@@ -48,14 +48,17 @@ What was not:
 - **SuperTuxKart with OpenGL**: more than half of the time of its main thread is `dynamic_cast`, with which the game looks at each
   object of the track for each picture: about 25 ms of it. In Linux a whole picture takes 13, so GCC's C++ library must be much
   quicker at that than Apple's. The driver is idle nine tenths of the time. The game's Vulkan renderer does not do that.
-- **SuperTuxKart with Vulkan**: 65 % of the main thread are the game's own code, 9 ms for a picture, and 6 in Linux. It walks
-  through thousands of small objects. The clock of the cores is the same, and so is the latency of all caches; beyond them macOS
-  has 125 ns and Linux 114, `malloc` with `free` 41 and 18 ns, a system call 390 and 200. The system does not make
-  code slower: a program that walks a tree of objects as a scene graph does, from the same source and compiler, takes the same time
-  on both (4375 objects 49 ns each in macOS and 58 in Linux; 15,818 objects 59 and 100, or 59 and 58 from one block of memory),
-  others take 0.1 % of a thread's time in macOS while the game runs, and the game's functions are optimised code. Beside the game
-  the walk through 15,818 objects took 131 ns on average and that through 110 took 53, which points to the 3 MB of L3 cache that
-  all cores share. The same beside the game in Linux has not been measured. Large pages are not the reason: Linux without them has 136 instead of 139 in Doom 3.
+- **SuperTuxKart with Vulkan** waits for its pictures. Its main thread needs 7.6 ms of processor time for each in macOS and 6.95
+  in Linux, over the whole race, and is busy for 56 and 73 % of the time. In macOS it waits for the GPU to be done with earlier
+  work (17 % of the time in a sampled run) and for `CAMetalLayer` to have a drawable again (14 %). In Linux the GPU is the limit,
+  too: with 400 and 600 MHz the game has 47 and 69 pictures a second, which is about 8.5 million cycles for each. In macOS a picture
+  takes 13.3 ms at 1000 MHz, so more has to be done for it there, or the GPU has gaps. Which of these is not known yet.
+  (An earlier version of this page said that the game's own code takes 9 ms instead of 6. That came from a sample of a few seconds.)
+- **The system does not make code slower.** A program that walks a tree of objects as a scene graph does, from the same source and
+  compiler, takes the same time on both: 4375 objects 49 ns each in macOS and 58 in Linux; 15,818 objects 59 and 100, or 59 and 58
+  from one block of memory. Beside SuperTuxKart the last pair becomes 94 and 78, as WindowServer and `malum_gpud` use the 3 MB of L3
+  cache more than Weston does. Others take 0.1 % of a thread's time in macOS while the game runs. Large pages are not the
+  reason either: Linux without them has 136 instead of 139 in Doom 3.
 - **Doom 3** was the game that waited for this port's driver, at 61 pictures a second. The driver lets a queue have only so much
   work on its way, and one picture of Doom 3 was more than that: the GPU ran out of work, 21 % of the main thread waited, and
   twice as much for OpenGL's queues made it 75. Views of textures and small buffers no longer wait for the command buffer
