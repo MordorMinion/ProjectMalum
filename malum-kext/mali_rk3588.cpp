@@ -17,6 +17,7 @@
 #include "mali_regs.hpp"
 #include "mali_state.hpp"
 #include "mali_surface.hpp"
+#include "mali_turns.hpp"
 #include "mali_uapi.h"
 #include "malum_platform.hpp"
 #include "vma2_kpi.hpp"
@@ -42,6 +43,7 @@ constexpr uint64_t kMaxUserRange = 1ULL << 47;
 
 IOLock *g_lock = nullptr;
 uint32_t g_work = 0u; /* attend() sleeps on its address */
+Turns g_turns;
 Block g_shared{};
 volatile GlobalInput *g_in = nullptr;
 volatile GlobalOutput *g_out = nullptr;
@@ -186,10 +188,13 @@ bool stream_view(const SlotView &slot, uint32_t queue, StreamView &view) noexcep
     return view.in && view.out;
 }
 
-void ring_slot(uint32_t slot) noexcept {
-    g_in->doorbell_req = (g_in->doorbell_req & ~(1u << slot)) | (~g_out->doorbell_ack & 1u << slot);
+void ring_slots(uint32_t slots) noexcept {
+    g_in->doorbell_req = (g_in->doorbell_req & ~slots) | (~g_out->doorbell_ack & slots);
     dsb_sy();
     g_gpu.wr32(doorbell(0u), 1u);
+}
+void ring_slot(uint32_t slot) noexcept {
+    ring_slots(1u << slot);
 }
 
 bool place_prepare(uint32_t index, const SlotView &view) noexcept {
@@ -256,9 +261,8 @@ bool group_start(uint32_t index, uint32_t slot) noexcept {
     view.in->allow_compute = args.compute_core_mask;
     view.in->allow_fragment = args.fragment_core_mask;
     view.in->allow_other = static_cast<uint32_t>(args.tiler_core_mask);
-    /* No two groups may have the same priority: the firmware then does not always go on with both. */
     view.in->endpoint_req = args.max_compute_cores | args.max_fragment_cores << 8 |
-                            args.max_tiler_cores << 16 | (15u - slot) << 28;
+                            args.max_tiler_cores << 16 | uint32_t{g_turns.priority[slot]} << 28;
     view.in->config = g->vm[group.vm].as;
     view.in->suspend = va + kSuspendOffset;
     view.in->protected_suspend = g->place[index].protect.va ? va + kProtectOffset : 0u;
@@ -613,43 +617,6 @@ IOReturn vm_destroy(uintptr_t owner, uint32_t handle) noexcept {
     return kIOReturnSuccess;
 }
 
-/* Who has the memory, when there is none left */
-void report_memory(uint64_t asked) noexcept {
-    static uint64_t told;
-    if (told != 0u && now_usec() - told < 5000000u) return;
-    told = now_usec();
-    klog("[MALUM-MALI] no memory for %llu KiB: %llu of %llu MiB free in %u pieces, %u closed buffers\n",
-         asked >> 10, pool_free(g_bo_pool) >> 20, (g_bo_pool.end - g_bo_pool.base) >> 20, g_bo_pool.count,
-         g->closed);
-    for (const Vm &vm : g->vm) {
-        uint64_t buffers = 0u, closed = 0u, heaps = 0u;
-        uint32_t count = 0u;
-        if (vm.owner <= kKernelOwner) continue;
-        for (const Bo &bo : g->bo) {
-            if (bo.owner != vm.owner || bo.import != 0u) continue;
-            ++count;
-            buffers += bo.size;
-            if (bo.closed) closed += bo.size;
-        }
-        for (const Heap &heap : g->heap)
-            if (heap.owner == vm.owner) heaps += uint64_t{heap.chunk_count} * heap.chunk_size;
-        if (buffers + heaps >= 16u << 20)
-            klog("[MALUM-MALI]  process %d: %u buffers with %llu MiB, of these closed %llu, heaps %llu MiB\n",
-                 vm.pid, count, buffers >> 20, closed >> 20, heaps >> 20);
-    }
-}
-
-/* The last part of the memory is for clients that do not have much yet: a program that takes all it can get must not leave
- * the desktop without any. */
-bool may_have(uintptr_t owner, uint64_t size) noexcept {
-    const uint64_t left = pool_free(g_bo_pool);
-    if (left >= kSpare && left - kSpare >= size) return true;
-    uint64_t has = 0u;
-    for (const Bo &bo : g->bo)
-        if (bo.owner == owner && bo.import == 0u) has += bo.size;
-    return has < (g_bo_pool.end - g_bo_pool.base) / 4u;
-}
-
 IOReturn bo_create(uintptr_t owner, mali_bo &args) noexcept {
     const platform::ScopedIoLock lock(g_lock);
     args.handle = may_have(owner, args.size) ? bo_alloc(owner, args.size, 0u) : 0u;
@@ -815,6 +782,28 @@ void report_stuck(uint32_t index) noexcept {
     }
 }
 
+/* attend() calls it about every millisecond while there is work, and stands still when there is none. */
+void take_turns() noexcept {
+    constexpr uint64_t kLongestTick = 3000u;
+    static uint64_t last;
+    const uint64_t now = now_usec(), tick = now - last < kLongestTick ? now - last : kLongestTick;
+    last = now;
+    uint32_t busy = 0u, asked = 0u;
+    SlotView view{};
+    for (uint32_t slot = 1u; slot < kSlots; ++slot)
+        if (g->slot[slot] != 0u && !group_idle(g->group[g->slot[slot] - 1u])) busy |= 1u << slot;
+    const uint32_t changed = g_turns.next(busy, static_cast<uint32_t>(tick)) & ~g->stuck_slots;
+    for (uint32_t slot = 1u; slot < kSlots; ++slot) {
+        if ((changed >> slot & 1u) == 0u || g->slot[slot] == 0u || !slot_view(slot, view)) continue;
+        view.in->endpoint_req = (view.in->endpoint_req & 0x0fffffffu) | uint32_t{g_turns.priority[slot]}
+                                                                            << 28;
+        dsb_sy();
+        view.in->req = (view.in->req & ~kReqEndpoints) | (~view.out->ack & kReqEndpoints);
+        asked |= 1u << slot;
+    }
+    if (asked != 0u) ring_slots(asked);
+}
+
 /* What Panthor does on interrupts and in its ticks, once per millisecond while there is work: groups that had to pause go on,
  * and requests are answered. A job that waits for more memory keeps the tiler, so all other programs wait with it. When its
  * own client had to ask for the answer, and got no processor time for that, a picture took longer than the client waits. */
@@ -831,6 +820,7 @@ void attend(void *) noexcept {
             answer_events(i);
             report_stuck(i);
         }
+        if (work) take_turns();
         if (!work) (void)kpi_IOLockSleep(g_lock, &g_work, 0u);
         kpi_IOLockUnlock(g_lock);
         kpi_IOSleep(1u);

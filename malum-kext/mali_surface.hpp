@@ -23,4 +23,9 @@ void surface_close(Surface &surface) noexcept;
 /* The physically contiguous piece at `offset` */
 bool surface_piece(const Surface &surface, uint64_t offset, uint64_t &pa, uint64_t &size) noexcept;
 
+/* MALI_SURFACE_WRITING and MALI_SURFACE_WAIT (mali_writing.hpp) for the program that calls. */
+IOReturn surface_writing(uintptr_t owner, uint32_t surface, bool begins) noexcept;
+IOReturn surface_wait(const uint32_t *surfaces, uint32_t count, uint32_t timeout_us) noexcept;
+void surface_writer_gone(uintptr_t owner) noexcept;
+
 } // namespace malum::mali

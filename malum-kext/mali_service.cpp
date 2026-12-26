@@ -3,6 +3,7 @@
  * that it made itself, and surfaces of its own process. */
 
 #include "mali_rk3588.hpp"
+#include "mali_surface.hpp"
 
 namespace malum::mali {
 
@@ -31,6 +32,7 @@ uintptr_t owner_of(const void *self) noexcept {
 }
 
 void client_dtor1(void *self) noexcept {
+    surface_writer_gone(owner_of(self));
     release_owner(owner_of(self));
     if (g_client_base_dtor) g_client_base_dtor(self);
 }
@@ -39,6 +41,7 @@ void client_dtor0(void *self) noexcept {
     kpi_IOFreeData(self, kClientSize);
 }
 IOReturn client_close(void *self) noexcept {
+    surface_writer_gone(owner_of(self));
     release_owner(owner_of(self));
     kpi_IOService_terminate(static_cast<IOService *>(self), 0u);
     return kIOReturnSuccess;
@@ -144,6 +147,17 @@ IOReturn client_method(void *self, uint32_t selector, IOExternalMethodArguments 
     }
     case MALI_HEAP_DESTROY:
         return input(args, handle) ? heap_destroy(owner, handle.handle) : kIOReturnBadArgument;
+    case MALI_SURFACE_WRITING: {
+        mali_surface_writing writing{};
+        return input(args, writing) ? surface_writing(owner, writing.surface, writing.begins != 0u)
+                                    : kIOReturnBadArgument;
+    }
+    case MALI_SURFACE_WAIT: {
+        mali_surface_wait wait{};
+        return input(args, wait) && wait.count <= MALI_MAX_SURFACES
+                   ? surface_wait(wait.surface, wait.count, wait.timeout_us)
+                   : kIOReturnBadArgument;
+    }
     default:
         return kIOReturnUnsupported;
     }

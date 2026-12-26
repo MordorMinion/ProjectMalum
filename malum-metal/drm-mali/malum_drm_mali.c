@@ -27,6 +27,7 @@
 #include "xf86drm.h"
 
 #define kIOReturnNotPermitted ((kern_return_t)0xe00002e2)
+#define kIOReturnTimeout ((kern_return_t)0xe00002d6)
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER; /* all tables; not held during a call or a wait */
 static io_connect_t g_conn;
@@ -47,6 +48,8 @@ static int to_errno(kern_return_t kr) {
         return EBUSY;
     case kIOReturnNotFound:
         return ENOENT;
+    case kIOReturnTimeout:
+        return ETIMEDOUT;
     case kIOReturnNotPrivileged:
     case kIOReturnNotPermitted:
         return EPERM;
@@ -642,6 +645,16 @@ void malum_drm_surface_owner(uint32_t pid) {
 }
 uint64_t malum_drm_surface_size(uint32_t handle) {
     return handle < MAX_BUFFERS ? atomic_load(&g_surface_size[handle]) : 0;
+}
+int malum_drm_surface_writing(uint32_t surface, int begins) {
+    const struct mali_surface_writing in = {surface, begins != 0};
+    return result(call(MALI_SURFACE_WRITING, &in, sizeof in, NULL, 0));
+}
+int malum_drm_surfaces_wait(const uint32_t *surfaces, unsigned count, unsigned timeout_us) {
+    struct mali_surface_wait in = {count, timeout_us, {0}};
+    if (count > MALI_MAX_SURFACES) return result(-EINVAL);
+    memcpy(in.surface, surfaces, count * sizeof *surfaces);
+    return result(call(MALI_SURFACE_WAIT, &in, sizeof in, NULL, 0));
 }
 /* Numbers that no IOSurface has */
 #define MEMORY_NUMBER 0x40000000

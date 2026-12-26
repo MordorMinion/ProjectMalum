@@ -1,4 +1,6 @@
 #include "mali_surface.hpp"
+#include "mali_writing.hpp"
+#include "malum_platform.hpp"
 
 namespace malum::mali {
 
@@ -84,6 +86,70 @@ void surface_close(Surface &surface) noexcept {
     kpi_OSObject_release(surface.surface ? reinterpret_cast<const OSObject *>(surface.surface)
                                          : reinterpret_cast<const OSObject *>(surface.memory));
     surface = {};
+}
+
+namespace {
+
+constexpr uint32_t kThreadUnint = 0u;
+constexpr uint32_t kLongestWaitUs = 100000u;
+constexpr IOReturn kIOReturnTimeout = static_cast<IOReturn>(0xe00002d6u); /* IOKit/IOReturn.h */
+Writing g_writing{};
+
+IOLock *writing_lock() noexcept {
+    static IOLock *lock = nullptr;
+    if (IOLock *have = __atomic_load_n(&lock, __ATOMIC_ACQUIRE)) return have;
+    IOLock *made = kpi_IOLockAlloc(), *none = nullptr;
+    if (!made || __atomic_compare_exchange_n(&lock, &none, made, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        return made;
+    kpi_IOLockFree(made);
+    return none;
+}
+
+/* May the program that calls use that surface? */
+bool has_surface(uint32_t id) noexcept {
+    IOSurfaceRoot *root = surface_root();
+    void *process = root ? kpi_proc_find(kpi_proc_selfpid()) : nullptr;
+    if (!process) return false;
+    IOSurface *surface = kpi_IOSurfaceRoot_lookupSurface(root, id, kpi_proc_task(process));
+    (void)kpi_proc_rele(process);
+    if (surface) kpi_OSObject_release(reinterpret_cast<const OSObject *>(surface));
+    return surface != nullptr;
+}
+
+} // namespace
+
+IOReturn surface_writing(uintptr_t owner, uint32_t surface, bool begins) noexcept {
+    IOLock *lock = writing_lock();
+    if (!lock) return kIOReturnNoMemory;
+    if (begins && !has_surface(surface)) return kIOReturnNotFound;
+    const platform::ScopedIoLock guard(lock);
+    if (begins) return g_writing.begin(owner, surface) ? kIOReturnSuccess : kIOReturnBusy;
+    if (!g_writing.end(owner, surface)) return kIOReturnNotFound;
+    kpi_IOLockWakeup(lock, &g_writing, false);
+    return kIOReturnSuccess;
+}
+
+IOReturn surface_wait(const uint32_t *surfaces, uint32_t count, uint32_t timeout_us) noexcept {
+    IOLock *lock = writing_lock();
+    if (!lock) return kIOReturnNoMemory;
+    uint64_t delta = 0u;
+    kpi_nanoseconds_to_absolutetime((timeout_us < kLongestWaitUs ? timeout_us : kLongestWaitUs) * 1000ull,
+                                    &delta);
+    const uint64_t deadline = kpi_mach_absolute_time() + delta;
+    const platform::ScopedIoLock guard(lock);
+    while (g_writing.any(surfaces, count)) {
+        if (kpi_mach_absolute_time() >= deadline) return kIOReturnTimeout;
+        (void)kpi_IOLockSleepDeadline(lock, &g_writing, deadline, kThreadUnint);
+    }
+    return kIOReturnSuccess;
+}
+
+void surface_writer_gone(uintptr_t owner) noexcept {
+    IOLock *lock = writing_lock();
+    if (!lock) return;
+    const platform::ScopedIoLock guard(lock);
+    g_writing.drop(owner);
+    kpi_IOLockWakeup(lock, &g_writing, false);
 }
 
 } // namespace malum::mali

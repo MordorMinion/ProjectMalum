@@ -36,6 +36,8 @@ enum mali_selector {
     MALI_HEAP_DESTROY,  /* in: mali_handle */
     MALI_BO_IMPORT,     /* in: mali_bo_import, out: mali_bo; mapped once and as a whole */
     MALI_BO_USER,       /* in: mali_bo_user, out: mali_bo; likewise */
+    MALI_SURFACE_WRITING, /* in: mali_surface_writing: the program's GPU work begins or ends to write to a surface */
+    MALI_SURFACE_WAIT, /* in: mali_surface_wait: until nobody writes to these; kIOReturnTimeout */
     MALI_SELECTOR_COUNT
 };
 
@@ -115,6 +117,17 @@ struct mali_heap_create {
 struct mali_heap {
     uint32_t handle, pad;
     uint64_t ctx_va, first_chunk_va;
+};
+
+#define MALI_MAX_SURFACES 32
+struct mali_surface_writing {
+    uint32_t surface; /* its number */
+    uint32_t
+        begins; /* 0: ends. Each beginning has one end; those of a program that is gone end by themselves. */
+};
+struct mali_surface_wait {
+    uint32_t count, timeout_us; /* 100 ms at most */
+    uint32_t surface[MALI_MAX_SURFACES];
 };
 
 #endif

@@ -3104,7 +3104,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     /* (softpipe: a later draw sampling what this wrote reads its texture tile cache, flushed
      * here as after a draw) */
     if (device->software)
-@@ -5922,11 +7052,32 @@
+@@ -5922,11 +7052,52 @@
      * and call it a result. rwa_finish is for a caller that wants to wait again, or to
      * wait for work dispatched through another pipeline of the same device.
      */
@@ -3135,10 +3135,30 @@ Why: programs other than WindowServer draw with this library too (../../programs
 +#endif
 +}
 +
++bool
++rwa_surface_wait(unsigned surface, unsigned timeout_us)
++{
++#if defined(GALLIUM_PANFROST) && defined(__APPLE__)
++   return malum_drm_surfaces_wait(&surface, 1, timeout_us) == 0;
++#else
++   return true;
++#endif
++}
++
++bool
++rwa_surface_writing(unsigned surface, bool begins)
++{
++#if defined(GALLIUM_PANFROST) && defined(__APPLE__)
++   return malum_drm_surface_writing(surface, begins) == 0;
++#else
++   return false;
++#endif
++}
++
  int
  rwa_finish(struct rwa_device *device, char *why, size_t why_size)
  {
-@@ -6076,8 +7227,8 @@
+@@ -6076,8 +7247,8 @@
   * larger of the two by far.
   */
  static void
@@ -3149,7 +3169,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  {
     unsigned min = UINT32_MAX, max = 0;
     for (unsigned i = 0; i < count; i++) {
-@@ -6091,12 +7242,14 @@
+@@ -6091,12 +7262,14 @@
           memcpy(&u, indices + (size_t)i * 4, sizeof(u));
           v = u;
        }
@@ -3165,7 +3185,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     *max_out = max;
  }
  
-@@ -6763,8 +7916,7 @@
+@@ -6763,8 +7936,7 @@
   * remembered, and src/metal_driver.m carries a _Static_assert per row against
   * those enumerators, so a disagreement between this table and Apple's header is a build
   * failure of the driver and not a wrong fetch on the phone. That SDK's enumeration ends
@@ -3175,7 +3195,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
   *
   * The mapping is one rule, as docs/air.md 3.1 says: Char/Short/Int and their unsigned
   * forms are R8/R16/R32 _SINT/_UINT of the same channel count, `...Normalized` is
-@@ -6843,6 +7995,10 @@
+@@ -6843,6 +8015,10 @@
     { 51, "MTLVertexFormatUShortNormalized", PIPE_FORMAT_R16_UNORM, AIR_ATTRIB_FLOAT, 2 },
     { 52, "MTLVertexFormatShortNormalized", PIPE_FORMAT_R16_SNORM, AIR_ATTRIB_FLOAT, 2 },
     { 53, "MTLVertexFormatHalf", PIPE_FORMAT_R16_FLOAT, AIR_ATTRIB_FLOAT, 2 },
@@ -3186,7 +3206,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  };
  
  static const struct rwa_vertex_format *
-@@ -6855,10 +8011,7 @@
+@@ -6855,10 +8031,7 @@
  }
  
  /* What a vertex format this library declines IS, so the refusal names it rather than
@@ -3198,7 +3218,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
   */
  static const char *
  vertex_format_refusal(unsigned f)
-@@ -6866,25 +8019,9 @@
+@@ -6866,25 +8039,9 @@
     switch (f) {
     case 0:
        return "MTLVertexFormatInvalid, which is what an unconfigured attribute holds";
@@ -3226,7 +3246,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     case 43: case 44:
        return "a gap in Apple's own MTLVertexFormat enumeration";
     default:
-@@ -6951,6 +8088,7 @@
+@@ -6951,6 +8108,7 @@
     unsigned stream_count;                    /* the highest of them plus one */
     unsigned stride[RWA_MAX_VERTEX_BUFFERS];  /* per buffer index, for the draw's bounds */
     unsigned per_vertex;                      /* which of them step per vertex */
@@ -3234,7 +3254,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     unsigned bytes[RWA_MAX_VERTEX_BUFFERS];   /* the largest element end in each */
  };
  
-@@ -7019,7 +8157,20 @@
+@@ -7019,7 +8177,20 @@
               d->format, vertex_format_refusal(d->format));
           return false;
        }
@@ -3256,7 +3276,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
           say(why, why_size, "vertex attribute %u of %s is %s, which wants %s components, "
                              "and %s delivers %s ones", a->index, vname,
               a->type_name ? a->type_name : (a->name ? a->name : "unnamed"),
-@@ -7033,10 +8184,10 @@
+@@ -7033,10 +8204,10 @@
         * maps but that hardware cannot fetch is a sentence here instead of an assertion
         * there.
         */
@@ -3269,7 +3289,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
           return false;
        }
        if (d->buffer_index >= RWA_MAX_VERTEX_BUFFERS) {
-@@ -7061,7 +8212,10 @@
+@@ -7061,7 +8232,10 @@
        unsigned rate = l->step_rate ? l->step_rate : 1;
        unsigned divisor = 0;
        unsigned stride = l->stride;
@@ -3280,7 +3300,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        if (!sf) {
           say(why, why_size, "buffer index %u of %s's vertex descriptor has step function "
                              "%u, which is not one of MTLVertexStepFunction's five",
-@@ -7105,7 +8259,9 @@
+@@ -7105,7 +8279,9 @@
                              "(4095)", d->buffer_index, vname, stride);
           return false;
        }
@@ -3291,7 +3311,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
           say(why, why_size, "buffer index %u of %s's vertex descriptor steps with %s and "
                              "has a stride of 0, so every vertex would read the same "
                              "element: that is what %s is for", d->buffer_index, vname,
-@@ -7121,7 +8277,7 @@
+@@ -7121,7 +8297,7 @@
        }
  
        out->element[loc] = (struct pipe_vertex_element){
@@ -3300,7 +3320,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
           .src_offset = (uint16_t)d->offset,
           .src_stride = stride,
           .vertex_buffer_index = d->buffer_index,
-@@ -7298,6 +8454,8 @@
+@@ -7298,6 +8474,8 @@
        d->vertex_attributes[i].function_constant =
           info_strdup(mem, s->vertex_attributes[i].function_constant);
     }
@@ -3309,7 +3329,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     d->argbuf_sets = s->num_argbuf_sets
        ? ralloc_memdup(mem, s->argbuf_sets, s->num_argbuf_sets * sizeof(*s->argbuf_sets)) : NULL;
     d->argbuf_values = s->num_argbuf_values
-@@ -7364,6 +8522,9 @@
+@@ -7364,6 +8542,9 @@
  
     struct rwa_render_shape shape;
  
@@ -3319,7 +3339,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     /* the fragment and (real) vertex texture slots and the samplers each stage declares
      * for itself, kept with the pipeline like rwa_compute's
      */
-@@ -7399,6 +8560,12 @@
+@@ -7399,6 +8580,12 @@
        void *cso;
     } rast_cache[8];
     unsigned rast_cached;
@@ -3332,7 +3352,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     bool rast_halfz, rast_multisample;   /* what the pipeline's own two were made with */
     struct pipe_resource *vbuf;        /* the full-screen quad, for the generated stage */
  
-@@ -8024,11 +9191,12 @@
+@@ -8024,11 +9211,12 @@
   * nothing above it moved) and rwa_render_info from 108 to 116 (8 bytes at offset 108).
   */
  static_assert(sizeof(struct rwa_color_blend) == 32 &&
@@ -3347,7 +3367,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
                "struct rwa_render_shape is not the shape metal_driver.m asserts: a field "
                "was added in the middle, or only one of the two copies was rebuilt");
  static_assert(sizeof(struct rwa_render_info) == 116 &&
-@@ -8577,9 +9745,13 @@
+@@ -8577,9 +9765,13 @@
        .fill_back = draw->fill_mode == 1 ? PIPE_POLYGON_MODE_LINE : PIPE_POLYGON_MODE_FILL,
        .depth_clip_near = !draw->depth_clamp, .depth_clip_far = !draw->depth_clamp,
        .depth_clamp = draw->depth_clamp != 0,
@@ -3362,7 +3382,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     if (draw->depth_bias != 0.0f || draw->depth_slope_scale != 0.0f) {
        /* Metal's bias is in the depth buffer's smallest steps, as Gallium's offset_units is
         * for a fixed-point depth buffer and twice it for a float one: freedreno and softpipe
-@@ -8611,6 +9783,96 @@
+@@ -8611,6 +9803,96 @@
     return cso;
  }
  
@@ -3459,7 +3479,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  unsigned
  rwa_render_patch_vertices(const struct rwa_render *render)
  {
-@@ -8619,6 +9881,26 @@
+@@ -8619,6 +9901,26 @@
     return air_tess_vertices(render->vinfo.tess_domain, tess_level());
  }
  
@@ -3486,7 +3506,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  struct rwa_render *
  rwa_render_create(struct rwa_device *device,
                    const void *vertex_bitcode, size_t vertex_size,
-@@ -8783,6 +10065,7 @@
+@@ -8783,6 +10085,7 @@
     render->device = device;
     render->mem_ctx = ralloc_context(NULL);
     render->shape = *shape;
@@ -3494,7 +3514,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  
     struct rwa_render_info out = { 0 };
  
-@@ -8935,6 +10218,18 @@
+@@ -8935,6 +10238,18 @@
        buffer_reach(vs, render->vertex_reach);
        render->generated_vertex = false;
        out.generated_vertex_stage = 0;
@@ -3513,7 +3533,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     } else {
        /* A vertex descriptor with no vertex function is refused rather than ignored. The
         * generated stage draws this library's own quad out of this library's own buffer
-@@ -8967,6 +10262,10 @@
+@@ -8967,6 +10282,10 @@
        out.generated_vertex_stage = 1;
     }
  
@@ -3524,7 +3544,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     double t_link = cost_now_ms();
     if (!render->generated_vertex &&
         !link_varyings(vs, &render->vinfo, fs, &render->finfo, why, why_size))
-@@ -9030,6 +10329,22 @@
+@@ -9030,6 +10349,22 @@
     if (!blend_state_from_metal(shape, device->screen, &blend, &out.blend_enabled_mask,
                                 &out.color_write_masks, why, why_size))
        goto fail;
@@ -3547,7 +3567,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     render->blend = device->pipe->create_blend_state(device->pipe, &blend);
     /* The pipeline's own depth/stencil state, and it is the ZEROED one on purpose: it is
      * what a draw gets when the caller passes no rwa_depth_stencil, which is Metal's
-@@ -9073,18 +10388,28 @@
+@@ -9073,18 +10408,28 @@
      */
     render->rast_halfz = zs_format != 0;
     render->rast_multisample = samples > 1;
@@ -3578,7 +3598,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     if (!render->blend || !render->dsa || !render->rast) {
        say(why, why_size, "%s would not make the fixed render state", rwa_device_name(device));
        goto fail;
-@@ -9252,6 +10577,8 @@
+@@ -9252,6 +10597,8 @@
        pipe->bind_vertex_elements_state(pipe, NULL);
        pipe->set_vertex_buffers(pipe, 0, NULL);
        pipe->delete_vertex_elements_state(pipe, render->velem);
@@ -3587,7 +3607,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     }
     if (render->vbuf)
        pipe_resource_reference(&render->vbuf, NULL);
-@@ -9284,8 +10611,12 @@
+@@ -9284,8 +10631,12 @@
  attachment_shape_fits(const struct rwa_texture *t, unsigned samples, const char *what,
                        char *why, size_t why_size)
  {
@@ -3601,7 +3621,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        say(why, why_size, "%s is a %s and a pass of %u sample%s per pixel renders into a %s",
            what, texture_type_name(t->shape.type), samples, samples == 1 ? "" : "s",
            texture_type_name(want_type));
-@@ -9301,6 +10632,18 @@
+@@ -9301,6 +10652,18 @@
     return true;
  }
  
@@ -3620,7 +3640,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  /* Probes for a GPU whose draws leave their target as it was (the Pi 5, 2026-12-08: the logo's
   * quad placed, the pixel under it 00000000). RWA_PROBE, read once: bit 0 counts the samples
   * each of the first 256 draws passes (rwa_probe_last_samples: none, the draw made no
-@@ -9353,9 +10696,9 @@
+@@ -9353,9 +10716,9 @@
     return probe_white_cso;
  }
  
@@ -3633,7 +3653,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  {
     struct rwa_device *device = render->device;
     struct pipe_context *pipe = device->pipe;
-@@ -9415,8 +10758,11 @@
+@@ -9415,8 +10778,11 @@
      * the draw at the bottom reads one field and not a flag plus a field.
      */
     unsigned index_size = 0, index_start = 0;
@@ -3645,7 +3665,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     if (!draw->index_buffer) {
        /* Metal's non-indexed forms have no baseVertex and no index type or offset to
         * give. A caller that filled one in asked for something -drawPrimitives: cannot
-@@ -9472,9 +10818,14 @@
+@@ -9472,9 +10838,14 @@
           return -1;
        }
        index_start = (unsigned)(draw->index_buffer_offset / index_size);
@@ -3663,7 +3683,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        /* The generated vertex stage's own quad has four corners and this library owns the
         * buffer they are in, so an index past it is not the application's mistake to make
         * -- it is a fetch outside a resource of ours, and both back ends answer one with
-@@ -9534,27 +10885,36 @@
+@@ -9534,27 +10905,36 @@
         * reads is the hardware's arithmetic over the base instance and the divisor, and a
         * bound computed from the wrong formula would refuse legal draws (air_metal.h).
         */
@@ -3706,7 +3726,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     /* Each colour attachment: a 2D texture, made as a render target, of the format the
      * pipeline was compiled for, and all the same size -- one render pass has one size.
      */
-@@ -9562,12 +10922,14 @@
+@@ -9562,12 +10942,14 @@
     unsigned w = 0, h = 0;
     for (unsigned i = 0; i < draw->color_count; i++) {
        struct rwa_texture *t = draw->color ? draw->color[i] : NULL;
@@ -3723,7 +3743,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        if (!attachment_shape_fits(t, samples, what, why, why_size))
           return -1;
        if (!(t->res->bind & PIPE_BIND_RENDER_TARGET)) {
-@@ -9584,12 +10946,8 @@
+@@ -9584,12 +10966,8 @@
        /* (the level's size: a pass into level n of a pyramid is that level's pixels) */
        unsigned level = draw->color_level ? draw->color_level[i] : 0;
        unsigned layer = draw->color_layer ? draw->color_layer[i] : 0;
@@ -3737,7 +3757,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        /* Attachments of different sizes are a pass over the smallest (Metal's render area, and
         * Gallium's framebuffer as GL's intersection): QuartzCore's variable_blur_downsample_frag
         * draws level n of the blur pyramid with a full-size second attachment beside it, and
-@@ -9625,8 +10983,10 @@
+@@ -9625,8 +11003,10 @@
                              "could be drawn into", t->format_name);
           return -1;
        }
@@ -3750,7 +3770,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        /* a depth-only pass is the depth attachment's size; otherwise the smallest, as above */
        w = draw->color_count == 0 ? tw : MIN2(w, tw);
        h = draw->color_count == 0 ? th : MIN2(h, th);
-@@ -9657,19 +11017,7 @@
+@@ -9657,19 +11037,7 @@
      * field left at zero that happens to mean "one sample" is a thing to be found out by
      * the next driver rather than by this comment.
      */
@@ -3771,7 +3791,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     pipe->set_framebuffer_state(pipe, &fb);
  
     /* The viewport, and now its z as well. Gallium's window depth is
-@@ -9722,12 +11070,15 @@
+@@ -9722,12 +11090,15 @@
                       (uint8_t)(draw->stencil_reference[1] & 0xff) } });
     void *rast = draw->scissor && render->rast_scissor ? render->rast_scissor : render->rast;
     if (draw->cull_mode || draw->winding || draw->fill_mode || draw->depth_clamp ||
@@ -3787,7 +3807,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     pipe->bind_vs_state(pipe, render->vs_cso);
     void *probe_fs = (probe_flags() & 2) ? probe_white_fs(device) : NULL;
     pipe->bind_fs_state(pipe, probe_fs ? probe_fs : render->fs_cso);
-@@ -9755,18 +11106,9 @@
+@@ -9755,18 +11126,9 @@
      * emits fetches for the inputs the shader has -- which is the ordinary case of a GL
      * program with more arrays enabled than it reads.
      *
@@ -3809,7 +3829,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
      */
     /*
      * The streams, when the stage fetches attributes: one pipe_vertex_buffer per slot
-@@ -9783,17 +11125,17 @@
+@@ -9783,17 +11145,17 @@
        nvb = MIN2(vst->stream_count, (unsigned)PIPE_MAX_ATTRIBS);
        for (unsigned k = 0; k < nvb; k++) {
           if (k == RWA_MAX_VERTEX_BUFFERS) {
@@ -3831,7 +3851,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     }
     /* Elements first, buffers second, which is the order p_context.h requires of a
      * frontend: "Frontends MUST call set_vertex_buffers after bind_vertex_elements_state
-@@ -9801,7 +11143,7 @@
+@@ -9801,7 +11163,7 @@
      * set_vertex_buffers rather than in draw_vbo. Neither driver here does, so the
      * other order worked; it worked by permission and not by contract.
      */
@@ -3840,7 +3860,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     pipe->set_vertex_buffers(pipe, nvb, vbs);
  
     struct rwa_bound fbound = { 0 }, vbound = { 0 };
-@@ -9814,8 +11156,8 @@
+@@ -9814,8 +11176,8 @@
        if (!(render->sw_fbfetch & (1u << i)) || !draw->color[i])
           continue;
        struct pipe_resource *src = draw->color[i]->res;
@@ -3851,7 +3871,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        struct pipe_resource tmpl = {
           .target = PIPE_TEXTURE_2D, .format = src->format,
           .width0 = u_minify(src->width0, level), .height0 = u_minify(src->height0, level),
-@@ -9906,11 +11248,18 @@
+@@ -9906,11 +11268,18 @@
     for (unsigned i = 0; i < 8 && i < draw->color_count; i++) {
        if (!fetch_views[i] || !((draw->clear_colors ? draw->clear_mask : draw->clear_color ? ~0u : 0) & (1u << i)))
           continue;
@@ -3871,7 +3891,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     {
        /*
         * The one call both forms go through, which is Gallium's shape and not two of
-@@ -9919,24 +11268,27 @@
+@@ -9919,24 +11288,27 @@
         * buffer's base), and `index_bias` is the base vertex. Nothing below is
         * conditional except what the index buffer itself provides.
         *
@@ -3905,7 +3925,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
           .count = draw->vertex_count,
           .index_bias = index_size ? draw->base_vertex : 0,
        };
-@@ -9949,6 +11301,10 @@
+@@ -9949,6 +11321,10 @@
           pipe->begin_query(pipe, probe_q);
        if (probe_p)
           pipe->begin_query(pipe, probe_p);
@@ -3916,7 +3936,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        pipe->draw_vbo(pipe, &info, 0, NULL, &sc, 1);
        if (probe_p) {
           union pipe_query_result r;
-@@ -9974,6 +11330,10 @@
+@@ -9974,6 +11350,10 @@
           pipe->flush(pipe, NULL, 0);
     }
  
@@ -3927,7 +3947,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     /* Waited for here, on the same grounds as a dispatch: a picture that was never drawn
      * must not read as a result, and this is the call that can say which draw did not
      * come back (docs/air.md section 5). A link error between the stages, which ir3 only
-@@ -9996,6 +11356,29 @@
+@@ -9996,6 +11376,29 @@
     return rc;
  }
  
@@ -3957,7 +3977,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  
  /* -- rwa_ir3_cost: the phone's compiler, run here (air_metal.h) ------------------------------ */
  
-@@ -10115,7 +11498,7 @@
+@@ -10115,7 +11518,7 @@
      * 15, so that what ir3 makes of the guard is measured too */
     const char *partial = getenv("RWA_COST_PARTIAL");
     if (partial && *partial == '1' && clone->info.stage == MESA_SHADER_COMPUTE) {
@@ -4073,7 +4093,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  struct rwa_texture *rwa_texture_from_surface(struct rwa_device *device,
  					     const struct rwa_texture_shape *shape,
  					     int surface_id, unsigned offset,
-@@ -679,8 +742,51 @@
+@@ -679,8 +742,57 @@
  			 const unsigned groups[3], const unsigned group_size[3],
  			 char *why, size_t why_size);
  
@@ -4085,6 +4105,12 @@ Why: programs other than WindowServer draw with this library too (../../programs
 + * off. It is where buffers over the caller's own memory are written back (rwa_buffer_sync), if not before. Returns
 + * false if this driver does not do it. */
 +bool rwa_before_submit(void (*call)(void));
++
++/* Project Malum: the GPU begins or ends to write to the IOSurface with that number, for the window server's drawing, which
++ * waits for the end. Returns false if nobody would wait. */
++bool rwa_surface_writing(unsigned surface, bool begins);
++/* Waits for it, as that drawing does: false if it did not end in time. */
++bool rwa_surface_wait(unsigned surface, unsigned timeout_us);
 +
  /* Wait for everything dispatched so far, with a real fence. 0, or -1 and a sentence. */
  int rwa_finish(struct rwa_device *device, char *why, size_t why_size);
@@ -4125,7 +4151,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  /* whether rwa_render_draw waits for each draw (default true; a driver that calls rwa_finish once a command buffer sets false) */
  void rwa_draw_wait(int wait);
  /* With RWA_PROBE's bit 0 set: the samples the last of the first 256 draws passed (all ones:
-@@ -773,6 +879,9 @@
+@@ -773,6 +885,9 @@
  				  * rwa_draw.vertex_streams are indexed by this */
  };
  
@@ -4135,7 +4161,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  struct rwa_vertex_layout {
  	unsigned stride;         /* bytes between one vertex's element and the next */
  	unsigned step_function;  /* MTLVertexStepFunction: Constant 0, PerVertex 1,
-@@ -963,9 +1072,41 @@
+@@ -963,9 +1078,41 @@
  	 */
  	struct rwa_color_blend color_blend[8];
  	unsigned color_blend_count;
@@ -4177,7 +4203,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
   * ONE THING ABOUT THE FOUR COUNTS BELOW, now that an argument buffer's members are
   * bindings of their own: they count the Gallium slots the stage READS, members included,
   * because that is what they have always meant and what a mismatch would be refused
-@@ -1333,6 +1474,7 @@
+@@ -1333,6 +1480,7 @@
  struct rwa_vertex_stream {
  	struct rwa_buffer *buffer;   /* NULL: nothing bound at this index */
  	size_t offset;               /* bytes, Metal's own `offset:` argument */
@@ -4185,7 +4211,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  };
  
  struct rwa_draw {
-@@ -1481,10 +1623,25 @@
+@@ -1481,10 +1629,25 @@
  	unsigned fill_mode;
  	unsigned depth_clamp;
  	float depth_bias, depth_slope_scale, depth_bias_clamp;

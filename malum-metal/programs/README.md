@@ -75,6 +75,8 @@ They run on the board, after the driver was installed or with `MALUM_PROGRAM_DRI
 | `rewrite` | A buffer that gets new bytes between two draws, by a blit, a kernel or both, in Metal's memory and the program's own |
 | `surfaces` | The texture of an IOSurface made again and again, with views, and that its memory is given back |
 | `between` | Buffers that a copy or a kernel changes between two draws into the same picture |
+| `shown` | The kernel's sign that the GPU still writes to a surface: who waits, for how long, and what a killed program leaves |
+| `glorder` | An OpenGL window whose pictures have one colour each, their number: to look at, or to check in a recording of the screen |
 | `series` | Dispatches that read what the one before has written, any number of threads in a group, and what 2000 small ones cost |
 | `fault` | What comes after a fault of the GPU, also when there is no memory just then: with `MALUM_GPU_LIMIT=67108864` |
 | `nomem` | Everything is made and used without memory, and has to work when there is some again: with `MALUM_GPU_LIMIT=100663296` |
@@ -104,6 +106,11 @@ Apple's OpenGL draws with Metal (AppleMetalOpenGLRenderer), and here it does so 
 - `-commit` waits for the GPU when the command buffer draws into an IOSurface that is not a drawable's: whoever looks at
   the surface does not ask the command buffer. It does not wait if the program has added a scheduled handler, as WebKit does
   for WebGL. Those handlers run when the GPU is done, because presenting is one.
+- It does not wait either for the finished picture of an OpenGL window, which AppKit hands to the window server at once. The
+  driver tells the kernel that the GPU still writes to that surface (`-dtvShowLater`, `MALI_SURFACE_WRITING`), and
+  `malum_gpud` waits for the end of it, 50 ms at most, before its drawing goes to the GPU. The driver knows the case by the
+  caller, `-[NSIOAccelSurface frontBuffer]` with its size in 26B131: another macOS version may need another number, and until
+  then the program waits as before.
 - `-commit` returns before Mesa has the work: a thread of its own hands it over (`rw_commit_thread()`), and what comes while the
   GPU is busy goes to it together (`-dtvStaysOpen`). `MALUM_METAL_SYNC=1` in the environment does it in `-commit`.
 - The GPU does all of a program's work in one order, so a queue that is far ahead would hold up the others. `-commit` waits when

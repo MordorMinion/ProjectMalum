@@ -230,6 +230,7 @@ struct tex {
     struct rwa_texture *t, *plane[2]; /* plane: what a video picture is made from */
     unsigned w, h, fmt, bpp, levels;
     int rt, surface;              /* surface: it, or a video picture's planes, in an IOSurface's memory */
+    uint32_t number;              /* of the IOSurface that it is itself */
     uint64_t last_use, converted; /* converted: when a video picture was last made from its planes */
     unsigned dx0, dy0, dx1, dy1;
     struct mg_ycbcr video; /* a video picture in a surface (w is not 0): how to make `t` again */
@@ -546,9 +547,11 @@ static void on_surface(const struct mg_surface *m) {
         .pixel_format = m->fmt, .type = 2, .width = m->w, .height = m->h, .usage = 1 | 4};
     malum_drm_surface_owner(m->pid);
     struct rwa_texture *t = rwa_texture_from_surface(dev, &sh, (int)m->surface, 0, m->pitch, why, sizeof why);
-    if (t)
-        tex_add(m->id, t, m->w, m->h, m->fmt, 1, 1)->surface = 1;
-    else
+    if (t) {
+        e = tex_add(m->id, t, m->w, m->h, m->fmt, 1, 1);
+        e->surface = 1;
+        e->number = m->surface;
+    } else
         note("surface", why);
 #else
     (void)m;
@@ -824,6 +827,30 @@ static struct rwa_texture *dummy_tex(unsigned type, unsigned element) {
     return cache[ti][ei] = t;
 }
 
+#ifdef GALLIUM_PANFROST
+/* The surfaces that the next piece of work for the GPU reads. A program may have handed one over while the GPU still draws
+ * its picture (MALI_SURFACE_WRITING), so it is waited for before that work goes off: 50 ms at most, and then the picture
+ * may be an old one. */
+static uint32_t shown[32]; /* MALI_MAX_SURFACES */
+static unsigned n_shown, n_too_late;
+
+static void shows_surface(const struct tex *t) {
+    if (!t->number || n_shown == sizeof shown / sizeof *shown) return;
+    for (unsigned i = 0; i < n_shown; i++)
+        if (shown[i] == t->number) return;
+    shown[n_shown++] = t->number;
+}
+static void wait_for_surfaces(void) {
+    if (n_shown && malum_drm_surfaces_wait(shown, n_shown, 50000) == -ETIMEDOUT && !(n_too_late++ % 100))
+        printf("the picture of a surface was not done in 50 ms (%u times)\n", n_too_late);
+    n_shown = 0;
+}
+#else
+static void shows_surface(const struct tex *t) {
+    (void)t;
+}
+#endif
+
 static void draw_ready(const struct mg_draw *m, const uint8_t *data, struct tex *rt, struct rcache *rc) {
     char why[1024] = "";
     const struct pipe_ent *pe = rc->pipeline;
@@ -898,6 +925,7 @@ static void draw_ready(const struct mg_draw *m, const uint8_t *data, struct tex 
         struct tex *t = tex_find(m->ft_id[i]);
         if (t) {
             t->last_use = frame_no;
+            shows_surface(t);
             ftex[i] = tex_ready(t);
             nft = i + 1;
         }
@@ -1708,6 +1736,9 @@ int main(int argc, char **argv) {
         return 1;
     }
     printf("device: %s\n", rwa_device_name(dev));
+#ifdef GALLIUM_PANFROST
+    malum_drm_before_submit(wait_for_surfaces);
+#endif
     /* finish() waits for all draws at once, which lets a GPU driver put them into one pass. The CPU rasterizers have
      * only been tested with a wait for each draw. */
     if (!getenv("RWA_SOFTWARE")) rwa_draw_wait(0);

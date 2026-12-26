@@ -310,4 +310,41 @@ void heap_free(Heap &heap) noexcept {
     heap = {};
 }
 
+/* Who has the memory, when there is none left */
+void report_memory(uint64_t asked) noexcept {
+    static uint64_t told;
+    if (told != 0u && now_usec() - told < 5000000u) return;
+    told = now_usec();
+    klog("[MALUM-MALI] no memory for %llu KiB: %llu of %llu MiB free in %u pieces, %u closed buffers\n",
+         asked >> 10, pool_free(g_bo_pool) >> 20, (g_bo_pool.end - g_bo_pool.base) >> 20, g_bo_pool.count,
+         g->closed);
+    for (const Vm &vm : g->vm) {
+        uint64_t buffers = 0u, closed = 0u, heaps = 0u;
+        uint32_t count = 0u;
+        if (vm.owner <= kKernelOwner) continue;
+        for (const Bo &bo : g->bo) {
+            if (bo.owner != vm.owner || bo.import != 0u) continue;
+            ++count;
+            buffers += bo.size;
+            if (bo.closed) closed += bo.size;
+        }
+        for (const Heap &heap : g->heap)
+            if (heap.owner == vm.owner) heaps += uint64_t{heap.chunk_count} * heap.chunk_size;
+        if (buffers + heaps >= 16u << 20)
+            klog("[MALUM-MALI]  process %d: %u buffers with %llu MiB, of these closed %llu, heaps %llu MiB\n",
+                 vm.pid, count, buffers >> 20, closed >> 20, heaps >> 20);
+    }
+}
+
+/* The last part of the memory is for clients that do not have much yet: a program that takes all it can get must not leave
+ * the desktop without any. */
+bool may_have(uintptr_t owner, uint64_t size) noexcept {
+    const uint64_t left = pool_free(g_bo_pool);
+    if (left >= kSpare && left - kSpare >= size) return true;
+    uint64_t has = 0u;
+    for (const Bo &bo : g->bo)
+        if (bo.owner == owner && bo.import == 0u) has += bo.size;
+    return has < (g_bo_pool.end - g_bo_pool.base) / 4u;
+}
+
 } // namespace malum::mali

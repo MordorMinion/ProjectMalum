@@ -29,6 +29,8 @@ void give(Block &block) noexcept;
 
 bool client_maps(const Bo &bo) noexcept;
 void bo_free(Bo &bo) noexcept;
+void report_memory(uint64_t asked) noexcept;
+bool may_have(uintptr_t owner, uint64_t size) noexcept;
 uint32_t bo_free_entry() noexcept;
 uint32_t bo_alloc(uintptr_t owner, uint64_t size, uint64_t first_word) noexcept;
 
