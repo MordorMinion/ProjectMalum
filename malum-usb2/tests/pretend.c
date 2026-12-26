@@ -442,6 +442,16 @@ uint64_t hcd_eighth(struct hcd *hcd) {
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (uint64_t)t.tv_sec * 8000u + (uint64_t)t.tv_nsec / 125000u;
 }
+unsigned hcd_events(struct hcd *hcd) {
+    (void)hcd;
+    return 0;
+}
+void hcd_interrupt_test(struct hcd *hcd, bool begin) {
+    (void)hcd, (void)begin;
+}
+void hcd_interrupts(struct hcd *hcd, bool on) {
+    (void)hcd, (void)on;
+}
 uint64_t hcd_frame(struct hcd *hcd) {
     return hcd_eighth(hcd) / 8u;
 }

@@ -2,6 +2,7 @@
  * anywhere below 4 GiB. When it goes, both kinds of controllers are stopped, so that they do not go on with its memory. */
 
 #include "usb2_rk3588.hpp"
+#include "irq_kernel.hpp"
 #include "malum_platform.hpp"
 #include "usb2_uapi.h"
 #include "vma2_kpi.hpp"
@@ -23,6 +24,8 @@ uint64_t *g_client_vptr = nullptr;
 void (*g_client_base_dtor)(void *) = nullptr;
 uint64_t g_pool = 0u;
 MmioRegion g_regs[2u * USB2_PORTS]{};
+DeviceInterrupt g_interrupt[USB2_PORTS]{};
+bool g_lines = false; /* there are interrupts */
 void *g_client = nullptr;
 
 const OSMetaClass *service_meta(const void *) noexcept {
@@ -36,7 +39,45 @@ OSObject *no_alloc(const OSMetaClass *) noexcept {
 }
 void no_dtor(void *) noexcept {}
 
+/* Of EHCI for even, of OHCI for odd numbers */
+void silence(uint32_t controller) noexcept {
+    MmioRegion &regs = g_regs[controller];
+    const uint32_t at = controller % 2u == 0u ? (regs.rd32(0u) & 0xffu) + 8u : 0x14u;
+    regs.wr32(at, controller % 2u == 0u ? 0u : 1u << 31);
+    (void)regs.rd32(at); /* so that it has arrived before the line is looked at again */
+}
+
+/* In interrupt context */
+void on_interrupt(OSObject *, void *, IOService *, int index) {
+    const auto controller = static_cast<uint32_t>(index);
+    if (controller >= 2u * USB2_PORTS) return;
+    silence(controller);
+    g_interrupt[controller / 2u].signal();
+}
+
+void take_lines() noexcept {
+    for (uint32_t i = 0u; i < 2u * USB2_PORTS; ++i)
+        silence(i);
+    for (DeviceInterrupt &each : g_interrupt)
+        if (!each.enable()) return;
+    for (uint32_t i = 0u; i < 2u * USB2_PORTS; ++i)
+        if (!take_interrupt("/arm-io/malum-usb2", static_cast<int>(i), on_interrupt, nullptr)) return;
+    g_lines = true;
+}
+
+IOReturn wait_for_interrupt(const IOExternalMethodArguments &args) noexcept {
+    if (args.scalarInputCount != 2u || args.scalarOutputCount != 1u || args.scalarInput[0] >= USB2_PORTS)
+        return kIOReturnBadArgument;
+    if (!g_lines) return kIOReturnUnsupported;
+    DeviceInterrupt &interrupt = g_interrupt[args.scalarInput[0]];
+    (void)interrupt.sleep(static_cast<uint32_t>(args.scalarInput[1]), 500000u);
+    args.scalarOutput[0] = interrupt.ticket();
+    return kIOReturnSuccess;
+}
+
 void stop_controllers() noexcept {
+    for (uint32_t i = 0u; i < 2u * USB2_PORTS; ++i)
+        silence(i);
     for (uint32_t i = 0u; i < 2u * USB2_PORTS; ++i) {
         MmioRegion &regs = g_regs[i];
         if (i % 2u == 0u) {
@@ -86,6 +127,7 @@ IOReturn client_memory(void *, uint32_t type, IOOptionBits *options, IOMemoryDes
 IOReturn client_method(void *, uint32_t selector, IOExternalMethodArguments *args, IOExternalMethodDispatch *,
                        OSObject *, void *) noexcept {
     if (!args) return kIOReturnBadArgument;
+    if (selector == USB2_WAIT) return wait_for_interrupt(*args);
     if (selector != USB2_QUERY) return kIOReturnUnsupported;
     if (!args->structureOutput || args->structureOutputSize != sizeof(usb2_info)) return kIOReturnBadArgument;
     const usb2_info info{USB2_PORTS, static_cast<uint32_t>(g_pool), USB2_POOL_BYTES, 0u};
@@ -186,6 +228,7 @@ bool start(uint64_t pool) noexcept {
             return false;
         }
     }
+    take_lines();
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
     const bool ok =
         g_client_meta.init("MalumUsb2UserClient", &kpi_gMetaClass_IOUserClient, kClientSize, no_alloc) &&
@@ -221,7 +264,8 @@ bool start(uint64_t pool) noexcept {
     if (!resources || !kpi_IOService_attach(service, resources)) return false;
     kpi_IOService_start(service, resources);
     kpi_IOService_registerService(service, 0u);
-    klog("[MALUM-USB2] %u ports with EHCI and OHCI for malum_usb2d, memory at 0x%llx\n", USB2_PORTS, pool);
+    klog("[MALUM-USB2] %u ports with EHCI and OHCI for malum_usb2d, memory at 0x%llx, %s\n", USB2_PORTS, pool,
+         g_lines ? "with interrupts" : "without interrupts");
     return true;
 }
 

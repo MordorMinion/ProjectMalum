@@ -15,6 +15,10 @@
 
 enum usb2_selector {
     USB2_QUERY, /* out: usb2_info */
+    /* in: a port, and the number of its interrupts so far; out: that number, after the next one or half a second. The
+     * controller is not allowed to interrupt then (EHCI's USBINTR, OHCI's master enable): that is up to the program again.
+     * Unsupported without the lines of the device tree. */
+    USB2_WAIT,
 };
 struct usb2_info {
     uint32_t ports, pool_pa, pool_bytes, pad;

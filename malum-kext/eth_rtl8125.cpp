@@ -1,14 +1,17 @@
 /* Realtek RTL8125 Ethernet (en0, en1) for boards whose bootloader leaves the PCIe link, the BARs and the PHY
  * configured (RK3588: U-Boot after `pci enum`), at the boot-args malum_eth_bar= and malum_eth_bar2=.
  *
- * Polled like the other drivers here: no interrupt is used. PCIe DMA is not coherent on the RK3588, so the
- * descriptor rings are uncached, and every frame is copied between an mbuf and a fixed DMA buffer: the chip
- * wants 8-byte aligned buffers, XNU a 4-byte aligned IP header. No checksum offload.
+ * The interrupt of the port's PCIe controller (nodes malum-eth0 and malum-eth1 of rk3588_boot_data.py) wakes a thread that
+ * empties the receive ring; without it, or when it gets lost, the thread looks by itself. PCIe DMA is not coherent on the
+ * RK3588, so the descriptor rings are uncached, and every frame is copied between an mbuf and a fixed DMA buffer: the chip
+ * wants 8-byte aligned buffers, XNU a 4-byte aligned IP header. The chip does the checksums.
  */
 
 #include "eth_rtl8125.hpp"
+#include "eth_checksum.hpp"
 #include "eth_registry.hpp"
 #include "eth_rp1_macb.hpp"
+#include "irq_kernel.hpp"
 #include "malum_platform.hpp"
 #include "vma2_kpi.hpp"
 
@@ -32,16 +35,19 @@ inline constexpr uint32_t kCrcLen = 4u;
 inline constexpr uint32_t kRegMac = 0x00u;
 inline constexpr uint32_t kRegMulticast = 0x08u;
 inline constexpr uint32_t kRegTxRing = 0x20u;
-inline constexpr uint32_t kRegCmd = 0x37u; /* 8 bits */
+inline constexpr uint32_t kRegIntrConfig0 = 0x34u; /* 8 bits */
+inline constexpr uint32_t kRegCmd = 0x37u;         /* 8 bits */
 inline constexpr uint32_t kRegIntrMask = 0x38u;
 inline constexpr uint32_t kRegIntrStatus = 0x3Cu;
 inline constexpr uint32_t kRegTxConfig = 0x40u;
 inline constexpr uint32_t kRegRxConfig = 0x44u;
-inline constexpr uint32_t kRegLock = 0x50u;      /* 8 bits */
-inline constexpr uint32_t kRegPhyStatus = 0x6Cu; /* 16 bits */
-inline constexpr uint32_t kRegTxPoll = 0x90u;    /* 16 bits */
+inline constexpr uint32_t kRegLock = 0x50u;        /* 8 bits */
+inline constexpr uint32_t kRegPhyStatus = 0x6Cu;   /* 16 bits */
+inline constexpr uint32_t kRegIntrConfig1 = 0x7Au; /* 16 bits */
+inline constexpr uint32_t kRegTxPoll = 0x90u;      /* 16 bits */
 inline constexpr uint32_t kRegPhyAccess = 0xB8u;
 inline constexpr uint32_t kRegRxMaxSize = 0xDAu; /* 16 bits */
+inline constexpr uint32_t kRegCommand2 = 0xE0u;  /* 16 bits */
 inline constexpr uint32_t kRegRxRing = 0xE4u;
 inline constexpr uint32_t kRegTxThreshold = 0xECu; /* 8 bits */
 
@@ -50,6 +56,9 @@ inline constexpr uint8_t kCmdRxEnable = 0x08u;
 inline constexpr uint8_t kCmdReset = 0x10u;
 inline constexpr uint8_t kUnlock = 0xC0u;
 inline constexpr uint32_t kIntrSystemError = 0x8000u;
+inline constexpr uint32_t kIntrWanted =
+    0x0033u | kIntrSystemError; /* received, bad frame, no descriptor, link */
+inline constexpr uint16_t kRxChecksum = 1u << 5;
 
 inline constexpr uint32_t kRxAcceptAll = 0x01u;
 inline constexpr uint32_t kRxAcceptMine = 0x02u;
@@ -110,6 +119,7 @@ inline constexpr uint16_t kIffSimplex = 0x0800u;
 inline constexpr uint16_t kIffMulticast = 0x8000u;
 inline constexpr uint32_t kMbufDontWait = 1u;
 inline constexpr uint32_t kIfnetVlanMtu = 0x00020000u;
+inline constexpr uint32_t kFamilyIpv4 = 2u, kFamilyIpv6 = 30u;
 inline constexpr errno_t kEinval = 22;
 inline constexpr errno_t kEnobufs = 55;
 
@@ -169,7 +179,19 @@ struct Port {
     uint16_t phy;
     uint32_t restarts;
     volatile uint64_t last_activity_us;
+
+    DeviceInterrupt interrupt;
+    uint32_t naps_too_long; /* in a row: the interrupt did not come */
 };
+
+/* The PCIe controller of each port: which INTx lines it passes on is up to a register of its own. */
+struct PcieController {
+    uint64_t bar, registers;
+    const char *node;
+};
+inline constexpr PcieController kControllers[] = {{0xf4300000u, 0xfe190000u, "/arm-io/malum-eth0"},
+                                                  {0xf3300000u, 0xfe180000u, "/arm-io/malum-eth1"}};
+inline constexpr uint32_t kPcieMaskLegacy = 0x1cu;
 
 Port *g_ports[kMaxPorts];
 
@@ -307,6 +329,12 @@ bool start_chip(Port &p) noexcept {
     p.mmio.wr32(kRegTxRing, static_cast<uint32_t>(p.tx_ring.phys));
     p.mmio.wr32(kRegRxRing + 4u, static_cast<uint32_t>(p.rx_ring.phys >> 32));
     p.mmio.wr32(kRegRxRing, static_cast<uint32_t>(p.rx_ring.phys));
+    /* An interrupt at once for each event: the thread decides how long it waits. */
+    wr8(p, kRegIntrConfig0, 0u);
+    p.mmio.wr16(kRegIntrConfig1, 0u);
+    for (uint32_t i = 0xa00u; i < 0xa80u; i += 4u)
+        p.mmio.wr32(i, 0u);
+    p.mmio.wr16(kRegCommand2, static_cast<uint16_t>(p.mmio.rd16(kRegCommand2) | kRxChecksum));
     wr8(p, kRegCmd, kCmdTxEnable | kCmdRxEnable);
     wr8(p, kRegLock, 0u);
     set_rx_mode(p);
@@ -333,6 +361,18 @@ errno_t output(ifnet_t ifp, mbuf_t m) noexcept {
     }
     kpi_bpf_tap_out(ifp, kDltEn10mb, m, nullptr, 0u);
 
+    uint32_t requested = 0u, unused = 0u;
+    if (kpi_mbuf_get_csum_requested(m, &requested, &unused) != 0) requested = 0u;
+    uint32_t checksum = 0u;
+    if ((requested &= kCsumAll) != 0u) {
+        uint8_t head[kTxShortest];
+        if (len >= kTxShortest && kpi_mbuf_copydata(m, 0u, sizeof(head), head) == 0)
+            checksum = tx_checksum(head, static_cast<uint32_t>(len), requested);
+        if (checksum == 0u)
+            kpi_mbuf_outbound_finalize(
+                m, (requested & (kCsumTcp6 | kCsumUdp6)) != 0u ? kFamilyIpv6 : kFamilyIpv4, kHdrLen);
+    }
+
     bool sent = false;
     {
         ScopedIoLock guard(p.lock);
@@ -346,7 +386,7 @@ errno_t output(ifnet_t ifp, mbuf_t m) noexcept {
                 cpu_cache_clean_inv(buf, wire);
                 volatile Desc &d = p.tx_ring.as<volatile Desc>()[slot];
                 const uint64_t pa = p.tx_buf_pa + static_cast<uint64_t>(slot) * kBufSize;
-                d.vlan = 0u;
+                d.vlan = checksum;
                 d.addr_lo = static_cast<uint32_t>(pa);
                 d.addr_hi = static_cast<uint32_t>(pa >> 32);
                 platform::dsb_st(); /* the chip may read the descriptor as soon as it owns it */
@@ -364,7 +404,7 @@ errno_t output(ifnet_t ifp, mbuf_t m) noexcept {
 }
 
 /* One received frame as an mbuf (data after the Ethernet header, as ether_demux() expects), or nullptr. */
-mbuf_t rx_frame(Port &p, const uint8_t *buf, uint32_t len) noexcept {
+mbuf_t rx_frame(Port &p, const uint8_t *buf, uint32_t len, uint32_t checksums) noexcept {
     mbuf_t m = nullptr;
     unsigned int one_chunk = 1u;
     if (kpi_mbuf_allocpacket(kMbufDontWait, kBufSize, &one_chunk, &m) != 0 || !m) return nullptr;
@@ -380,6 +420,7 @@ mbuf_t rx_frame(Port &p, const uint8_t *buf, uint32_t len) noexcept {
     kpi_mbuf_pkthdr_setlen(m, len - kHdrLen);
     kpi_mbuf_pkthdr_setrcvif(m, p.ifp);
     kpi_mbuf_setnextpkt(m, nullptr);
+    if (checksums != 0u) kpi_mbuf_set_csum_performed(m, checksums, 0xffffu);
     kpi_bpf_tap_in(p.ifp, kDltEn10mb, m, hdr, kHdrLen);
     return m;
 }
@@ -404,7 +445,7 @@ uint32_t poll_rx(Port &p) noexcept {
         } else {
             const uint32_t len = with_crc - kCrcLen;
             cpu_cache_clean_inv(buf, len); /* lines the CPU fetched before the chip wrote the frame */
-            if (mbuf_t m = rx_frame(p, buf, len)) {
+            if (mbuf_t m = rx_frame(p, buf, len, rx_checksum(status))) {
                 if (tail) {
                     kpi_mbuf_setnextpkt(tail, m);
                 } else {
@@ -433,9 +474,49 @@ void poll_link(Port &p) noexcept {
     p.phy = phy;
     const uint32_t mbps = speed_mbps(phy);
     kpi_ifnet_set_baudrate(p.ifp, static_cast<uint64_t>(mbps) * 1000000u);
-    if (p.unit == 0u) eth::update_ethernet_stub_link(mbps != 0u, mbps);
+    eth::update_ethernet_stub_link(mbps != 0u, mbps, p.unit);
     klog("[MALUM-ETH] en%u: link %s, %u Mbit/s %s duplex\n", p.unit, mbps ? "up" : "down", mbps,
          (phy & kPhyFullDuplex) != 0u ? "full" : "half");
+}
+
+/* In interrupt context. The chip is silent then until the thread has looked. */
+void on_interrupt(OSObject *, void *context, IOService *, int) {
+    auto &p = *static_cast<Port *>(context);
+    p.mmio.wr32(kRegIntrMask, 0u);
+    (void)p.mmio.rd32(kRegIntrMask); /* so that it has arrived before the line is looked at again */
+    p.interrupt.signal();
+}
+
+bool take_line(Port &p, uint64_t bar) noexcept {
+    for (const PcieController &c : kControllers) {
+        MmioRegion controller;
+        if (c.bar != bar || !p.interrupt.enable()) continue;
+        if (!take_interrupt(c.node, 0, on_interrupt, &p) || !controller.map(c.registers, 0x1000u)) break;
+        controller.wr32(kPcieMaskLegacy,
+                        0xfu << 16); /* bits 3:0, INTA to INTD, are to be changed: not masked */
+        return true;
+    }
+    p.interrupt.disable();
+    return false;
+}
+
+/* Sleeps until something comes, or for a while. */
+void wait_for_frames(Port &p) noexcept {
+    constexpr uint32_t kLongestNap = 100000u, kLateAfter = 3u;
+    const uint32_t ticket = p.interrupt.ticket();
+    p.mmio.wr32(kRegIntrStatus, kIntrWanted & ~kIntrSystemError);
+    p.mmio.wr32(kRegIntrMask, kIntrWanted);
+    /* What came before the status was cleared does not interrupt any more. */
+    const auto next = [&]() noexcept {
+        return (p.rx_ring.as<volatile Desc>()[p.rx_next % kRxRingSize].status & kDescOwn) == 0u;
+    };
+    if (p.running && next()) return;
+    if (p.interrupt.sleep(ticket, kLongestNap)) {
+        p.naps_too_long = 0u;
+    } else if (p.running && next() && ++p.naps_too_long >= kLateAfter) {
+        p.interrupt.disable();
+        klog("[MALUM-ETH] en%u: no interrupts come, polling instead\n", p.unit);
+    }
 }
 
 void worker(void *arg) {
@@ -465,6 +546,15 @@ void worker(void *arg) {
             }
         }
 
+        if (p.interrupt.enabled()) {
+            /* Many frames: more will come. The ring has room for 1 ms at 2.5 Gbit/s. */
+            constexpr uint32_t kMany = 4u, kShortNap = 100u;
+            if (received >= kMany)
+                (void)p.interrupt.sleep(p.interrupt.ticket(), kShortNap);
+            else if (received == 0u)
+                wait_for_frames(p);
+            continue;
+        }
         /* Fast while there is traffic, 1 ms naps when idle (as eth_rp1_macb.cpp). */
         const uint64_t idle_us = now - p.last_activity_us;
         if (idle_us < 500u) {
@@ -560,7 +650,7 @@ bool attach_interface(Port &p) noexcept {
     kpi_ifnet_set_addrlen(p.ifp, 6u);
     kpi_ifnet_set_hdrlen(p.ifp, kHdrLen);
     kpi_ifnet_set_flags(p.ifp, kIffBroadcast | kIffSimplex | kIffMulticast | kIffRunning, 0xFFFFu);
-    kpi_ifnet_set_offload(p.ifp, kIfnetVlanMtu);
+    kpi_ifnet_set_offload(p.ifp, kIfnetVlanMtu | kCsumAll);
 
     sockaddr_dl sdl{};
     sdl.sdl_len = sizeof(sockaddr_dl);
@@ -616,11 +706,17 @@ bool register_ethernet_at(uint64_t bar, uint32_t unit) noexcept {
     g_ports[unit] = p;
     p->last_activity_us = now_usec();
     p->running = true;
-    static constexpr eth::Card kCard{"pci10ec,8125", "Realtek RTL8125B", "2500Base-T", 2500000000ULL};
-    if (unit == 0u) eth::register_en0(p->mac, []() noexcept -> void * { return g_ports[0]->ifp; }, &kCard);
+    static constexpr eth::Card kCards[kMaxPorts] = {
+        {"pci10ec,8125", "2", "Realtek RTL8125B", "2500Base-T", 2500000000ULL},
+        {"pci10ec,8125", "3", "Realtek RTL8125B", "2500Base-T", 2500000000ULL}};
+    static constexpr eth::IfnetFn kIfnet[kMaxPorts] = {[]() noexcept -> void * { return g_ports[0]->ifp; },
+                                                       []() noexcept -> void * { return g_ports[1]->ifp; }};
+    eth::register_interface(unit, p->mac, kIfnet[unit], &kCards[unit]);
     poll_link(*p);
+    const bool woken = take_line(*p, bar);
     kpi_IOCreateThread(worker, p);
-    klog("[MALUM-ETH] en%u: RTL8125B at %#llx online\n", unit, static_cast<unsigned long long>(bar));
+    klog("[MALUM-ETH] en%u: RTL8125B at %#llx online, %s\n", unit, static_cast<unsigned long long>(bar),
+         woken ? "with interrupts" : "polled");
     return true;
 }
 

@@ -35,7 +35,14 @@ enum {
 };
 enum { CTL_STATE = 3u << 6, CTL_ROUTING = 1u << 8 };
 enum { CMD_RESET = 1u << 0, CMD_CONTROL = 1u << 1, CMD_BULK = 1u << 2, CMD_OWNER = 1u << 3 };
-enum { INT_DONE = 1u << 1, INT_OWNER = 1u << 30, INT_MASTER = 1u << 31 };
+enum {
+    INT_DONE = 1u << 1,
+    INT_FRAME = 1u << 2,
+    INT_BROKEN = 1u << 4,
+    INT_PORT = 1u << 6,
+    INT_OWNER = 1u << 30,
+    INT_MASTER = 1u << 31
+};
 
 enum { ED_LOW = 1u << 13, ED_TIMED = 1u << 15, ED_SKIP = 1u << 14, ED_HALTED = 1u << 0, ED_TOGGLE = 1u << 1 };
 enum { TD_ROUND = 1u << 18, TD_NO_INTERRUPT = 7u << 21, TD_UNTOUCHED = 15u << 28 };
@@ -326,8 +333,29 @@ static uint32_t frame(struct hcd *hcd) {
     return regs(hcd)[FRAME_NUMBER];
 }
 
-static const struct hcd_ops kOps = {open,   close, start, stop,   poll,        clear,       update,
-                                    finish, frame, NULL,  packet, packet_over, packets_stop};
+static unsigned events(struct hcd *hcd) {
+    volatile uint32_t *r = regs(hcd);
+    const uint32_t status = r[INT_STATUS] & (INT_DONE | INT_BROKEN | INT_PORT);
+    if (status & INT_DONE) finish(hcd);                                   /* it clears that one */
+    if (status & ~INT_DONE) r[INT_STATUS] = status & ~(uint32_t)INT_DONE; /* cleared by writing 1 */
+    return (status & INT_DONE ? HCD_DONE : 0u) | (status & INT_PORT ? HCD_PORT : 0u) |
+           (status & INT_BROKEN ? HCD_BROKEN : 0u);
+}
+static void interrupts(struct hcd *hcd, bool on) {
+    regs(hcd)[on ? INT_ENABLE : INT_DISABLE] = INT_MASTER | INT_DONE | INT_BROKEN | INT_PORT;
+}
+
+/* It interrupts at the beginning of a frame. */
+static void interrupt_test(struct hcd *hcd, bool begin) {
+    volatile uint32_t *r = regs(hcd);
+    r[INT_DISABLE] = INT_MASTER | INT_FRAME;
+    r[INT_STATUS] = INT_FRAME;
+    if (begin) r[INT_ENABLE] = INT_MASTER | INT_FRAME;
+}
+
+static const struct hcd_ops kOps = {open,         close,  start,      stop,          poll,   clear,
+                                    update,       finish, frame,      NULL,          packet, packet_over,
+                                    packets_stop, events, interrupts, interrupt_test};
 
 bool ohci_start(struct hcd *hcd, volatile uint8_t *at, struct hcd_memory *memory) {
     memset(hcd, 0, sizeof *hcd);

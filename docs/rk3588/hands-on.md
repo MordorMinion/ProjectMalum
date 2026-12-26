@@ -19,6 +19,11 @@ the result into [bringup-log.md](bringup-log.md).
       (play and record; macOS asks for the microphone) and a webcam (Photo Booth), directly and at the hub.
 - [ ] The USB-C port.
 
+**Network**
+
+- [ ] A cable in the second network port (`en1`): an address by itself, and the log line "en1: link up". With both cables in, too.
+- [ ] A cable to a switch or computer with 2.5 Gbit/s: "link up, 2500 Mbit/s", and the speed.
+
 **Other**
 
 - [ ] Headphone jack: plug headphones in while sound plays, **not in the ears yet**, volume low. The kernel log says "headphones

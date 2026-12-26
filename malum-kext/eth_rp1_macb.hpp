@@ -8,7 +8,7 @@
 namespace malum::eth {
 
 void register_timesync_ethernet_stub() noexcept;
-void update_ethernet_stub_link(bool up, uint32_t speed_mbps) noexcept;
+void update_ethernet_stub_link(bool up, uint32_t speed_mbps, uint32_t unit = 0u) noexcept;
 /* A counter for the health check, on the en0 controller in the registry. */
 void publish_ethernet_counter(const char *key, uint64_t value) noexcept;
 /* Publish a MAC found after the stub registered (SA1B/SA1T fallback). */

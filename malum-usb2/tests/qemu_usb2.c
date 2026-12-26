@@ -51,10 +51,15 @@ static int transfer(struct hcd_pipe *pipe, enum hcd_stage stage, void *data, uin
                     double timeout) {
     struct result r = {0};
     hcd_submit(pipe, stage, data, length, finished, &r);
+    /* Looks only when the controller has reported something, as with interrupts */
     for (const double end = seconds() + timeout; !r.called;) {
-        hcd_poll(pipe->hcd);
+        if (hcd_events(pipe->hcd) & HCD_DONE) hcd_poll(pipe->hcd);
         if (r.called) break;
         if (seconds() > end) {
+            hcd_poll(pipe->hcd);
+            if (r.called)
+                failed = 1,
+                printf("FAIL not reported: the end of a transfer in stage %d, status %d\n", stage, r.status);
             hcd_cancel(pipe);
             return -3;
         }

@@ -14,32 +14,41 @@ CustomMetaClass g_eth_ctrl_meta{};
 CustomMetaClass g_eth_if_meta{};
 uint64_t *g_eth_ctrl_vptr = nullptr;
 uint64_t *g_eth_if_vptr = nullptr;
-void *g_eth_ctrl_instance = nullptr;
-void *g_eth_if_instance = nullptr;
-IfnetFn g_ifnet = nullptr;
+/* en0 and en1 */
+struct Entry {
+    void *controller, *interface;
+    IfnetFn ifnet;
+};
+Entry g_entry[kMaxInterfaces]{};
+const Entry &entry_of(const void *interface) noexcept {
+    for (const Entry &e : g_entry)
+        if (e.interface == interface) return e;
+    return g_entry[0];
+}
 const OSMetaClass *eth_ctrl_getMetaClass(const void *) noexcept {
     return g_eth_ctrl_meta.as_meta();
 }
 const OSMetaClass *eth_if_getMetaClass(const void *) noexcept {
     return g_eth_if_meta.as_meta();
 }
-bool eth_if_isPrimary(const void *) noexcept {
-    return true;
+bool eth_if_isPrimary(const void *self) noexcept {
+    return &entry_of(self) == &g_entry[0];
 }
 bool eth_if_isRegistered(const void *) noexcept {
     return true;
 }
-void *eth_if_getController(const void *) noexcept {
-    return g_eth_ctrl_instance;
+void *eth_if_getController(const void *self) noexcept {
+    return entry_of(self).controller;
 }
 const char *eth_if_getNamePrefix(const void *) noexcept {
     return "en";
 }
-uint32_t eth_if_getUnitNumber(const void *) noexcept {
-    return 0u;
+uint32_t eth_if_getUnitNumber(const void *self) noexcept {
+    return static_cast<uint32_t>(&entry_of(self) - g_entry);
 }
-void *eth_if_getIfnet(const void *) noexcept {
-    return g_ifnet ? g_ifnet() : nullptr;
+void *eth_if_getIfnet(const void *self) noexcept {
+    const Entry &e = entry_of(self);
+    return e.ifnet ? e.ifnet() : nullptr;
 }
 OSObject *alloc_null(const OSMetaClass *) noexcept {
     return nullptr;
@@ -73,34 +82,35 @@ void set_medium_dict(void *service, const char *medium, uint64_t bits_per_second
 }
 
 /* Apple's bridge finds its devices while the drivers start: it may take a moment. */
-IOService *pci_device(const char *name) noexcept {
+IOService *pci_device(const char *name, const char *location) noexcept {
     OSDictionary *match = kpi_IOService_serviceMatching("IOPCIDevice", nullptr);
     if (!match) return nullptr;
     auto *dict = reinterpret_cast<OSObject *>(match);
     IOService *found = nullptr;
-    if (OSObject *text = kpi_OSString_withCString(name)) {
+    OSObject *text = kpi_OSString_withCString(name), *place = kpi_OSString_withCString(location);
+    if (text && place) {
         kpi_OSDictionary_setObject(dict, "IONameMatch", text);
-        kpi_OSObject_release(text);
+        kpi_OSDictionary_setObject(dict, "IOLocationMatch", place);
         for (uint32_t i = 0u; i < 100u && !(found = kpi_IOService_copyMatchingService(match)); ++i)
             kpi_IOSleep(10u);
     }
+    if (text) kpi_OSObject_release(text);
+    if (place) kpi_OSObject_release(place);
     kpi_OSObject_release(dict);
     return found;
 }
 
-} // namespace
-
-void register_en0(const uint8_t *mac, IfnetFn ifnet, const Card *card) noexcept {
-    IOService *resources = kpi_IOService_getResourceService();
-    if (g_eth_if_instance || !resources || !ifnet) return;
-    g_ifnet = ifnet;
+/* The classes and their tables: once, for all interfaces */
+bool prepare_classes() noexcept {
+    static bool ready = false;
+    if (ready) return true;
     const int krc = kpi_OSKextLoadKextWithIdentifier("com.apple.iokit.IONetworkingFamily");
     const bool has_eth =
         (krc == 0) &&
         (*reinterpret_cast<const volatile uint64_t *>(&kpi_gMetaClass_IOEthernetInterface) != 0ULL);
     if (!has_eth) {
         klog("[MALUM-ETH] IONetworkingFamily load rc=0x%x (skipping stub)\n", krc);
-        return;
+        return false;
     }
 
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
@@ -109,43 +119,14 @@ void register_en0(const uint8_t *mac, IfnetFn ifnet, const Card *card) noexcept 
         g_eth_if_meta.init("MalumPi5EthernetStub", &kpi_gMetaClass_IOEthernetInterface, kEthInstanceSize,
                            alloc_null);
     if (mod) kpi_OSMetaClass_postModLoad(mod);
-    if (!ok) return;
+    if (!ok) return false;
 
     g_eth_ctrl_vptr = clone_vtable(kpi_vtable_IOService, kpi::kVtableSlotsIOService);
     g_eth_if_vptr = clone_vtable(kpi_vtable_IOEthernetInterface, kpi::kVtableSlotsIOEthernetInterface);
-    g_eth_ctrl_instance = kpi_IOMallocData(kProvInstanceSize);
-    g_eth_if_instance = kpi_IOMallocData(kEthInstanceSize);
-    if (!g_eth_ctrl_vptr || !g_eth_if_vptr || !g_eth_ctrl_instance || !g_eth_if_instance) return;
-
-    mem_zero(g_eth_ctrl_instance, kProvInstanceSize);
+    if (!g_eth_ctrl_vptr || !g_eth_if_vptr) return false;
     set_vslot(g_eth_ctrl_vptr, kpi::kSlotDtorD1, dtor_noop);
     set_vslot(g_eth_ctrl_vptr, kpi::kSlotDtorD0, dtor_noop);
     set_vslot(g_eth_ctrl_vptr, kpi::kSlotGetMetaClass, eth_ctrl_getMetaClass);
-    auto *ctrl = static_cast<IOService *>(g_eth_ctrl_instance);
-    kpi_IOService_ctor(ctrl, g_eth_ctrl_meta.as_meta());
-    install_vptr(ctrl, g_eth_ctrl_vptr);
-    kpi_OSMetaClass_instanceConstructed(g_eth_ctrl_meta.as_meta());
-    if (!kpi_IOService_init(ctrl, nullptr)) return;
-    kpi_IORegistryEntry_setName(ctrl, "ethernet", nullptr);
-    kpi_IORegistryEntry_setPropStr(ctrl, "IOClass", "MalumPi5EtherCtrl");
-    if (mac) (void)set_mac_property(ctrl, mac);
-    kpi_IORegistryEntry_setPropBool(ctrl, "IOBuiltin", true);
-    kpi_IORegistryEntry_setPropU64(ctrl, "IOLinkStatus", 3ULL, 32u);
-    kpi_IORegistryEntry_setPropU64(ctrl, "IOLinkSpeed", 1000000000ULL, 64u);
-    set_medium_dict(ctrl, card ? card->medium : "1000baseT", card ? card->speed : 1000000000ULL);
-    IOService *provider = resources;
-    if (card) {
-        kpi_IORegistryEntry_setPropStr(ctrl, "model", card->model);
-        if (IOService *device = pci_device(card->pci_name))
-            provider = device;
-        else
-            klog("[MALUM-ETH] no %s on the PCI bridge\n", card->pci_name);
-    }
-    if (!kpi_IOService_attach(ctrl, provider)) return;
-    kpi_IOService_start(ctrl, provider);
-    kpi_IOService_registerService(ctrl, 0u);
-
-    mem_zero(g_eth_if_instance, kEthInstanceSize);
     set_vslot(g_eth_if_vptr, kpi::kSlotDtorD1, dtor_noop);
     set_vslot(g_eth_if_vptr, kpi::kSlotDtorD0, dtor_noop);
     set_vslot(g_eth_if_vptr, kpi::kSlotGetMetaClass, eth_if_getMetaClass);
@@ -169,16 +150,58 @@ void register_en0(const uint8_t *mac, IfnetFn ifnet, const Card *card) noexcept 
     set_vslot(g_eth_if_vptr, kpi::kSlotDtorD1, dtor_noop);
     set_vslot(g_eth_if_vptr, kpi::kSlotDtorD0, dtor_noop);
     set_vslot(g_eth_if_vptr, kpi::kSlotGetMetaClass, eth_if_getMetaClass);
-    auto *eth = static_cast<IOService *>(g_eth_if_instance);
+    ready = true;
+    return true;
+}
+
+} // namespace
+
+void register_interface(uint32_t unit, const uint8_t *mac, IfnetFn ifnet, const Card *card) noexcept {
+    IOService *resources = kpi_IOService_getResourceService();
+    if (unit >= kMaxInterfaces || g_entry[unit].interface || !resources || !ifnet || !prepare_classes())
+        return;
+    Entry &entry = g_entry[unit];
+    entry.ifnet = ifnet;
+    entry.controller = kpi_IOMallocData(kProvInstanceSize);
+    entry.interface = kpi_IOMallocData(kEthInstanceSize);
+    if (!entry.controller || !entry.interface) return;
+    mem_zero(entry.controller, kProvInstanceSize);
+    auto *ctrl = static_cast<IOService *>(entry.controller);
+    kpi_IOService_ctor(ctrl, g_eth_ctrl_meta.as_meta());
+    install_vptr(ctrl, g_eth_ctrl_vptr);
+    kpi_OSMetaClass_instanceConstructed(g_eth_ctrl_meta.as_meta());
+    if (!kpi_IOService_init(ctrl, nullptr)) return;
+    kpi_IORegistryEntry_setName(ctrl, "ethernet", nullptr);
+    kpi_IORegistryEntry_setPropStr(ctrl, "IOClass", "MalumPi5EtherCtrl");
+    if (mac) (void)set_mac_property(ctrl, mac);
+    kpi_IORegistryEntry_setPropBool(ctrl, "IOBuiltin", true);
+    kpi_IORegistryEntry_setPropU64(ctrl, "IOLinkStatus", 3ULL, 32u);
+    kpi_IORegistryEntry_setPropU64(ctrl, "IOLinkSpeed", 1000000000ULL, 64u);
+    set_medium_dict(ctrl, card ? card->medium : "1000baseT", card ? card->speed : 1000000000ULL);
+    IOService *provider = resources;
+    if (card) {
+        kpi_IORegistryEntry_setPropStr(ctrl, "model", card->model);
+        if (IOService *device = pci_device(card->pci_name, card->pci_location))
+            provider = device;
+        else
+            klog("[MALUM-ETH] no %s on the PCI bridge\n", card->pci_name);
+    }
+    if (!kpi_IOService_attach(ctrl, provider)) return;
+    kpi_IOService_start(ctrl, provider);
+    kpi_IOService_registerService(ctrl, 0u);
+
+    mem_zero(entry.interface, kEthInstanceSize);
+    auto *eth = static_cast<IOService *>(entry.interface);
     kpi_IOEthernetInterface_ctor(eth, g_eth_if_meta.as_meta());
     install_vptr(eth, g_eth_if_vptr);
     kpi_OSMetaClass_instanceConstructed(g_eth_if_meta.as_meta());
     if (!kpi_IOService_init(eth, nullptr)) return;
-    kpi_IORegistryEntry_setName(eth, "en0", nullptr);
+    const char name[] = {'e', 'n', static_cast<char>('0' + unit), '\0'};
+    kpi_IORegistryEntry_setName(eth, name, nullptr);
     kpi_IORegistryEntry_setPropStr(eth, "IOClass", "MalumPi5EthernetStub");
-    kpi_IORegistryEntry_setPropStr(eth, "BSD Name", "en0");
+    kpi_IORegistryEntry_setPropStr(eth, "BSD Name", name);
     kpi_IORegistryEntry_setPropStr(eth, "IOInterfaceNamePrefix", eth_if_getNamePrefix(eth));
-    kpi_IORegistryEntry_setPropU64(eth, "IOInterfaceUnit", 0ULL, 32u);
+    kpi_IORegistryEntry_setPropU64(eth, "IOInterfaceUnit", unit, 32u);
     kpi_IORegistryEntry_setPropU64(eth, "IOInterfaceType", 6ULL, 32u);
     kpi_IORegistryEntry_setPropU64(eth, "IOMaxTransferUnit", 1500ULL, 32u);
     if (mac) (void)set_mac_property(eth, mac);
@@ -186,7 +209,7 @@ void register_en0(const uint8_t *mac, IfnetFn ifnet, const Card *card) noexcept 
     /* isPrimary() already answers true; the registry property is what user space matches on
      * (IOPropertyMatch {IOPrimaryInterface: true} under IOEthernetInterface is the usual way to find
      * the machine's own MAC). Without it that match finds nothing on Malum. */
-    kpi_IORegistryEntry_setPropBool(eth, "IOPrimaryInterface", true);
+    kpi_IORegistryEntry_setPropBool(eth, "IOPrimaryInterface", unit == 0u);
     if (!kpi_IOService_attach(eth, ctrl)) return;
     kpi_IOService_start(eth, ctrl);
     kpi_IOService_registerService(eth, 0u);
@@ -197,27 +220,27 @@ void register_en0(const uint8_t *mac, IfnetFn ifnet, const Card *card) noexcept 
 #ifndef MALUM_NVME_ONLY
 void register_timesync_ethernet_stub() noexcept {
     uint8_t mac[6] = {};
-    register_en0(board_mac(mac) ? mac : nullptr, get_ifnet);
+    register_interface(0u, board_mac(mac) ? mac : nullptr, get_ifnet);
 }
 #endif
 
 void update_ethernet_stub_mac(const uint8_t mac[6]) noexcept {
-    if (!mac || !g_eth_ctrl_instance || !g_eth_if_instance) return;
-    const bool ctrl_ok = set_mac_property(g_eth_ctrl_instance, mac);
-    const bool if_ok = set_mac_property(g_eth_if_instance, mac);
+    if (!mac || !g_entry[0].controller || !g_entry[0].interface) return;
+    const bool ctrl_ok = set_mac_property(g_entry[0].controller, mac);
+    const bool if_ok = set_mac_property(g_entry[0].interface, mac);
     klog("[MALUM-ETH] TimeSync en0 stub MAC updated (controller=%u interface=%u)\n", ctrl_ok, if_ok);
 }
 
-void update_ethernet_stub_link(bool up, uint32_t speed_mbps) noexcept {
-    if (!g_eth_ctrl_instance) return;
+void update_ethernet_stub_link(bool up, uint32_t speed_mbps, uint32_t unit) noexcept {
+    if (unit >= kMaxInterfaces || !g_entry[unit].controller) return;
     const link::RegistryLinkProps p = link::registry_link_props(up, speed_mbps);
-    auto *ctrl = static_cast<IOService *>(g_eth_ctrl_instance);
+    auto *ctrl = static_cast<IOService *>(g_entry[unit].controller);
     kpi_IORegistryEntry_setPropU64(ctrl, "IOLinkStatus", p.status, 32u);
     kpi_IORegistryEntry_setPropU64(ctrl, "IOLinkSpeed", p.speed_bps, 64u);
 }
 
 void publish_ethernet_counter(const char *key, uint64_t value) noexcept {
-    if (g_eth_ctrl_instance) kpi_IORegistryEntry_setPropU64(g_eth_ctrl_instance, key, value, 64u);
+    if (g_entry[0].controller) kpi_IORegistryEntry_setPropU64(g_entry[0].controller, key, value, 64u);
 }
 
 } // namespace malum::eth

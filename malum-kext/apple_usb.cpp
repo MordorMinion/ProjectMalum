@@ -41,13 +41,17 @@ constexpr uint32_t kMsiTyper = 0x80000000u | (1000u << 16) | 8u;
 
 constinit Bridge g_bridge;
 
-/* The bridge may be probed before start_drivers(), so the boot-arg tells whether there is a network controller. */
+/* The bridge may be probed before start_drivers(), so the boot-arg tells which network controllers there are. */
 Bridge &bridge() noexcept {
 #ifdef MALUM_NVME_ONLY
     static uint32_t known;
     if (__atomic_load_n(&known, __ATOMIC_ACQUIRE) == 0u) {
-        uint64_t bar = 0u;
-        g_bridge.has_network = kpi_PE_parse_boot_argn("malum_eth_bar", &bar, sizeof(bar)) && bar != 0u;
+        static constexpr const char *kNames[] = {"malum_eth_bar", "malum_eth_bar2"};
+        for (const char *name : kNames) {
+            uint64_t bar = 0u;
+            if (!kpi_PE_parse_boot_argn(name, &bar, sizeof(bar)) || bar == 0u) break;
+            ++g_bridge.networks;
+        }
         __atomic_store_n(&known, 1u, __ATOMIC_RELEASE);
     }
 #endif

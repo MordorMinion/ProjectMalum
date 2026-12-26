@@ -107,6 +107,23 @@ def _drop(dt: DeviceTree, path: str) -> None:
         dt.children.pop(path, None)
 
 
+# Interrupts (INTIDs, level-high) that the kext takes by the name of a node: lines of the PCIe controllers at 0xfe190000
+# and 0xfe180000 (INTx), and EHCI and OHCI of each USB 2 port. From Linux's rk3588-base.dtsi.
+INTERRUPTS = {"malum-eth0": (282,), "malum-eth1": (277,), "malum-usb2": (247, 248, 250, 251)}
+
+
+def add_interrupts(dt: DeviceTree) -> None:
+    gic = dt.get("/device-tree/arm-io/gic", "AAPL,phandle")
+    for name, lines in INTERRUPTS.items():
+        path = f"/device-tree/arm-io/{name}"
+        dt.nodes[path] = {"name": Property("name", name.encode() + b"\x00"),
+                          "compatible": Property("compatible", b"malum,interrupts\x00"),
+                          "interrupt-parent": Property("interrupt-parent", gic),
+                          "interrupts": Property("interrupts", b"".join(struct.pack("<II", n, 1) for n in lines))}
+        dt.children["/device-tree/arm-io"].append(path)
+        dt.children[path] = []
+
+
 def build_device_tree(stock: bytes, board: Board, mem_size: int, tc_len: int, rd_len: int = 0,
                       random_seed: bytes | None = None, cpus: tuple[int, ...] = A55_CORES,
                       root_matching: bytes | None = None, pa_shift: int = 0, display: bool = False,
@@ -187,6 +204,7 @@ def build_device_tree(stock: bytes, board: Board, mem_size: int, tc_len: int, rd
     for node in DROP_ARM_IO:
         _drop(dt, f"/device-tree/arm-io/{node}")
     _drop(dt, "/device-tree/port-virtual-1")
+    add_interrupts(dt)
     if display:
         # IOMobileFramebuffer.framework counts the display-subsystem nodes here and looks for no framebuffer at
         # all when there are none: WindowServer then runs headless. Same node as malum_pack.py.

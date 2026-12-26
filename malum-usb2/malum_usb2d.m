@@ -3,8 +3,9 @@
  * each port is a controller of its own, with a serial queue on which all of it happens. The hardware is in port.c, ehci.c and
  * ohci.c; the kernel lends it to this program (malum-kext/usb2_uapi.h).
  *
- * The controllers' interrupts are not connected. The program looks at them: each 0.1 ms while data moves, twice in the interval
- * of an input device while it only waits for those, and ten times a second for a device at an empty port.
+ * The kernel wakes a thread for each port when a controller interrupts. Without that, the program looks at them: each 0.1 ms
+ * while data moves, twice in the interval of an input device while it only waits for those, and ten times a second for a device at
+ * an empty port.
  *
  * SPDX-License-Identifier: BSD-2-Clause-Patent */
 #import <Foundation/Foundation.h>
@@ -72,6 +73,8 @@ void hcd_delay_us(uint32_t us) {
     dispatch_source_t timer;
     uint64_t lookAt;
     unsigned looks;
+    bool interrupts;      /* they come */
+    unsigned unannounced; /* in a row: events without one */
     NSMutableDictionary<NSNumber *, Device *> *devices;
     NSMutableArray<Endpoint *> *timed; /* the isochronous ones */
 }
@@ -637,6 +640,55 @@ static struct hcd_config configOf(Device *d, uint8_t endpoint, const uint8_t *de
     [self after:50 * NSEC_PER_USEC];
 }
 
+/* On the queue, after an interrupt of one of them; both are silent until they are allowed again. */
+- (void)interrupted {
+    const unsigned what = hcd_events(&port.ehci) | hcd_events(&port.ohci);
+    unannounced = 0;
+    if (what & HCD_PORT) lookAt = 0;
+    if (what & HCD_BROKEN) LOG("port %u: the controller reports an error of the host", number);
+    [self look];
+    if (interrupts) hcd_interrupts(&port.ehci, true), hcd_interrupts(&port.ohci, true);
+}
+/* Waits for the next interrupt after `*seen` of them, half a second at most. False: there never are any. */
+- (BOOL)wait:(io_connect_t)connection seen:(uint64_t *)seen {
+    const uint64_t in[] = {number - 1, *seen};
+    uint32_t n = 1;
+    return IOConnectCallScalarMethod(connection, USB2_WAIT, in, 2, seen, &n) == KERN_SUCCESS;
+}
+/* Both controllers have to show that their interrupts arrive, or the program goes on looking by itself. Before there are any
+ * transfers, so not on the queue. */
+- (void)listen:(io_connect_t)connection {
+    uint64_t seen = 0;
+    BOOL ok = YES;
+    for (int i = 0; ok && i < 2; i++) {
+        struct hcd *hcd = i ? &port.ohci : &port.ehci;
+        ok = [self wait:connection seen:&seen]; /* what there was before */
+        const uint64_t before = seen;
+        hcd_interrupt_test(hcd, true);
+        ok = ok && [self wait:connection seen:&seen] && seen != before;
+        hcd_interrupt_test(hcd, false);
+        if (!ok) LOG("port %u: no interrupts from %s, looking instead", number, i ? "OHCI" : "EHCI");
+    }
+    if (!ok) return;
+    interrupts = true;
+    __unsafe_unretained Bus *me = self;
+    [NSThread detachNewThreadWithBlock:^{
+      pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+      uint64_t count = seen;
+      dispatch_sync(me->queue, ^{
+        [me interrupted];
+      });
+      while (me->interrupts) {
+          const uint64_t before = count;
+          if (![me wait:connection seen:&count]) usleep(100000);
+          if (count == before) continue;
+          dispatch_sync(me->queue, ^{
+            [me interrupted];
+          });
+      }
+    }];
+}
+
 - (void)look {
     const unsigned active = hcd_poll(&port.ehci) + (port.slow ? hcd_poll(&port.ohci) : 0);
     for (Endpoint *p in timed)
@@ -670,14 +722,25 @@ static struct hcd_config configOf(Device *d, uint8_t endpoint, const uint8_t *de
                                                              : eighths * 62500u;
             if (p->active && wait < next) next = wait > 100 * NSEC_PER_USEC ? wait : 100 * NSEC_PER_USEC;
         }
+    /* The timer is only for lost interrupts then, and for isochronous packets, which do not interrupt. */
+    if (interrupts && !timed.count && next < 5 * NSEC_PER_MSEC) next = 5 * NSEC_PER_MSEC;
     [self after:next];
+}
+- (void)lookByTimer {
+    /* An event that nobody has announced? Once in a while that is a race, but not always. */
+    if (interrupts && (hcd_events(&port.ehci) | hcd_events(&port.ohci)) && ++unannounced >= 50) {
+        LOG("port %u: the interrupts do not come, looking instead", number);
+        interrupts = false;
+    }
+    [self look];
 }
 
 - (BOOL)startWithRegisters:(volatile uint8_t *)ehci
                       ohci:(volatile uint8_t *)ohci
                     memory:(void *)va
                         pa:(uint32_t)pa
-                      size:(uint32_t)size {
+                      size:(uint32_t)size
+                connection:(io_connect_t)connection {
     if (!hcd_memory_init(&memory, va, pa, size) || !port_start(&port, ehci, ohci, 0, &memory)) return NO;
     devices = [NSMutableDictionary new];
     timed = [NSMutableArray new];
@@ -698,8 +761,11 @@ static struct hcd_config configOf(Device *d, uint8_t endpoint, const uint8_t *de
     timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, DISPATCH_TIMER_STRICT, queue);
     __unsafe_unretained Bus *me = self; /* they all live as long as the program */
     dispatch_source_set_event_handler(timer, ^{
-      [me look];
+      [me lookByTimer];
     });
+#ifndef USB2_PRETEND
+    [self listen:connection]; /* with the timer, and before there are commands */
+#endif
     __block NSError *failure = nil;
     /* On the queue itself: the first command comes at once, and has to wait until `interface` is known. */
     dispatch_sync(queue, ^{
@@ -765,8 +831,10 @@ int main(int argc, char **argv) {
                                                ohci:ohci
                                              memory:pool + i * part
                                                  pa:info.pool_pa + i * part
-                                               size:part];
-            LOG("port %u: %s", i + 1, ok ? "ready" : "does not start");
+                                               size:part
+                                         connection:connection];
+            LOG("port %u: %s%s", i + 1, ok ? "ready" : "does not start",
+                bus->interrupts ? ", with interrupts" : "");
             running += ok;
         }
         if (!running) return 1;

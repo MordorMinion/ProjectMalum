@@ -547,6 +547,9 @@ malum::errno_t kpi_mbuf_pkthdr_setrcvif(malum::mbuf_t mbuf, malum::ifnet_t ifp);
 void kpi_mbuf_pkthdr_setheader(malum::mbuf_t mbuf, void *header);
 malum::errno_t kpi_mbuf_set_csum_performed(malum::mbuf_t mbuf, malum::mbuf_csum_performed_flags_t flags,
                                            uint32_t value);
+malum::errno_t kpi_mbuf_get_csum_requested(malum::mbuf_t mbuf, uint32_t *request, uint32_t *value);
+/* Works out the checksums that were requested, in software. `offset`: of the IP header */
+void kpi_mbuf_outbound_finalize(malum::mbuf_t mbuf, uint32_t protocol_family, size_t offset);
 malum::errno_t kpi_mbuf_get_tso_requested(malum::mbuf_t mbuf, uint32_t *request, uint32_t *value);
 malum::errno_t kpi_mbuf_copydata(const malum::mbuf_t mbuf, size_t offset, size_t length, void *out_data);
 void kpi_bpfattach(malum::ifnet_t ifp, uint32_t dlt, uint32_t hdrlen);

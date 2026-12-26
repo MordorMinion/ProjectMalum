@@ -254,3 +254,13 @@ uint64_t hcd_eighth(struct hcd *hcd) {
     hcd->frame += (now / 8u - hcd->frame) & 0x7ffu;
     return hcd->frame * 8u + now % 8u;
 }
+
+unsigned hcd_events(struct hcd *hcd) {
+    return hcd->ops->events(hcd);
+}
+void hcd_interrupts(struct hcd *hcd, bool on) {
+    hcd->ops->interrupts(hcd, on);
+}
+void hcd_interrupt_test(struct hcd *hcd, bool begin) {
+    hcd->ops->interrupt_test(hcd, begin);
+}

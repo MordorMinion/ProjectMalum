@@ -17,6 +17,7 @@ enum {
     CMD_ASYNC = 1u << 5,
     CMD_DOORBELL = 1u << 6
 };
+enum { STS_DONE = 3u << 0, STS_PORT = 1u << 2, STS_BROKEN = 1u << 4 };
 enum { STS_ADVANCE = 1u << 5, STS_HALTED = 1u << 12, STS_ALL = 0x3fu };
 
 enum { LINK_END = 1u, LINK_TIMED = 0u, LINK_QH = 2u, LINK_SPLIT = 4u };
@@ -390,8 +391,28 @@ static uint32_t frame(struct hcd *hcd) {
     return hcd->op[FRINDEX] >> 3;
 }
 
-static const struct hcd_ops kOps = {open, close, start,  stop,   poll,        clear,       update,
-                                    NULL, frame, eighth, packet, packet_over, packets_stop};
+static unsigned events(struct hcd *hcd) {
+    const uint32_t status = hcd->op[USBSTS] & (STS_DONE | STS_PORT | STS_BROKEN);
+    if (status) hcd->op[USBSTS] = status; /* cleared by writing 1 */
+    return (status & STS_DONE ? HCD_DONE : 0u) | (status & STS_PORT ? HCD_PORT : 0u) |
+           (status & STS_BROKEN ? HCD_BROKEN : 0u);
+}
+static void interrupts(struct hcd *hcd, bool on) {
+    hcd->op[USBINTR] = on ? STS_DONE | STS_PORT | STS_BROKEN : 0u;
+}
+
+/* It interrupts when it has gone round the ring. */
+static void interrupt_test(struct hcd *hcd, bool begin) {
+    hcd->op[USBINTR] = 0;
+    hcd->op[USBSTS] = STS_ADVANCE;
+    if (!begin) return;
+    hcd->op[USBINTR] = STS_ADVANCE;
+    hcd->op[USBCMD] |= CMD_DOORBELL;
+}
+
+static const struct hcd_ops kOps = {open,         close,  start,      stop,          poll,   clear,
+                                    update,       NULL,   frame,      eighth,        packet, packet_over,
+                                    packets_stop, events, interrupts, interrupt_test};
 
 /* A queue head that does nothing but lead to the next one */
 static struct qh *make_node(struct hcd *hcd) {

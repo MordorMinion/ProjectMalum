@@ -89,6 +89,9 @@ struct hcd_ops {
     bool (*packet_over)(struct hcd_pipe *pipe, const struct hcd_packet *packet, enum hcd_status *status,
                         uint32_t *length);
     void (*packets_stop)(struct hcd_pipe *pipe);
+    unsigned (*events)(struct hcd *hcd);
+    void (*interrupts)(struct hcd *hcd, bool on);
+    void (*interrupt_test)(struct hcd *hcd, bool begin);
 };
 
 struct hcd_pipe {
@@ -129,6 +132,14 @@ struct hcd {
 /* Both start a controller whose clocks and PHY are on, with no transfers. */
 bool ehci_start(struct hcd *hcd, volatile uint8_t *regs, struct hcd_memory *memory);
 bool ohci_start(struct hcd *hcd, volatile uint8_t *regs, struct hcd_memory *memory);
+
+/* What the controller has reported since the last call, whether or not it may interrupt */
+enum { HCD_DONE = 1u, HCD_PORT = 2u, HCD_BROKEN = 4u };
+unsigned hcd_events(struct hcd *hcd);
+/* May it interrupt for these? The end of each transfer is one, that of isochronous packets is not. */
+void hcd_interrupts(struct hcd *hcd, bool on);
+/* Has it interrupt within a millisecond, for nothing; with `begin` false that is over. Before there are pipes. */
+void hcd_interrupt_test(struct hcd *hcd, bool begin);
 
 struct hcd_pipe *hcd_open(struct hcd *hcd, const struct hcd_config *config);
 void hcd_close(struct hcd_pipe *pipe);

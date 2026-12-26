@@ -79,8 +79,9 @@ inline constexpr ConfigSpace kCardWriteMask = make_card_write_mask();
 // address, never from enumeration order.
 struct Bridge {
     ConfigSpace functions[kFunctions] = {make_config(), make_config()};
-    ConfigSpace network = make_card(0x10ecu, 0x8125u, 5u, 2u, 0u); /* RTL8125B */
-    bool has_network = false;
+    ConfigSpace network[2] = {make_card(0x10ecu, 0x8125u, 5u, 2u, 0u),
+                              make_card(0x10ecu, 0x8125u, 5u, 2u, 0u)}; /* RTL8125B */
+    uint32_t networks = 0u;                                             /* how many of them there are */
 
     struct Address {
         uint32_t bus, dev, fn, reg;
@@ -94,7 +95,7 @@ struct Bridge {
     ConfigSpace *function_at(const Address &a) noexcept {
         if (a.bus != 0u || a.fn != 0u) return nullptr;
         if (a.dev < kFunctions) return &functions[a.dev];
-        return a.dev == kFunctions && has_network ? &network : nullptr;
+        return a.dev - kFunctions < networks ? &network[a.dev - kFunctions] : nullptr;
     }
 
     static uint32_t cfg_get(const ConfigSpace &c, uint32_t reg, uint32_t width) noexcept {
@@ -116,7 +117,7 @@ struct Bridge {
         const Address a = decode(space, offset);
         ConfigSpace *c = function_at(a);
         if (!c || a.reg + width > sizeof(c->b)) return;
-        const ConfigSpace &mask = c == &network ? kCardWriteMask : kWriteMask;
+        const ConfigSpace &mask = a.dev >= kFunctions ? kCardWriteMask : kWriteMask;
         for (uint32_t i = 0; i < width; ++i) {
             const uint8_t m = mask.b[a.reg + i];
             const uint8_t v = static_cast<uint8_t>(value >> (8u * i));

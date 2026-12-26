@@ -22,7 +22,8 @@ controllers (`rkusb` or `usb start`). The log is `/var/log/malum_usb2d.log`; wit
 
 - `tests/test_usb2_qemu.py` of the repository runs all but `malum_usb2d.m` on QEMU's EHCI with an OHCI companion, in a Linux guest
   without USB drivers (`MALUM_LINUX_IMAGE`: any arm64 kernel): disks at 480 Mbit/s and at 12 behind a hub, keyboards at both, a
-  mouse behind a hub, short packets, stalls, transfers that are taken back, sound at 12 Mbit/s.
+  mouse behind a hub, short packets, stalls, transfers that are taken back, sound at 12 Mbit/s. The test looks at a transfer only
+  when the controller has reported something, as with interrupts.
 - `tests/test_usb2_timed.py`: isochronous transfers of `ehci.c`, for which QEMU has no device, against a model of the controller.
 - `PRETEND=1 ./build.sh` builds it with devices that do not exist instead of the hardware, to test it with Apple's drivers: a hub, a
   disk, a slow keyboard, a headset and a source of data at the rate of a camera. SIGUSR1 pulls the hub out and plugs it in again.
@@ -37,7 +38,8 @@ controllers (`rkusb` or `usb start`). The log is `/var/log/malum_usb2d.log`; wit
 - Isochronous IN transfers need the kernel of this repository: Apple's copies nothing back for controllers whose driver is a program
   (`malum_usb2_copy_back`, `usb2_rk3588.cpp`).
 - What a microphone hears has only been compared for the source, not through Apple's sound system.
-- No interrupts from the controllers: the program looks at them, up to ten thousand times a second while data moves.
+- Isochronous packets do not interrupt: while there are such pipes, the program looks at the controllers each millisecond. All
+  other transfers do; at its start each controller has to show that its interrupts arrive, or the program looks at it all the time.
 - A pipe has one transfer at a time, of 64 KiB at most.
 - `com.apple.developer.usb.host-controller-interface` is the entitlement that Apple wants for the interface. macOS on this port
   takes a program of root without it, and ends one that claims it without Apple's signature.

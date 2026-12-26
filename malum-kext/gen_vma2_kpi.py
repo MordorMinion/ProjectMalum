@@ -231,6 +231,8 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_mbuf_pkthdr_setrcvif", "_mbuf_pkthdr_setrcvif"),
     ("kpi_mbuf_pkthdr_setheader", "_mbuf_pkthdr_setheader"),
     ("kpi_mbuf_set_csum_performed", "_mbuf_set_csum_performed"),
+    ("kpi_mbuf_get_csum_requested", "_mbuf_get_csum_requested"),
+    ("kpi_mbuf_outbound_finalize", "_mbuf_outbound_finalize"),
     ("kpi_mbuf_copydata", "_mbuf_copydata"),
     ("kpi_mbuf_get_tso_requested", "_mbuf_get_tso_requested"),
     ("kpi_bpfattach", "_bpfattach"),
