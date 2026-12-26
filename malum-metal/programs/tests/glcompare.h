@@ -22,6 +22,7 @@ static BOOL draw(const struct scene *scene, int profile, BOOL software, uint8_t 
     GLint count = 0;
     if (CGLChoosePixelFormat(a, &format, &count) || !format || CGLCreateContext(format, NULL, &c)) return NO;
     CGLSetCurrentContext(c);
+    if (getenv("THREAD")) CGLEnable(c, kCGLCEMPEngine); /* as gldrawable.m does for a window */
     snprintf(renderer, 100, "%s", glGetString(GL_RENDERER));
     g_said[0] = 0;
     scene->draw();

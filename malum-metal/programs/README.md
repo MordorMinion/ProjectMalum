@@ -71,7 +71,7 @@ They run on the board, after the driver was installed or with `MALUM_PROGRAM_DRI
 | `names` | Argument buffers that the program or a kernel fills with addresses and resource numbers, without an encoder |
 | `vertices` | Vertex buffers whose stride comes with the draw, for vertices and instances; packed attributes, whole numbers as floats, flat ones |
 | `kernels` | Threads that do not fill their threadgroups at barriers, texture buffers, the reflection of pipelines |
-| `glsame`, `glold` | OpenGL 4.1 and 2.1 in 27 scenes against Apple's software renderer, in the session of the logged in user |
+| `glsame`, `glold` | OpenGL 4.1 and 2.1 in 27 scenes against Apple's software renderer, in the session of the logged in user; with `THREAD=1` by the multithreaded engine |
 | `memory` | 40,000 small buffers, each with its own bytes, and what stays allocated in a program that keeps its finished encoders |
 | `rewrite` | A buffer that gets new bytes between two draws, by a blit, a kernel or both, in Metal's memory and the program's own |
 | `surfaces` | The texture of an IOSurface made again and again, with views, and that its memory is given back |
@@ -108,6 +108,8 @@ Apple's OpenGL draws with Metal (AppleMetalOpenGLRenderer), and here it does so 
 - Its functions are not LLVM bitcode. The library that Metal's compiler service has for them translates them in the program
   itself (`opengl.m`).
 - It learns from a pipeline's reflection where to bind what (`reflection.m`).
+- For programs with an OpenGL window the driver switches on Apple's multithreaded engine, which translates in a thread of its own
+  (`gldrawable.m`). `MALUM_GL_THREAD=0` in the environment leaves it to the program.
 - A window's pictures are IOSurfaces that the driver makes (`gldrawable.m`) and the kernel hands on to SkyLight, which copies
   them into a `CAMetalLayer` of the window (`malum-kext/accel_surface.cpp`).
 

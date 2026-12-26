@@ -8,14 +8,14 @@ Pictures per second, 26 December 2026, the same 16 GB board with a heatsink and 
 
 | Game | Window | Linux | macOS | macOS / Linux |
 |---|---|---|---|---|
-| Doom 3's demo, a recorded tour of 28 places (dhewm3 1.5.5) | 1280x720 | 138 | 80 | 58 % |
-| OpenArena, recorded match, OpenGL 1 renderer | 1280x720 | 172.9 | 117 to 122 | 69 % |
-| OpenArena, recorded match, OpenGL 2 renderer | 1280x720 | 61.2 | 45.9 | 75 % |
+| Doom 3's demo, a recorded tour of 28 places (dhewm3 1.5.5) | 1280x720 | 138 | 93 | 67 % |
+| OpenArena, recorded match, OpenGL 1 renderer | 1280x720 | 172.9 | 130 | 75 % |
+| OpenArena, recorded match, OpenGL 2 renderer | 1280x720 | 61.2 | 47.9 | 78 % |
 | SuperTuxKart 1.5, its benchmark, Vulkan | 1280x720 | 105 | 79 | 75 % |
 | SuperTuxKart 1.5, its benchmark, OpenGL | 1280x720 | 91 | 40 | 44 % |
 | vkQuake 1.37.0, demos 1 to 3 of the free Quake 1.06, Vulkan | 1280x720 | 125, 125, 121 | 116, 120, 114 | 94 % |
 | the same, demo 1, without its ambient occlusion (`r_ssao 0`) | 1280x720 | 391 | 260 | 66 % |
-| Luanti, standing at the start of one world, view range 200 | 1024x600 | 202 | 119 | 59 % |
+| Luanti, standing at the start of one world, view range 200 | 1024x600 | 202 | 131 | 65 % |
 
 The day before, with 786 MHz in Linux and 750 MHz in macOS, these were 173, 60.2, 87.9, 78.5 and 205 for Linux and 112, 44.0,
 61.5, 37.0 and 104 for macOS, without Doom 3. The faster clock helps SuperTuxKart; the processor limits the others.
@@ -45,6 +45,12 @@ What was not:
 
 ## Where the time goes in macOS
 
+- **OpenGL has a second thread** since 26 December. Half of the main thread of Doom 3 was Apple's translation of OpenGL to Metal, which
+  Apple's OpenGL can do in a thread of its own if a program asks for it. The driver asks for programs with an OpenGL window
+  (`malum-metal/programs/gldrawable.m`; not with `MALUM_GL_THREAD=0` in the environment): Doom 3 went from 81 to 93, OpenArena from
+  120 to 130, Luanti from 119 to 131, SuperTuxKart stayed at 40. In Doom 3 that thread is now the slower one, and the game waits for
+  it once in each picture, in `glGetError()`. The profiles below are from before.
+- A dialog with macOS's glass that lies over a game costs it 5 % (Doom 3 88 instead of 93), as it is drawn anew for each picture.
 - **OpenGL 2 renderer of OpenArena**: one core is busy with the game, Apple's OpenGL and this port's Metal driver, the
   GPU waits. Apple's OpenGL makes about 1200 command buffers of one picture (`malum-metal/programs/README.md`): it hands in all
   it has at each `glBufferSubData` into a buffer that is in use, which is 43 % of the main thread.

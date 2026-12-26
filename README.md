@@ -50,13 +50,13 @@ measured](docs/rk3588/performance.md)):
 
 | Game | macOS | Linux |
 |---|---|---|
-| Doom 3 (demo), 1280x720 | 80 | 138 |
-| OpenArena, OpenGL 1, 1280x720 | 119 | 173 |
-| OpenArena, OpenGL 2, 1280x720 | 46 | 61 |
+| Doom 3 (demo), 1280x720 | 93 | 138 |
+| OpenArena, OpenGL 1, 1280x720 | 130 | 173 |
+| OpenArena, OpenGL 2, 1280x720 | 48 | 61 |
 | SuperTuxKart, Vulkan, 1280x720 | 79 | 105 |
 | SuperTuxKart, OpenGL, 1280x720 | 40 | 91 |
 | vkQuake, Vulkan, 1280x720 | 117 | 124 |
-| Luanti, 1024x600 | 119 | 202 |
+| Luanti, 1024x600 | 131 | 202 |
 
 ### To do
 
