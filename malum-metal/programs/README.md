@@ -76,6 +76,7 @@ They run on the board, after the driver was installed or with `MALUM_PROGRAM_DRI
 | `surfaces` | The texture of an IOSurface made again and again, with views, and that its memory is given back |
 | `between` | Buffers that a copy or a kernel changes between two draws into the same picture |
 | `shown` | The kernel's sign that the GPU still writes to a surface: who waits, for how long, and what a killed program leaves |
+| `primitives` | All ten kinds of primitive of OpenGL, flat and smooth, from arrays and indices, against the same shapes taken apart; depth ranges; polygon modes |
 | `glorder` | An OpenGL window whose pictures have one colour each, their number: to look at, or to check in a recording of the screen |
 | `series` | Dispatches that read what the one before has written, any number of threads in a group, and what 2000 small ones cost |
 | `fault` | What comes after a fault of the GPU, also when there is no memory just then: with `MALUM_GPU_LIMIT=67108864` |
@@ -94,7 +95,11 @@ saying so, and a first version of both passed because both sides used the same o
 
 Apple's OpenGL draws with Metal (AppleMetalOpenGLRenderer), and here it does so on the Mali:
 
-- The accelerator service names that renderer (`IOGLBundleName`), and `-vendorName` of the device tells it how to treat the GPU.
+- The accelerator service names that renderer (`IOGLBundleName`).
+- It has a table for each maker of GPUs of what they can beyond Metal, and picks one by `-vendorName` and `-className`. The one of
+  Apple's AMD driver fits: OpenGL's depth from -1 to 1 (`rwa_render_shape.opengl_depth`) and `-setProvokingVertexMode:`. It asks
+  `-supportsPrimitiveType:` for the rest, and gets line loops, fans and quads, the last as two triangles each through indices
+  that are made once. What it finds missing there it does with a kernel for each draw.
 - Its functions are not LLVM bitcode. The library that Metal's compiler service has for them translates them in the program
   itself (`opengl.m`).
 - It learns from a pipeline's reflection where to bind what (`reflection.m`).
@@ -131,6 +136,8 @@ Apple's OpenGL draws with Metal (AppleMetalOpenGLRenderer), and here it does so 
   reflection. Indirect command buffers hold no mesh draws and no patches.
 - The processor sees the memory of a buffer without its cache. Reading much of it takes long: `rays` took 23 s on it and takes 3 s
   on a copy.
+- The GPU has no polygon modes. `-setTriangleFillMode:` is done with new indices for lines or points, written by the processor,
+  and those are drawn whichever way the triangle faces.
 - OpenGL: tessellation runs with one level for every patch, and only the first viewport is used.
 - The reflection of a pipeline has no members of structs, and argument buffers have no names in it.
 - A kernel with a barrier in a loop or a branch is refused when its threads do not fill their threadgroups: this GPU would wait
