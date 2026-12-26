@@ -21,8 +21,8 @@ launchctl bootstrap system $GPUD || exit 1
 i=0
 until grep -q '^warmed ' $LOG 2>/dev/null; do
     i=$((i + 1))
-    [ $i -gt 300 ] && { echo "the graphics daemon is not ready after 5 minutes; no desktop"; exit 1; }
-    sleep 1
+    [ $i -gt 1500 ] && { echo "the graphics daemon is not ready after 5 minutes; no desktop"; exit 1; }
+    sleep 0.2
 done
 launchctl enable system/com.apple.WindowServer
 launchctl bootstrap system $WS

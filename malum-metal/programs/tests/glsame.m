@@ -497,6 +497,7 @@ static void copies(void) {
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 7, 5, SIZE - 7, GL_RGBA, GL_UNSIGNED_BYTE, black);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 45, 7, 19, 33, GL_RGBA, GL_UNSIGNED_BYTE, black);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 5, 37, 35, 27, GL_RGBA, GL_UNSIGNED_BYTE, black);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 40, 37, 5, 3, GL_RGBA, GL_UNSIGNED_BYTE, black);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 40, 50, 24, 14, GL_RGBA, GL_UNSIGNED_BYTE, black);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 60, 40, 4, 10, GL_RGBA, GL_UNSIGNED_BYTE, black);
     glGenerateMipmap(GL_TEXTURE_2D);

@@ -39,6 +39,10 @@ used: the plug-in describes them, the daemon adds them to the manifest (`learned
 for the daemon and is complete after a while. `mk_manifest.py` makes a first one from what the plug-in records in
 `/private/tmp/malum_shaders`. Only pipelines with functions of CoreAnimation's library can be learned.
 
+Mesa's disk cache (`MESA_SHADER_CACHE_DIR`) keeps the functions twice: translated from AIR to NIR, which is nearly all of the
+work, and compiled for the GPU. Its keys have the build in them, so the first start after an update fills it again: 16 seconds
+for 415 pipelines on an RK3588, 2.6 later. Programs that use Metal keep theirs in `~/.cache/mesa_shader_cache`.
+
 To start the desktop at boot, install `desktop/`: `start-desktop.sh` (mode 755) and `gpud.plist` in
 `/usr/local/malum/` next to `malum_gpud` and the manifest (`pipelines.txt`), and `org.malum.desktop.plist` in
 `/Library/LaunchDaemons/`, all owned by root:wheel. Disable WindowServer once with
