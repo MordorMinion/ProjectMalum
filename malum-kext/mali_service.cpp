@@ -12,6 +12,7 @@ namespace {
 constexpr uint32_t kServiceSize = 0x180u, kClientSize = 0x200u;
 constexpr uint32_t kMapReadOnly = 0x1000u;
 
+IOService *g_service = nullptr;
 CustomMetaClass g_service_meta{}, g_client_meta{};
 uint64_t *g_client_vptr = nullptr;
 void (*g_client_base_dtor)(void *) = nullptr;
@@ -190,6 +191,9 @@ IOReturn open_client(void *self, task_t task, void *security, uint32_t type, OSD
     *handler = static_cast<IOUserClient *>(memory);
     return kIOReturnSuccess;
 }
+IOService *service() noexcept {
+    return g_service;
+}
 bool register_service() noexcept {
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
     const bool ok =
@@ -219,7 +223,17 @@ bool register_service() noexcept {
     install_vptr(service, vptr);
     kpi_OSMetaClass_instanceConstructed(g_service_meta.as_meta());
     if (!kpi_IOService_init(service, nullptr)) return false;
-    kpi_IORegistryEntry_setName(service, MALI_SERVICE, nullptr);
+    /* System Information takes an entry of this name with these three properties and a child for the Mac's graphics, as on
+     * Apple's own chips. Programs find the service by its class. The handle only has to be the only one of its kind. */
+    kpi_IORegistryEntry_setName(service, "sgx", nullptr);
+    constexpr uint32_t kHandle = 0x4d616c69u;
+    if (OSData *handle = kpi_OSData_withBytes(&kHandle, sizeof(kHandle))) {
+        kpi_IORegistryEntry_setPropObj(service, "AAPL,phandle", reinterpret_cast<OSObject *>(handle));
+        kpi_OSObject_release(reinterpret_cast<const OSObject *>(handle));
+    }
+    if (mali_dev_info info{}; dev_query(info) == kIOReturnSuccess)
+        kpi_IORegistryEntry_setPropU64(service, "gpu-core-count",
+                                       static_cast<uint64_t>(__builtin_popcountll(info.shader_present)), 32u);
     kpi_IORegistryEntry_setPropStr(service, "IOClass", MALI_SERVICE);
     kpi_IORegistryEntry_setPropStr(service, "IOUserClientClass", MALI_CLIENT_CLASS);
     kpi_IORegistryEntry_setPropStr(service, "model", "Arm Mali-G610 (RK3588)");
@@ -227,6 +241,7 @@ bool register_service() noexcept {
     if (!resources || !kpi_IOService_attach(service, resources)) return false;
     kpi_IOService_start(service, resources);
     kpi_IOService_registerService(service, 0u);
+    g_service = service;
     klog("[MALUM-MALI] service registered\n");
     return true;
 }

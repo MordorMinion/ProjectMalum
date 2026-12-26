@@ -16,6 +16,8 @@ bool supply_on(uint32_t mhz) noexcept;
 bool start(uint64_t memory, uint64_t pool, uint64_t pool_size, uint32_t mhz) noexcept;
 /* Publish the service "MalumMali" (mali_service.cpp). */
 bool register_service() noexcept;
+/* That service, or nullptr */
+IOService *service() noexcept;
 /* Its client, for `newUserClient` of any service; kIOReturnUnsupported while the GPU does not run. */
 IOReturn open_client(void *service, task_t task, void *security, uint32_t type, OSDictionary *properties,
                      IOUserClient **handler) noexcept;

@@ -173,6 +173,10 @@ struct NvmeDriver {
 };
 
 NvmeDriver *g_nvme = nullptr;
+/* What System Information and others look for to list NVMe drives. The kernelcache for virtual Macs has no classes of these
+ * names (IONVMeFamily), so they are only a step between IOKit's classes and the driver's. */
+CustomMetaClass g_nvme_controller_meta{};
+CustomMetaClass g_nvme_storage_meta{};
 CustomMetaClass g_prov_meta{};
 CustomMetaClass g_blk_meta{};
 uint64_t *g_prov_vptr = nullptr;
@@ -1393,10 +1397,13 @@ bool start_driver(const MmioRegion &rc, uint64_t bar0_pa, uint32_t id, uint8_t l
          drv->info.smart.temperature_k > 273u ? (drv->info.smart.temperature_k - 273u) : 0u);
 
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
-    if (!g_prov_meta.init("MalumPi5NVMeController", &kpi_gMetaClass_IOService, kProvInstanceSize,
+    if (!g_nvme_controller_meta.init("IONVMeController", &kpi_gMetaClass_IOService, kProvInstanceSize,
+                                     meta_alloc_null) ||
+        !g_nvme_storage_meta.init("IONVMeBlockStorageDevice", &kpi_gMetaClass_IOBlockStorageDevice,
+                                  kBlkInstanceSize, meta_alloc_null) ||
+        !g_prov_meta.init("MalumPi5NVMeController", g_nvme_controller_meta.as_meta(), kProvInstanceSize,
                           meta_alloc_null) ||
-        !g_blk_meta.init("MalumPi5NVMe", &kpi_gMetaClass_IOBlockStorageDevice, kBlkInstanceSize,
-                         meta_alloc_null)) {
+        !g_blk_meta.init("MalumPi5NVMe", g_nvme_storage_meta.as_meta(), kBlkInstanceSize, meta_alloc_null)) {
         if (mod) kpi_OSMetaClass_postModLoad(mod);
         return false;
     }
@@ -1514,6 +1521,7 @@ bool start_driver(const MmioRegion &rc, uint64_t bar0_pa, uint32_t id, uint8_t l
     IOService *resources = kpi_IOService_getResourceService();
     if (!resources || !kpi_IOService_attach(prov, resources)) return false;
     kpi_IOService_start(prov, resources);
+    kpi_IOService_registerService(prov, 0u); /* only what is registered can be found */
     if (!kpi_IOService_attach(blk, prov)) return false;
     kpi_IOService_start(blk, prov);
 

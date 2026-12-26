@@ -95,8 +95,9 @@ IOService *publish(bool gpu) noexcept {
         set_vslot(m, kpi::kSlotNewUserClient5, new_client5);
     });
     IOService *service = client_ok && service_ok ? g_service.create(base.construct) : nullptr;
-    IOService *resources = kpi_IOService_getResourceService();
-    if (!service || !resources || !kpi_IOService_init(service, nullptr)) return nullptr;
+    IOService *provider = gpu ? mali::service() : nullptr;
+    if (!provider) provider = kpi_IOService_getResourceService();
+    if (!service || !provider || !kpi_IOService_init(service, nullptr)) return nullptr;
 
     kpi_IORegistryEntry_setName(service, "MalumAccelerator", nullptr);
     kpi_IORegistryEntry_setPropStr(service, "IOClass", "MalumAccelerator");
@@ -116,8 +117,8 @@ IOService *publish(bool gpu) noexcept {
                                        static_cast<uint64_t>(__builtin_popcountll(info.shader_present)), 32u);
     kpi_IORegistryEntry_setPropU64(service, "IOAccelRevision", 2ULL, 32u);
     kpi_IORegistryEntry_setPropU64(service, "IOAcceleratorTypes", 1ULL, 32u);
-    if (!kpi_IOService_attach(service, resources)) return nullptr;
-    kpi_IOService_start(service, resources);
+    if (!kpi_IOService_attach(service, provider)) return nullptr;
+    kpi_IOService_start(service, provider);
     kpi_IOService_registerService(service, 0u);
     return service;
 }
