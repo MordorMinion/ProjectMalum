@@ -91,6 +91,7 @@ SOURCES = [
     "display_bcm2712.cpp",
     "display_rk3588.cpp",
     "hdmi_rk3588.cpp",
+    "usb2_rk3588.cpp",
     "iomfb_rk3588.cpp",
     "accel_rk3588.cpp",
     "accel_surface.cpp",
