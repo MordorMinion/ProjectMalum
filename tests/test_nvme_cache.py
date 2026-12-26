@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
@@ -29,9 +30,13 @@ class TestNvmeCache(unittest.TestCase):
             raise unittest.SkipTest("no host C++ compiler")
         source = (KEXT / "nvme_bcm2712.cpp").read_text()
         at = source.index("IOReturn direct_rw(")
-        cls.path = (cut(source, "struct BufferMapping {", "\n};\n") + cut(source, "bool start_rw(")
-                    + source[at:source.index("IOReturn blk_doAsyncReadWrite(")]
-                    + cut(source, "IOReturn blk_doAsyncReadWrite("))
+        path = (cut(source, "bool start_rw(") + source[at:source.index("IOReturn blk_doAsyncReadWrite(")]
+                + cut(source, "IOReturn blk_doAsyncReadWrite("))
+        # The Pi 5's build maps a request's buffer; the RK3588's (MALUM_NVME_ONLY) uses the permanent mapping of RAM.
+        mapping = "struct BufferMapping {"
+        second = source[source.index(mapping) + len(mapping):]
+        cls.path = cut(source, mapping, "\n};\n") + path
+        cls.rk3588 = cut(second, mapping, "\n};\n") + path
 
     def result(self, text):
         with tempfile.TemporaryDirectory() as tmp:
@@ -43,8 +48,8 @@ class TestNvmeCache(unittest.TestCase):
                             TESTS / "nvme_cache_driver.cpp", "-o", exe], check=True)
             return subprocess.run([exe], capture_output=True, text=True, timeout=300)
 
-    def changed(self, *changes):
-        text = self.path
+    def changed(self, *changes, path=None):
+        text = path or self.path
         for old, new in changes:
             self.assertEqual(text.count(old), 1, old)
             text = text.replace(old, new)
@@ -52,6 +57,10 @@ class TestNvmeCache(unittest.TestCase):
 
     def test_data_stays_whole(self):
         done = self.result(self.path)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_data_stays_whole_through_the_permanent_mapping(self):
+        done = self.result(self.rk3588)
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_the_model_finds_each_mistake(self):
@@ -64,9 +73,11 @@ class TestNvmeCache(unittest.TestCase):
             "only part of a command cleaned": [(BEFORE, BEFORE.replace("cnt * sb", "cnt * sb - 64u"))],
             "the next command's bytes cleaned": [(BEFORE, BEFORE.replace("next * sb", "(next + cnt) * sb"))],
         }
-        for name, changes in mistakes.items():
-            with self.subTest(name):
-                done = self.changed(*changes)
+        cases = [(name, changes, path) for name, changes in mistakes.items() for path in (self.path, self.rk3588)]
+        with ThreadPoolExecutor() as pool:
+            results = list(pool.map(lambda c: self.changed(*c[1], path=c[2]), cases))
+        for (name, _, path), done in zip(cases, results, strict=True):
+            with self.subTest(name, rk3588=path is self.rk3588):
                 self.assertEqual(done.returncode, 1, done.stderr)
                 self.assertIn("FAIL line", done.stderr)
 

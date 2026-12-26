@@ -893,10 +893,15 @@ struct BufferMapping {
  * tagged, so any mapping of the page reaches its lines. */
 struct BufferMapping {
     IOMemoryDescriptor *md;
-    bool va; /* as in the version above: whether sync() does anything */
+    uintptr_t
+        va; /* where the buffer starts, for its alignment, which is the same in every mapping; 0: do nothing */
 
-    explicit BufferMapping(IOMemoryDescriptor *buffer) noexcept : md(buffer), va(buffer != nullptr) {}
-    void unmap() noexcept { va = false; }
+    explicit BufferMapping(IOMemoryDescriptor *buffer) noexcept : md(buffer), va(0u) {
+        uint64_t seg_len = 0ULL;
+        const uint64_t pa = buffer ? request_memory::segment(buffer, 0u, &seg_len) : 0ULL;
+        if (pa != 0ULL) va = kpi_ml_static_ptovirt(pa);
+    }
+    void unmap() noexcept { va = 0u; }
     BufferMapping(const BufferMapping &) = delete;
     BufferMapping &operator=(const BufferMapping &) = delete;
 

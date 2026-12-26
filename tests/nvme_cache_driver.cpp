@@ -250,6 +250,16 @@ void step(unsigned times) {
 /* What the driver calls to clean and invalidate; each line may be interleaved with everything above. */
 void model_clean_inv(void *vaddr, size_t bytes) {
     const auto va = reinterpret_cast<uint64_t>(vaddr);
+    if (va >= kPhys && va < kPhys + kRam) { /* RAM's permanent mapping, which the RK3588's build uses */
+        const Buffer *own = g_own ? g_own : g_request;
+        CHECK(bytes && va / kPage == (va + bytes - 1u) / kPage &&
+              std::find(own->page.begin(), own->page.end(), (va - kPhys) / kPage) != own->page.end());
+        for (uint64_t line = va / kLine * kLine; line < va + bytes; line += kLine) {
+            drop(line - kPhys);
+            if (below(8u) == 0u) step();
+        }
+        return;
+    }
     Buffer *b = va >= g_own_virt ? g_own : g_request;
     const uint64_t base = (va >= g_own_virt ? g_own_virt : kVirt) + b->start;
     CHECK(bytes && va >= base && va + bytes <= base + b->length);
@@ -283,6 +293,9 @@ int g_own_refs;
 IOMemoryMap *kpi_IOMemoryDescriptor_map(IOMemoryDescriptor *self, IOOptionBits) {
     if (reinterpret_cast<Buffer *>(self) == g_own) ++g_own_refs; /* the map holds one until it is released */
     return reinterpret_cast<IOMemoryMap *>(self);
+}
+uintptr_t kpi_ml_static_ptovirt(uint64_t phys) {
+    return static_cast<uintptr_t>(phys);
 }
 uintptr_t kpi_IOMemoryMap_getVirtualAddress(IOMemoryMap *map) {
     auto *b = reinterpret_cast<Buffer *>(map);
