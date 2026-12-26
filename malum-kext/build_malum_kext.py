@@ -138,6 +138,7 @@ SOURCES = [
     "cores_rk3588.cpp",
     "hdmi_audio_hw.cpp",
     "hdmi_audio_rk3588.cpp",
+    "jack_rk3588.cpp",
     "hdmi_audio_engine.cpp",
     "apple_usb.cpp",
     "apple_usb_rp1.cpp",
@@ -155,7 +156,7 @@ SOURCES = [
 ]
 
 # Two files with the same functions, each for one kind of kernel: with and without --nvme-only.
-NVME_ONLY_SOURCES = {"hdmi_audio_rk3588.cpp", "apple_usb_rk3588.cpp", "fan_rk3588.cpp", "cores_rk3588.cpp"}
+NVME_ONLY_SOURCES = {"hdmi_audio_rk3588.cpp", "jack_rk3588.cpp", "apple_usb_rk3588.cpp", "fan_rk3588.cpp", "cores_rk3588.cpp"}
 PI5_ONLY_SOURCES = {"hdmi_audio_hw.cpp", "apple_usb_rp1.cpp", "fan_pi5.cpp"}
 
 # Per-file optimisation policy (all units also pass -fno-unroll-loops):

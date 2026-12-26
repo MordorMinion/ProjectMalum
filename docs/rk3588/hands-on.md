@@ -21,5 +21,6 @@ the result into [bringup-log.md](bringup-log.md).
 
 **Other**
 
-- [ ] Headphone jack, once its driver is in.
+- [ ] Headphone jack: plug headphones in while sound plays, **not in the ears yet**, volume low. The kernel log says "headphones
+      plugged in". Both sides, no hiss or crackling, silent after pulling them out. A microphone does not work there yet.
 - [ ] Start with the SSD's kernel image gone (rename `malum-gpu.img` in its FAT partition): the SD card's takes over.
