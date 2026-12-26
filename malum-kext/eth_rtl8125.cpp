@@ -46,6 +46,9 @@ inline constexpr uint32_t kRegPhyStatus = 0x6Cu;   /* 16 bits */
 inline constexpr uint32_t kRegIntrConfig1 = 0x7Au; /* 16 bits */
 inline constexpr uint32_t kRegTxPoll = 0x90u;      /* 16 bits */
 inline constexpr uint32_t kRegPhyAccess = 0xB8u;
+inline constexpr uint32_t kRegConfigData = 0x64u, kRegConfigAccess = 0x68u;
+inline constexpr uint32_t kConfigFlag = 1u << 31, kConfigBytes = 0xf000u;
+inline constexpr uint32_t kDeviceControl = 0x78u, kRelaxedOrdering = 1u << 4, kNoSnoop = 1u << 11;
 inline constexpr uint32_t kRegRxMaxSize = 0xDAu; /* 16 bits */
 inline constexpr uint32_t kRegCommand2 = 0xE0u;  /* 16 bits */
 inline constexpr uint32_t kRegRxRing = 0xE4u;
@@ -223,6 +226,36 @@ bool phy_write(const Port &p, uint32_t reg, uint16_t value) noexcept {
         1000u, 10u, [&]() noexcept { return (p.mmio.rd32(kRegPhyAccess) & kPhyAccessFlag) == 0u; });
 }
 
+/* The chip's own PCI configuration space, through its registers. */
+bool config_read(const Port &p, uint32_t at, uint32_t &value) noexcept {
+    p.mmio.wr32(kRegConfigAccess, kConfigBytes | at);
+    if (!platform::wait_us_until(
+            1000u, 10u, [&]() noexcept { return (p.mmio.rd32(kRegConfigAccess) & kConfigFlag) != 0u; }))
+        return false;
+    value = p.mmio.rd32(kRegConfigData);
+    return true;
+}
+bool config_write(const Port &p, uint32_t at, uint32_t value) noexcept {
+    p.mmio.wr32(kRegConfigData, value);
+    p.mmio.wr32(kRegConfigAccess, kConfigFlag | kConfigBytes | at);
+    return platform::wait_us_until(
+        1000u, 10u, [&]() noexcept { return (p.mmio.rd32(kRegConfigAccess) & kConfigFlag) == 0u; });
+}
+
+/* After a reset PCI Express devices may let their writes overtake each other. The chip then says that a frame is there
+ * before its last bytes are in memory, and the CPU reads what the buffer had before: some places in a gigabyte, which no
+ * checksum finds, as the chip has checked the frame and not the memory. */
+void keep_writes_in_order(const Port &p) noexcept {
+    uint32_t before = 0u, after = 0u;
+    if (!config_read(p, kDeviceControl, before) ||
+        !config_write(p, kDeviceControl, before & 0xffffu & ~(kRelaxedOrdering | kNoSnoop)) ||
+        !config_read(p, kDeviceControl, after) || (after & (kRelaxedOrdering | kNoSnoop)) != 0u)
+        klog("[MALUM-ETH] en%u: writes may overtake each other (0x%x)\n", p.unit, after);
+    else
+        klog("[MALUM-ETH] en%u: writes in order (device control 0x%x, was 0x%x)\n", p.unit, after & 0xffffu,
+             before & 0xffffu);
+}
+
 /* U-Boot leaves the PHY offering only 10 and 100 Mbit/s: offer 1000 and 2500 too. */
 void advertise_all_speeds(const Port &p) noexcept {
     uint16_t gigabit = 0u, multi_gig = 0u;
@@ -339,6 +372,7 @@ bool start_chip(Port &p) noexcept {
     wr8(p, kRegLock, 0u);
     set_rx_mode(p);
     p.mmio.wr32(kRegIntrStatus, 0xFFFFFFFFu);
+    keep_writes_in_order(p);
     return true;
 }
 
@@ -430,12 +464,18 @@ uint32_t poll_rx(Port &p) noexcept {
     mbuf_t head = nullptr;
     mbuf_t tail = nullptr;
     ifnet_stat_increment_param stats{};
-    uint32_t n = 0u;
-    for (; n < kRxBatchMax; ++n) {
+    uint32_t n = 0u, ready = 0u;
+    while (ready < kRxBatchMax && (rx[(p.rx_next + ready) % kRxRingSize].status & kDescOwn) == 0u)
+        ++ready;
+    if (ready == 0u) return 0u;
+    /* A status can be there before the last bytes of its frame, which are still on their way through the SoC. The answer to
+     * a read of the chip comes after all that it had written before. */
+    platform::dsb_sy();
+    (void)p.mmio.rd32(kRegIntrStatus);
+    platform::dsb_sy();
+    for (; n < ready; ++n) {
         const uint32_t slot = p.rx_next % kRxRingSize;
         const uint32_t status = rx[slot].status;
-        if ((status & kDescOwn) != 0u) break;
-        platform::dsb_ld(); /* the frame only after the status that announces it */
         uint8_t *buf = p.rx_buf + static_cast<size_t>(slot) * kBufSize;
         const uint32_t with_crc = status & kRxLenMask;
         const bool whole = (status & (kDescFirst | kDescLast)) == (kDescFirst | kDescLast);
