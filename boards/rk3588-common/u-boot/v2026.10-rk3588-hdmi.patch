@@ -1,7 +1,8 @@
 U-Boot v2026.10: a picture on HDMI0 of the RK3588
 
 Adds the command `rkhdmi`, which starts the HDMI PHY, the HDMI transmitter and the VOP2 with a 32-bit framebuffer
-at 0x65000000 and draws a test picture. The mode is the one that the monitor's EDID prefers, or the largest in it that
+at 0x65000000, black. `rkhdmi auto ADDRESS` puts the picture at ADDRESS in the middle, any BMP of 24 bits a pixel, which
+stays until macOS draws; `rkhdmi bars` draws a test picture. The mode is the one that the monitor's EDID prefers, or the largest in it that
 needs no more than 340 MHz, or 1920x1080 at 60 Hz without an EDID; `rkhdmi 1280x720` takes that one from the EDID.
 `rkhdmi status` prints the measured signal. Register values and order are those of the Linux v6.18 drivers (GPL-2.0).
 macOS takes the picture over with malum_vop (malum-kext/README.md). Apply with patch -p1.
@@ -19,7 +20,7 @@ diff -urN a/arch/arm/mach-rockchip/rk3588/Makefile b/arch/arm/mach-rockchip/rk35
 diff -urN a/arch/arm/mach-rockchip/rk3588/hdmi_fb.c b/arch/arm/mach-rockchip/rk3588/hdmi_fb.c
 --- a/arch/arm/mach-rockchip/rk3588/hdmi_fb.c
 +++ b/arch/arm/mach-rockchip/rk3588/hdmi_fb.c
-@@ -0,0 +1,501 @@
+@@ -0,0 +1,535 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Framebuffer on HDMI0 of the RK3588, in the monitor's preferred mode if that needs no more than HDMI 1.4's 340 MHz.
@@ -348,6 +349,35 @@ diff -urN a/arch/arm/mach-rockchip/rk3588/hdmi_fb.c b/arch/arm/mach-rockchip/rk3
 +	flush_dcache_range(fb, fb + width * height * 4);
 +}
 +
++static u32 le32(const u8 *p)
++{
++	return p[0] | p[1] << 8 | p[2] << 16 | (u32)p[3] << 24;
++}
++
++/* Black, and in the middle the picture at `bmp`, if there is one: 24 bits a pixel, not compressed, bottom row first */
++static void boot_picture(ulong fb, u32 width, u32 height, const u8 *bmp)
++{
++	u32 w, h, x, y;
++
++	memset((void *)fb, 0, width * height * 4);
++	if (bmp && bmp[0] == 'B' && bmp[1] == 'M') {
++		w = le32(bmp + 18);
++		h = le32(bmp + 22);
++		if (le32(bmp + 26) != (1 | 24 << 16) || le32(bmp + 30) || le32(bmp + 10) > 1024 || !w || !h ||
++		    w > width || h > height)
++			printf("the picture has to be a BMP of 24 bits a pixel that fits the screen\n");
++		else
++			for (y = 0; y < h; y++) {
++				const u8 *from = bmp + le32(bmp + 10) + (h - 1 - y) * ((w * 3 + 3) & ~3);
++				u32 *to = (u32 *)fb + ((height - h) / 2 + y) * width + (width - w) / 2;
++
++				for (x = 0; x < w; x++, from += 3)
++					to[x] = from[0] | from[1] << 8 | from[2] << 16;
++			}
++	}
++	flush_dcache_range(fb, fb + width * height * 4);
++}
++
 +/* The monitor's signals: detection and its data channel. */
 +static void pins_on(void)
 +{
@@ -487,6 +517,7 @@ diff -urN a/arch/arm/mach-rockchip/rk3588/hdmi_fb.c b/arch/arm/mach-rockchip/rk3
 +static int do_rkhdmi(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
 +{
 +	const ulong fb = 0x65000000;
++	const char *want = argc > 1 && strcmp(argv[1], "auto") && strcmp(argv[1], "bars") ? argv[1] : NULL;
 +	struct mode m;
 +
 +	if (argc > 1 && !strcmp(argv[1], "status")) {
@@ -502,9 +533,12 @@ diff -urN a/arch/arm/mach-rockchip/rk3588/hdmi_fb.c b/arch/arm/mach-rockchip/rk3
 +	hdmi_init();
 +	pins_on();
 +	mdelay(20);
-+	choose(argc > 1 ? argv[1] : NULL, &m);
++	choose(want, &m);
 +	printf("%ux%u, %u kHz\n", m.width, m.height, m.khz);
-+	bars(fb, m.width, m.height);
++	if (argc > 1 && !strcmp(argv[1], "bars"))
++		bars(fb, m.width, m.height);
++	else
++		boot_picture(fb, m.width, m.height, argc > 2 ? (const u8 *)hextoul(argv[2], NULL) : NULL);
 +	if (phy_pll_on(m.khz)) {
 +		printf("HDMI PHY PLL did not lock: %08x\n", readl(PHY_GRF + 0x80));
 +		return 1;
@@ -519,8 +553,9 @@ diff -urN a/arch/arm/mach-rockchip/rk3588/hdmi_fb.c b/arch/arm/mach-rockchip/rk3
 +	return 0;
 +}
 +
-+U_BOOT_CMD(rkhdmi, 2, 0, do_rkhdmi, "framebuffer on HDMI0",
-+	   "[WIDTHxHEIGHT] - in the monitor's preferred mode or that one, with a test picture\nrkhdmi status");
++U_BOOT_CMD(rkhdmi, 3, 0, do_rkhdmi, "framebuffer on HDMI0",
++	   "[auto|bars|WIDTHxHEIGHT [ADDRESS]] - in the monitor's preferred mode or that one:\n"
++	   "black with the BMP at ADDRESS in the middle, or a test picture (bars)\nrkhdmi status");
 diff -urN a/arch/arm/mach-rockchip/rk3588/rkhdmi_tables.h b/arch/arm/mach-rockchip/rk3588/rkhdmi_tables.h
 --- a/arch/arm/mach-rockchip/rk3588/rkhdmi_tables.h
 +++ b/arch/arm/mach-rockchip/rk3588/rkhdmi_tables.h
