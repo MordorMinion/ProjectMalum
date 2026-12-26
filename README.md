@@ -1,3 +1,71 @@
+# macOS on the RK3588: Orange Pi 5 Plus
+
+This is a fork of [ProjectMalum](https://github.com/Cam396/ProjectMalum) by Cam396, which runs macOS 27 on the Raspberry Pi 5.
+It adds boards with the Rockchip RK3588. macOS runs on the processor itself, not in a virtual machine. **[How to set it
+up](docs/rk3588/HOWTO.md)** · [The original project's page](#the-original-projects-page) starts further down.
+
+It is an experiment. Apple's software is not in this repository, some ports have never had a device in them, and you should not
+trust it with files you need.
+
+## Status, 26 December 2026
+
+macOS 27.2.1 starts from an NVMe SSD to the desktop on an Orange Pi 5 Plus with 16 GB.
+
+| [![From the reset to About This Mac and System Report](docs/rk3588/images/boot.webp)](docs/rk3588/video/boot.mp4) | [![Doom 3 at 60 pictures a second](docs/rk3588/images/doom3.webp)](docs/rk3588/video/doom3.mp4) |
+|---|---|
+| **From reset to desktop**, About This Mac and System Report ([video](docs/rk3588/video/boot.mp4), 83 s; the preview runs four times as fast) | **Doom 3's demo**, loading and running ([video](docs/rk3588/video/doom3.mp4), 77 s; the preview runs twice as fast) |
+
+![The top of the board: which connectors and chips work in macOS](docs/rk3588/images/ports-front.webp)
+![The bottom of the board: the NVMe slot and the network chips work, the SD card only starts the board, and there is nothing for the connectors for a display, touch and a camera](docs/rk3588/images/ports-back.webp)
+
+**Works**
+
+- The desktop, drawn by the Mali-G610 through a Metal driver of this project's; Metal and OpenGL for programs and games
+- 7 of the 8 processor cores, 11.9 GB of memory for macOS and up to 2 GB for the GPU
+- NVMe SSD, network at 1 Gbit/s, keyboard, mouse and storage on the USB 3 ports, one HDMI output with sound
+- 1080p video at 60 pictures a second, decoded by the processor
+
+**Has a driver, but nobody has tried it with a device yet** ([list](docs/rk3588/hands-on.md))
+
+- USB 2 ports, USB-C, the second network port, 2.5 Gbit/s, the headphone jack, the microphone, other monitors
+
+**Does not work**
+
+- Wi-Fi, the second HDMI output and the HDMI input, DisplayPort over USB-C, eMMC, the SD card inside macOS, the 40-pin header
+- The video decoder and the NPU. Protected video (streaming services) is not planned.
+- An Apple Account and macOS updates have not been tried. Do not install Apple's updates.
+
+### Games, compared with Linux
+
+Pictures per second on the same board, both with the GPU at 1000 MHz and the same settings ([how it was
+measured](docs/rk3588/performance.md)):
+
+| Game | macOS | Linux |
+|---|---|---|
+| Doom 3 (demo), 1280x720 | 80 | 138 |
+| OpenArena, OpenGL 1, 1280x720 | 119 | 173 |
+| OpenArena, OpenGL 2, 1280x720 | 46 | 61 |
+| SuperTuxKart, Vulkan, 1280x720 | 75 | 105 |
+| SuperTuxKart, OpenGL, 1280x720 | 40 | 91 |
+| Luanti, 1024x600 | 119 | 202 |
+
+### To do
+
+- Find out why the games' own code takes longer in macOS than in Linux
+- Share the memory between processor and GPU as they need it. The split is fixed when the kernel image is made, and about 1.5 GB
+  that lie apart from the rest are not used at all
+- Start without an SD card, with the whole system on the M.2 drive. The RK3588 cannot start from NVMe by itself, so the
+  bootloader has to go into the board's SPI flash
+- The tests that need somebody at the board
+- The Radxa Rock 5B+, the second HDMI output, and the NPU
+
+<sub>Pictures of the board: Shenzhen Xunlong Software (Orange Pi), with this project's labels. Doom 3 is id Software's; its demo is
+not part of this repository.</sub>
+
+---
+
+<a id="the-original-projects-page"></a>
+
 <h1 align="center">
   <a href="docs/assets/logo/malum-light.svg#gh-light-mode-only"><img src="docs/assets/logo/malum-light.svg" alt="Malum" width="350"></a>
   <a href="docs/assets/logo/malum-dark.svg#gh-dark-mode-only"><img src="docs/assets/logo/malum-dark.svg" alt="Malum" width="350"></a>

@@ -59,6 +59,7 @@
 *.ppm
 *.wav
 *.mp4
+!/docs/rk3588/video/*.mp4
 *.log
 !docs/rk3588/evidence/*.log
 

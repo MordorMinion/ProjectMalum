@@ -8,7 +8,7 @@ Pictures per second, 26 December 2026, the same 16 GB board with a heatsink and 
 
 | Game | Window | Linux | macOS | macOS / Linux |
 |---|---|---|---|---|
-| Doom 3's demo, a recorded tour of 28 places (dhewm3 1.5.5) | 1280x720 | 138 | 81 | 59 % |
+| Doom 3's demo, a recorded tour of 28 places (dhewm3 1.5.5) | 1280x720 | 138 | 80 | 58 % |
 | OpenArena, recorded match, OpenGL 1 renderer | 1280x720 | 172.9 | 117 to 122 | 69 % |
 | OpenArena, recorded match, OpenGL 2 renderer | 1280x720 | 61.2 | 45.9 | 75 % |
 | SuperTuxKart 1.5, its benchmark, Vulkan | 1280x720 | 105 | 75 | 71 % |

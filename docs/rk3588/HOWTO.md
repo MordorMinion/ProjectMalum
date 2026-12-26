@@ -5,9 +5,9 @@ waiting, and some experience with Linux. If you get stuck, the serial console is
 
 Tested with this board only. Other RK3588 boards need other addresses, clocks and pins.
 
-**What was tested:** steps 1 to 6 from a fresh copy of the repository on Debian 13, and the results on the board. Step 4's disk
-image was made this way for this project's own drive on 22 December. The first start of an empty drive has not been repeated
-since, so expect small surprises there.
+**What was tested:** steps 1 to 6 from a fresh copy of the repository on Debian 13, and what they gave on the board, except for
+step 4's disk: this project's board has had its own, made the same way, since 22 December. The first start of an empty drive
+was not repeated there, so expect small surprises in step 7.
 
 ## You need
 
@@ -85,7 +85,7 @@ sudo ../venv/bin/python bringup/nvme-image/build_image.py --root-ssh-key ~/.ssh/
     --timezone America/Chicago
 ```
 
-After about 25 minutes `build/work/malum-nvme.img` is there. Put the SSD into the PC, with a USB adapter for example, find its name
+After 15 to 25 minutes `build/work/malum-nvme.img` is there. Put the SSD into the PC, with a USB adapter for example, find its name
 with `lsblk`, look twice, and write the image. **Everything on that drive is lost.**
 
 ```bash
