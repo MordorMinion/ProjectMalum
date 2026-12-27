@@ -10,9 +10,9 @@ Pictures per second, 26 December 2026, the same 16 GB board with a heatsink and 
 |---|---|---|---|---|
 | Doom 3's demo, a recorded tour of 28 places (dhewm3 1.5.5) | 1280x720 | 138 | 95 | 69 % |
 | OpenArena, recorded match, OpenGL 1 renderer | 1280x720 | 172.9 | 142 | 82 % |
-| OpenArena, recorded match, OpenGL 2 renderer | 1280x720 | 61.2 | 51.0 | 83 % |
+| OpenArena, recorded match, OpenGL 2 renderer | 1280x720 | 61.2 | 51.9 | 85 % |
 | SuperTuxKart 1.5, its benchmark, Vulkan | 1280x720 | 105 | 82 | 78 % |
-| SuperTuxKart 1.5, its benchmark, OpenGL | 1280x720 | 91 | 55 | 60 % |
+| SuperTuxKart 1.5, its benchmark, OpenGL | 1280x720 | 91 | 59 | 65 % |
 | vkQuake 1.37.0, demos 1 to 3 of the free Quake 1.06, Vulkan | 1280x720 | 125, 125, 121 | 122, 126, 120 | 99 % |
 | the same, demo 1, without its ambient occlusion (`r_ssao 0`) | 1280x720 | 391 | 273 | 70 % |
 | Luanti, standing at the start of one world, view range 200 | 1024x600 | 202 | 142 | 70 % |
@@ -68,7 +68,13 @@ What was not:
 - **OpenGL 1 renderer of OpenArena**: 45 % of the main thread are the game itself, half of that its interpreter; Apple's OpenGL
   and this port's driver share the rest. A kernel per draw is gone, which wrote new indices because the driver had no quads and
   did not say that it can take a flat colour from the last corner: 94 pictures became 112 (`malum-metal/programs/README.md`).
-- **SuperTuxKart with OpenGL** had 42 pictures a second and has 55 since 27 December. More than half of its main thread was
+- **Where the GPU's memory was wasted.** Apple's OpenGL asks for every use of every texture, a shader's writes among them, and Mesa's
+  driver then laid its pixels out in rows and did not compress them. Since the evening of 27 December all of them are in tiles, and colour
+  buffers are compressed (AFBC), also in RGBA16F. In turns with the driver before: The Witcher 2 18.6 for 15.7 pictures a second, SuperTuxKart with
+  OpenGL 59 for 54, OpenArena's OpenGL 2 renderer 52.0 for 47.6. Doom 3 and OpenArena's OpenGL 1 renderer wait for the processor and are as
+  before (four runs each: 138.4 and 137.2), as is Vulkan. The GPU gets 13 to 18 GB/s from memory (`RGBA16F`, noise, 1280x720), a core
+  copies 14.7.
+- **SuperTuxKart with OpenGL** had 42 pictures a second and has 55 since 27 December, 59 with the above. More than half of its main thread was
   `dynamic_cast`, with which the game looks at each object of the track for each picture. An earlier version of this page put that down to
   Apple's C++ library. It was this project's kernel: the library loads from C++ classes with `LDRAA`, which a Cortex-A76 does not
   have, and each one was emulated, 146,000 a second at 0.55 us and with all that the trip to the kernel throws out of the caches.

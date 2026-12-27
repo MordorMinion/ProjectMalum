@@ -19,7 +19,7 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
   - [ ] Multisampling together with effects that break up the pass: all samples go to memory and back
   - [ ] How many GPU cycles a picture takes in macOS, for the game and for WindowServer's drawing
   - [ ] What WindowServer and `malum_gpud` read and write for each picture: beside a game they slow memory by 20 % more than Weston
-  - [ ] SuperTuxKart with OpenGL, 55 of 91: waits for the thread that translates OpenGL, as Doom 3 does
+  - [ ] SuperTuxKart with OpenGL, 59 of 91: waits for the thread that translates OpenGL, as Doom 3 does
 - [ ] **Overclocking the processor, the GPU and the memory.** Where they are now ([bringup-log.md](bringup-log.md)):
   - [ ] A76: set to 2400 MHz at 1000 mV, measured 2155, as TF-A takes the clock from a ring oscillator that follows the voltage and the chip. To
         find out: whether another source of the clock or more voltage gives the full 2400, and how much is possible beyond
@@ -34,11 +34,10 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
       `LDAPUR`, `STLUR`, `EOR3` and `BCAX` are done ([README](../../malum-xlate/README.md)). Not counted: LibreOffice, video, compiling, copying
       large files, pages with much JavaScript. Spotlight's `corespotlightd` uses `SHA512H` and others of that kind for its index.
 - [ ] **The Witcher 2 (arm64, OpenGL) from Steam** starts, plays its videos, looks right and can be played, with medium settings. Menu 57 to 59
-      pictures a second, the first view of the tutorial 15 to 16 at 1280x720:
-  - [ ] **The GPU sets the pace.** A recording of one picture at 1280x720 has 69 passes: with a wait after each, 13.5 ms of the processor and 65 of the GPU. The
-        773 draws of the scene take 15 ms, 18 passes with one draw over a whole RGBA16F picture about 1 each: a mere copy of 7 MB, so memory sets
-        the pace there. To find out: whether these pictures can be compressed (AFBC) or kept in the GPU's own memory between passes, and why
-        1920x1080 needs almost twice the time
+      pictures a second, the first view of the tutorial 18.6 at 1280x720:
+  - [ ] **The GPU sets the pace.** A recording of one picture at 1280x720 has 69 passes: with a wait after each, 13.5 ms of the processor and 65 of the GPU,
+        before colour buffers were compressed. To do: the same again; the scene's 773 draws took 15 ms of it. The R32F picture of the depth is
+        not compressed, as Mesa has no such format; 1920x1080 has not been measured since
   - [ ] OpenGL's thread waits for handlers in `-commit` for 16 % of the time, which leaves the GPU without work now and then
   - [ ] Sound, and a longer game. Metal's HUD does not appear, as the game draws with OpenGL: the kernel's count of new surfaces tells the rate
 - [ ] **Other games made for Apple silicon, from Steam,** that its data marks `macosapplesilicon`: Total War: ATTILA, Potion Explosion.
@@ -75,15 +74,20 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
       (`nvme_port_bcm2712.hpp` and `nvme_port_rk3588.hpp`, `xhci_board_*.cpp`, `board_*.py`), and the shared driver knows no board. Here most of the
       RK3588 is in files of its own, too (`malum-kext/*_rk3588.*`, `boards/rk3588-common/`), but shared files ask which board it is: `nvme_bcm2712.cpp`,
       `xhci_rp1.cpp`, `apple_usb.cpp`, `eth_registry.cpp`, `hdmi_audio_engine.cpp`, `malum_pack.py`, `malum_el2.c`. NVMe first, along that interface.
+- [ ] **ON HOLD, DO NOT START YET (the owner's decision; it is expected to set this port back considerably): everything in MIT code.**
+      What Cam396 [requires for a merge](https://github.com/Cam396/ProjectMalum/pull/57#issuecomment-8130815217) (27 December): all of Malum is MIT, or clean-room.
+  - Fine: datasheets and the TRM, own measurements, code under MIT or BSD with its notice, and Linux files that are "GPL-2.0 or MIT", as
+    some of Panthor's, under MIT. Patches for U-Boot can stay GPL, apart, if nothing of them gets into Malum's own code
+  - Not fine: code, tables or sequences of steps copied or translated from GPL drivers of Linux or U-Boot, whatever the header says
+  - Where Linux is the only source: one person reads the driver and describes in own words what the hardware needs, and somebody who has
+    not read it writes the code from that. The description and who did what go into the repository. The three RK3588 ports
+    can do this for each other. The assistant that wrote the drivers here has read their sources, so it can describe, not write
+  - Named by Cam396: `hdmi_audio_rk3588.cpp` (its steps come from Linux) and `i2c_rk3588.hpp` (from `i2c-rk3x.c`), "a few more like these"
+  - Belongs to it: a line in each driver on where its registers come from. By a search for words, about half of the files for the RK3588 name a source;
+    without one are among others `mali_regs.hpp`, `pl330_ring.hpp`, `apple_usb_rk3588.cpp`, `usb_c_port.hpp`, `vdec_mmu.hpp`, `eth_rtl8125.hpp`
 - [ ] **Get ready for the original project's new order,** as Cam396 [announced it on 27 December](https://github.com/Cam396/ProjectMalum/pull/57#issuecomment-8129637764):
       shared code in one place, drivers of a chip in another, and a board picks the drivers it needs. The RK3588 is to be the first chip added
       that way, as experimental, and who has a board does the testing.
-  - [ ] **Where the details of the registers come from, a line in each driver:** a datasheet, own measurements, or another driver. Counted by a search for
-        words, not by reading: about half of the files for the RK3588 name a source. Without one are among others `mali_regs.hpp`,
-        `pl330_ring.hpp`, `apple_usb_rk3588.cpp`, `usb_c_port.hpp`, `vdec_mmu.hpp`, `eth_rtl8125.hpp`
-  - [ ] **Nothing copied or translated from a GPL driver** may be in the part under the MIT licence. To check, driver by driver: those that name Linux or
-        U-Boot, whether they took facts (addresses, values, the order of steps) or code. What is in doubt is written anew from the datasheet or
-        measurements. The patches for U-Boot are GPL, and stay apart
   - [ ] No rebase and no moving of files until Cam396 says which files went where; then small contributions, one driver each
 - [ ] **A third port to an RK3588: the Orange Pi 5 by kuudori** ([comment](https://github.com/Cam396/ProjectMalum/pull/57#issuecomment-8128032016)
       of 27 December). It takes the core policy, clock chip, power-off and watchdog from here and adds NVMe on `pcie@fe190000`, the RK3588's own
