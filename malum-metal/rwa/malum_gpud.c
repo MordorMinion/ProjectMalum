@@ -286,9 +286,12 @@ static struct {
     uint32_t surface;
     uint64_t frame; /* the last whose draws it has */
     int under_way;
+    uint32_t departs; /* the surface of the one that has not gone to the GPU yet (depart()) */
 } flight = {.lock = PTHREAD_MUTEX_INITIALIZER, .changed = PTHREAD_COND_INITIALIZER};
 
+static void depart(void);
 static void land(void) {
+    depart();
     if (!flight.under_way) return;
     pthread_mutex_lock(&flight.lock);
     while (flight.surface)
@@ -1376,36 +1379,49 @@ static void *flight_thread(void *unused) {
     return NULL;
 }
 
-/* Send off what has been drawn, for the display to wait for; 0 if it does not show this texture. */
+/* What has been drawn is a picture that the display waits for; 0 if it does not show this texture. */
 static int take_off(const struct tex *e) {
     static int started;
     pthread_t thread;
-    char why[300] = "";
     if (!e || !e->surface || !e->number || !dirty_since_finish) return 0;
     if (!started) started = pthread_create(&thread, NULL, flight_thread, NULL) ? -1 : 1;
     if (started < 0) return 0;
     land();
     if (malum_drm_surface_writing(e->number, 2)) return 0;
-    if (rwa_submit(dev, &flight.fence, why, sizeof why)) {
-        malum_drm_surface_writing(e->number, 0);
-        return 0;
-    }
     set_reading(1);
     flight.frame = frame_no;
     flight.under_way = 1;
-    dirty_since_finish = 0;
-    pthread_mutex_lock(&flight.lock);
-    flight.surface = e->number;
-    pthread_cond_broadcast(&flight.changed);
-    pthread_mutex_unlock(&flight.lock);
+    flight.departs = e->number;
     now = now == pools ? pools + 1 : pools; /* free since land() */
     return 1;
+}
+
+/* Send it off, once WindowServer has its answer. This waits until the pictures of other programs in it are drawn
+ * (wait_for_surfaces()), and those programs may be waiting for an answer of WindowServer's. */
+static void depart(void) {
+    char why[300] = "";
+    const uint32_t surface = flight.departs;
+    if (!surface) return;
+    flight.departs = 0;
+    dirty_since_finish = 0;
+    if (rwa_submit(dev, &flight.fence, why, sizeof why)) {
+        printf("a picture of the screen did not go off: %s\n", why);
+        flight.under_way = 0;
+        malum_drm_surface_writing(surface, 0);
+        set_reading(0);
+        return;
+    }
+    pthread_mutex_lock(&flight.lock);
+    flight.surface = surface;
+    pthread_cond_broadcast(&flight.changed);
+    pthread_mutex_unlock(&flight.lock);
 }
 #else
 static int take_off(const struct tex *e) {
     (void)e;
     return 0;
 }
+static void depart(void) {}
 #endif
 
 static void on_present(const struct mg_present *m, struct mg_reply *rep) {
@@ -1819,8 +1835,14 @@ static int serve(int rfd, int fd, int keeper) {
                 struct mg_hdr h;
                 struct mg_reply rep;
             } answer = {{MG_MAGIC, MG_REPLY, sizeof rep, h.seq}, rep};
-            if (write_full(fd, &answer, sizeof answer)) return 0;
-            if (ring) __atomic_store_n(&ring->answered, h.seq, __ATOMIC_RELEASE);
+            const int gone = write_full(fd, &answer, sizeof answer);
+            if (ring && !gone) __atomic_store_n(&ring->answered, h.seq, __ATOMIC_RELEASE);
+            if (h.type == MG_PRESENT) {
+                pipe_enter();
+                depart();
+                pipe_leave();
+            }
+            if (gone) return 0;
         }
     }
 }
