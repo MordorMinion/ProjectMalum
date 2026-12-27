@@ -20,12 +20,30 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
   - [ ] How many GPU cycles a picture takes in macOS, for the game and for WindowServer's drawing
   - [ ] What WindowServer and `malum_gpud` read and write for each picture: beside a game they slow memory by 20 % more than Weston
   - [ ] SuperTuxKart with OpenGL, 55 of 91: waits for the thread that translates OpenGL, as Doom 3 does
+- [ ] **Overclocking the processor, the GPU and the memory.** Where they are now ([bringup-log.md](bringup-log.md)):
+  - [ ] A76: set to 2400 MHz at 1000 mV, measured 2155, as TF-A takes the clock from a ring oscillator that follows the voltage and the chip. To
+        find out: whether another source of the clock or more voltage gives the full 2400, and how much is possible beyond
+  - [ ] A55 and L3 cache: 1800 MHz at 950 mV
+  - [ ] GPU: 1000 MHz at 850 mV, the last step in Linux' table. More means a rate and a voltage that nobody vouches for
+  - [ ] Memory: its clock comes from Rockchip's program (rkbin) that runs before U-Boot, and has not been measured. Games may gain most from
+        it, since WindowServer and `malum_gpud` slow memory (above). **Only with somebody at the board:** with a wrong setting it does not start
+        any more, and the program lies in the SPI flash
+  - Each step with checksums on all cores, the GPU's tests, the temperature and the over-temperature reset, as for the steps before; and
+    the numbers in [performance.md](performance.md) stay those at the usual clocks, on both systems
 - [ ] **More instructions that this processor lacks and the kernel imitates.** Counted so far (`malum_trapstat=1`): games, Steam, Safari's start. `LDRAA`,
       `LDAPUR`, `STLUR`, `EOR3` and `BCAX` are done ([README](../../malum-xlate/README.md)). Not counted: LibreOffice, video, compiling, copying
       large files, pages with much JavaScript. Spotlight's `corespotlightd` uses `SHA512H` and others of that kind for its index.
-- [ ] **Games made for Apple silicon, from Steam.** The next one to look at is The Witcher 2 (1920x1080): how it looks, how fast it is, a longer
-      game, sound. Others that Steam's data marks `macosapplesilicon`: Total War: ATTILA, Potion Explosion. Measured with Metal's HUD
-      ([HOWTO](HOWTO.md#how-fast-is-a-game)).
+- [ ] **The Witcher 2 (arm64, OpenGL) from Steam** starts, plays its videos and can be played. Menu 57 to 59 pictures a second, the
+      tutorial 8. The game chose medium settings; in which resolution it draws has to be checked, as its settings say 800x600 for a full screen of 1920x1080:
+  - [ ] It is the Windows game, translated ahead of time into arm64 code that lies in memory the program can write to. That code turns
+        the carry flag round after most comparisons, for which the M1 has `CFINV` and `RMIF` and the Cortex-A76 has nothing: the
+        three busiest threads spent 79 to 85 % of their time at these, each an exception. Two `CFINV` in a row are jumped over now, which gives 8.1
+        instead of 7.5. Left are single ones and `RMIF`, 69 to 77 % of the time: they need a few instructions of their own within 128 MB
+        of the code, in memory that the kernel adds to the program
+  - [ ] Skin, hair and light cloth shine blue and white in the tutorial, much too bright
+  - [ ] Sound, and a longer game. Metal's HUD does not appear, as the game draws with OpenGL: the kernel's count of new surfaces tells the rate
+- [ ] **Other games made for Apple silicon, from Steam,** that its data marks `macosapplesilicon`: Total War: ATTILA, Potion Explosion.
+      Those that draw with Metal are measured with its HUD ([HOWTO](HOWTO.md#how-fast-is-a-game)).
 - [ ] **Rosetta 2, for games that are for Intel processors only,** as most older ones for the Mac are: ProjectMalum has it on the Raspberry Pi
       ([ROSETTA.md](../ROSETTA.md)), 8 to 80 times slower than native. Not tried here. It needs Apple's files from the owner's own copy of macOS, about 6 GB.
 - [ ] **Apple Account and App Store: signing in fails,** "An unknown error occurred", before the password matters. macOS first registers the
@@ -58,11 +76,22 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
       (`nvme_port_bcm2712.hpp` and `nvme_port_rk3588.hpp`, `xhci_board_*.cpp`, `board_*.py`), and the shared driver knows no board. Here most of the
       RK3588 is in files of its own, too (`malum-kext/*_rk3588.*`, `boards/rk3588-common/`), but shared files ask which board it is: `nvme_bcm2712.cpp`,
       `xhci_rp1.cpp`, `apple_usb.cpp`, `eth_registry.cpp`, `hdmi_audio_engine.cpp`, `malum_pack.py`, `malum_el2.c`. NVMe first, along that interface.
+- [ ] **Get ready for the original project's new order,** as Cam396 [announced it on 27 December](https://github.com/Cam396/ProjectMalum/pull/57#issuecomment-8129637764):
+      shared code in one place, drivers of a chip in another, and a board picks the drivers it needs. The RK3588 is to be the first chip added
+      that way, as experimental, and who has a board does the testing.
+  - [ ] **Where the details of the registers come from, a line in each driver:** a datasheet, own measurements, or another driver. Counted by a search for
+        words, not by reading: about half of the files for the RK3588 name a source. Without one are among others `mali_regs.hpp`,
+        `pl330_ring.hpp`, `apple_usb_rk3588.cpp`, `usb_c_port.hpp`, `vdec_mmu.hpp`, `eth_rtl8125.hpp`
+  - [ ] **Nothing copied or translated from a GPL driver** may be in the part under the MIT licence. To check, driver by driver: those that name Linux or
+        U-Boot, whether they took facts (addresses, values, the order of steps) or code. What is in doubt is written anew from the datasheet or
+        measurements. The patches for U-Boot are GPL, and stay apart
+  - [ ] No rebase and no moving of files until Cam396 says which files went where; then small contributions, one driver each
 - [ ] **A third port to an RK3588: the Orange Pi 5 by kuudori** ([comment](https://github.com/Cam396/ProjectMalum/pull/57#issuecomment-8128032016)
       of 27 December). It takes the core policy, clock chip, power-off and watchdog from here and adds NVMe on `pcie@fe190000`, the RK3588's own
       Ethernet (GMAC1 with a YT8531) and the USB 3.0 PHY's second port. The branch is not public yet. Of use here:
-  - [ ] Its hint on the A55 cores: a program with many threads in the background never woke them. It is so here, too: eight
-        such threads take 3.7 to 7.1 s, and 3.3 when the A55 help. A change is written and has to be measured
+  - [ ] Its hint on the A55 cores: a program with many threads in the background does not wake them. It is so here, too: eight such threads take
+        3.7 to 7.1 s, and 3.3 in the foreground. Its remedy, to count a lone group in the background after half a second, did not help here: 3.5
+        to 7.9 s. So the reason is another one, to be found
   - [ ] Its GMAC driver, for boards without the RTL8125, and its NVMe for the other PCIe controller, when the branch is there
   - Its other hint, that `fips_mode` did not reach the EL1 shim, does not apply: the kernel's log says
     `corecrypto pages: rewrite (malum_pacrw=1 fips_mode=0x4)` here

@@ -24,7 +24,7 @@ macOS 27.2.1 starts from an NVMe SSD to the desktop on an Orange Pi 5 Plus with 
 | **From reset to desktop**, About This Mac and System Report ([video](docs/rk3588/video/boot.mp4), 83 s; the preview runs four times as fast) | **Doom 3's demo**, loading and running ([video](docs/rk3588/video/doom3.mp4), 77 s; the preview runs twice as fast) |
 
 ![The top of the board: which connectors and chips work in macOS](docs/rk3588/images/ports-front.webp)
-![The bottom of the board: the NVMe slot and the network chips work, the SD card starts the board and can be read, and there is nothing for the connectors for a display, touch and a camera](docs/rk3588/images/ports-back.webp)
+![The bottom of the board: the NVMe slot and the network chips work, the SD card starts the board and can be read, and nobody has started on the connectors for a display, touch and a camera](docs/rk3588/images/ports-back.webp)
 
 **Works**
 
@@ -39,12 +39,19 @@ macOS 27.2.1 starts from an NVMe SSD to the desktop on an Orange Pi 5 Plus with 
 
 - USB 2 ports, USB-C, the second network port, 2.5 Gbit/s, the headphone jack, the microphone, other monitors
 
-**Does not work**
+**Not started: no driver yet, and nobody has tried**
 
 - Wi-Fi, the second HDMI output and the HDMI input, DisplayPort over USB-C, eMMC, the 40-pin header
-- The NPU, and AV1 in hardware. Protected video (streaming services) is not planned; Music and TV open and play what is not protected ([after one setting](docs/rk3588/HOWTO.md#services-to-turn-off)).
+- The NPU, and AV1 in hardware
+- macOS updates. Do not install them.
+
+**Tried, and does not work**
+
 - Signing in to an Apple Account fails, and so nothing can be installed from the App Store ([why](docs/rk3588/todo.md#next)).
-- macOS updates have not been tried. Do not install them.
+
+**Not planned**
+
+- Protected video (streaming services). Music and TV open and play what is not protected ([after one setting](docs/rk3588/HOWTO.md#services-to-turn-off)).
 
 ### Games, compared with Linux
 
