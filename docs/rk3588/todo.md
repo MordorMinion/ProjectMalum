@@ -20,20 +20,15 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
   - [ ] How many GPU cycles a picture takes in macOS, for the game and for WindowServer's drawing
   - [ ] What WindowServer and `malum_gpud` read and write for each picture: beside a game they slow memory by 20 % more than Weston
   - [ ] SuperTuxKart with OpenGL, 55 of 91: waits for the thread that translates OpenGL, as Doom 3 does
-- [ ] **Look for more instructions that this processor lacks and the kernel imitates,** as `LDRAA` in Apple's C++ library was, whose removal
-      took SuperTuxKart with OpenGL from 42 to 55 pictures a second. A kernel with `malum_trapstat=1` counts them, by instruction and
-      program. Beside Doom 3 140 a second are left, most of them SHA3 for Spotlight. Not counted yet: Safari (JavaScript above all), LibreOffice,
-      Steam and its games, video, compiling, copying large files. For each that is common: a plain instruction in its place, or a
-      faster way to imitate it. And the same for what the kernel itself does more slowly than on a Mac, as asking for a file's
-      permissions (24 us).
-- [ ] **Games made for Apple silicon, from Steam.** Steam is installed, the owner is signed in, and it draws as it should
-      ([HOWTO](HOWTO.md#steam)). Aegis Defenders and Broken Age are installed, but both are for Intel processors only and do not start. Wanted: a few
-      games with an arm64 version (`lipo -archs` of the program in `Contents/MacOS` says so), and what each asks of Metal.
+- [ ] **More instructions that this processor lacks and the kernel imitates.** Counted so far (`malum_trapstat=1`): games, Steam, Safari's start. `LDRAA`,
+      `LDAPUR`, `STLUR`, `EOR3` and `BCAX` are done ([README](../../malum-xlate/README.md)). Not counted: LibreOffice, video, compiling, copying
+      large files, pages with much JavaScript. Spotlight's `corespotlightd` uses `SHA512H` and others of that kind for its index.
+- [ ] **Games made for Apple silicon, from Steam.** The Long Dark (Unity 6, 1920x1080) runs and draws as it should. To do: how fast it is, a
+      longer game, sound, and others that Steam's data marks `macosapplesilicon`: Total War: ATTILA, The Witcher 2, Potion Explosion.
+- [ ] Metal's performance HUD (`defaults write -g MetalForceHudEnabled -bool YES`) shows "FPS inf" and 0 ms for the GPU: the driver does not say
+      when a drawable was shown, nor when the GPU began and ended with a command buffer in the way the HUD wants it.
 - [ ] **Rosetta 2, for games that are for Intel processors only,** as most older ones for the Mac are: ProjectMalum has it on the Raspberry Pi
       ([ROSETTA.md](../ROSETTA.md)), 8 to 80 times slower than native. Not tried here. It needs Apple's files from the owner's own copy of macOS, about 6 GB.
-- [ ] **More room for macOS.** Its volume has less than 4 GB left, and 204 GB of the SSD are not used. A second volume there for Steam's games
-      changes nothing about the first one, but it does change the partition table of the drive that starts the board.
-- [ ] Metal: blending with the encoder's blend colour (`MTLBlendFactorBlendColor` and its kin), the last factors the driver refuses.
 - [ ] The test `pace` sometimes says "vsync does not hold" while other programs draw, and never alone. Find out whether the test or the driver is
       wrong.
 - [ ] **Apple Account and App Store: signing in fails,** "An unknown error occurred", before the password matters. macOS first registers the
@@ -42,7 +37,6 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
       `VirtualMac2,1`, whose identity [comes from the Secure Enclave of the Mac it runs on](https://developer.apple.com/documentation/virtualization/using-icloud-with-macos-virtual-machines),
       and here there is neither that nor a serial number. An identity made up or taken from a Mac is not an answer: that would deceive
       Apple's servers and puts the account at risk. So no Pages and no Numbers, which Apple offers in the App Store only.
-- [ ] `akd` repeats that registration without end, some thousand requests to Apple in three hours. Find what asks for it and turn that off.
 - [ ] **No SD card:** all that is needed lies on the SSD, and a UEFI in the SPI flash can start it ([HOWTO](HOWTO.md#without-a-card)). To do: the
       first start with the card pulled out ([hands-on.md](hands-on.md)), and then this project's own U-Boot in the SPI flash, which
       saves the UEFI's 10 s and is the way for boards that have nothing there.
@@ -61,12 +55,19 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
       `-waitUntilCompleted`, reading older Metal programs, `-mcpu=cortex-a76`. Each says what was tested, and on which board: nothing
       here has run on a Raspberry Pi.
 - [ ] **Match what Cam396 would like.** The original project plans to reorganize the repository so that several boards share the common code,
-      and in [issue 60](https://github.com/Cam396/ProjectMalum/issues/60) names the direction: the code of a board split out, as
-      `board_bcm2712.py` and `nvme_port_*.hpp` in the Orange Pi 5 port of MicahBird. Compare that branch with `boards/rk3588-common/`
-      and `malum-kext/` here. What counts for a contribution there: that it ran on the real board, and where the code and
-      the details of the registers come from.
-- [ ] **Explore [Pectin](https://github.com/Cosmo/pectin),** the sister project for the Raspberry Pi 5 by Cosmo (MIT): what it has that is missing
-      here, and what of this port could be of use there.
+      and in [issue 60](https://github.com/Cam396/ProjectMalum/issues/60) names the direction: the code of a board split out, as in the Orange
+      Pi 5 port of MicahBird. What counts for a contribution there: that it ran on the real board, and where the code and the details of the
+      registers come from. Compared on 27 December: that port has one interface for each device and a file for each board behind it
+      (`nvme_port_bcm2712.hpp` and `nvme_port_rk3588.hpp`, `xhci_board_*.cpp`, `board_*.py`), and the shared driver knows no board. Here most of the
+      RK3588 is in files of its own, too (`malum-kext/*_rk3588.*`, `boards/rk3588-common/`), but shared files ask which board it is: `nvme_bcm2712.cpp`,
+      `xhci_rp1.cpp`, `apple_usb.cpp`, `eth_registry.cpp`, `hdmi_audio_engine.cpp`, `malum_pack.py`, `malum_el2.c`. NVMe first, along that interface.
+- [ ] **Take over from [Pectin](https://github.com/Cosmo/pectin),** the sister project for the Raspberry Pi 5 by Cosmo (MIT), read on 27 December:
+  - [ ] its drivers lie in the place of Xsan in the kernel, and no longer in FairPlay's (`8090fa5`)
+  - [ ] Night Shift, Invert Colors, contrast and the colour filters of Accessibility (`2aef36e`, `2f9a18b`, `bc4962e`)
+  - [ ] the monotonic clock goes on after a power loss (`37eaf8b`); without it macOS once showed 2029 there
+  - [ ] raw reads and writes of any size (`4df8cad`), sound with 5.1 channels and volume keys over HDMI (`d97d442`, `8a4f7f6`)
+  - [ ] textures in ETC2, ASTC and PVRTC in Metal (`6932d9a`): compare with what this driver offers
+  - What could be of use there: Mesa patches aside, all that is in the EL1 shim here, as its processor is the same
 
 ## Radxa ROCK 5B+
 
@@ -98,9 +99,6 @@ one), clock chip, SD slot, first HDMI output, power chip RK806 with the GPU's su
       times a second. There is no setting for it (`BTAudioRoutingRequest isSupported` is a constant).
 - [ ] The first minute and a half after logging in is slow while macOS starts its services: Doom 3 has 49 pictures a second in the first
       half minute, 57 in the second, and its full 94 after that.
-- [ ] **Music and TV do not open:** their icon jumps in the Dock and no window comes. They wait for `fairplayd`, Apple's copy protection,
-      which crashes at each request (193 times in half an hour). ProjectMalum leaves out its part in the kernel, which is the likely
-      reason. Copy protection is not planned, and nobody should work around it here.
 - [ ] LibreOffice Calc is slow to finish a cell, 0.2 s. It loads the pictures of its sidebar again each time and asks macOS about
       every folder on the way there, 24 us for each question whether the user may read, write and open it.
 - [ ] Two programs that both need more than the GPU's largest tiler heap can lose jobs after 5 s ([drm-mali](../../malum-metal/drm-mali/README.md)).

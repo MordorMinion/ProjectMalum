@@ -175,6 +175,36 @@ ssh root@BOARD 'diskutil unmount disk0s1 && reboot'
 The login window comes after about half a minute. The first login is slow, as every effect is translated for the GPU when it is
 first drawn; the driver keeps the results. Give macOS two minutes after each login before you judge its speed.
 
+## The rest of the drive
+
+The disk image makes a macOS of 49 GB, whatever the drive holds. To let it have the rest, the small `iSC` partition behind it has to go to the end of the drive,
+and the partition table has to know how long the drive is. Not from the running macOS, which uses both: put the drive into another computer with
+Linux, or start Linux on the board without mounting anything of the drive. **Copy the whole drive first,** and compare the copy.
+
+```bash
+D=/dev/nvme0n1; sgdisk -p $D; sgdisk -i 3 $D     # partition 3: iSC, 2 GiB; note its first sector and its unique GUID
+NEW=$(( ($(cat /sys/block/nvme0n1/size) - 33 - 4194304) / 2048 * 2048 ))
+dd if=$D of=$D bs=1M skip=$((FIRST/2048)) seek=$((NEW/2048)) count=2048 conv=notrunc,fsync
+sgdisk -e -k $(( $(cat /sys/block/nvme0n1/size) - 33 )) $D
+sgdisk -d 3 -a 2048 -n 3:$NEW:$((NEW + 4194303)) -t 3:69646961-6700-11AA-AA11-00306543ECAC -c 3:iSC -u 3:GUID $D
+```
+
+`FIRST` and `GUID` are what `sgdisk -i 3` said; compare both places with `cmp` before the last line. Back in macOS: `diskutil apfs resizeContainer disk0s2 0`.
+Done once so far, on a 256 GB drive.
+
+## Services to turn off
+
+Two of Apple's services cannot work here and get in the way. The first keeps Music and TV from opening; without it they say "An unknown error
+occurred (-42408)", and after OK they play what is not protected ([Pectin](https://github.com/Cosmo/pectin) found that). The second asks Apple's servers for paid
+features 20 times a minute, without end.
+
+```bash
+sudo launchctl disable system/com.apple.fairplayd
+launchctl disable gui/$(id -u)/com.apple.FeatureAccessAgent
+```
+
+Then restart.
+
 ## Steam
 
 The Steam that Valve's website offers (27 December 2026) starts with a program for Intel processors, which does not run here. Its successor for both

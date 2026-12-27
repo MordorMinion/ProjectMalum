@@ -90,7 +90,9 @@ What was not:
 - **Instructions that the processor does not have.** Boot with `malum_trapstat=1` and look for `malum:trap` in the kernel's log. Beside
   Doom 3 there were 27,000 a second: `LDRAA` in Apple's libraries (above), and `LDAPUR` and `STLUR` in this port's own driver, since a compiler
   for macOS takes the processor for an M1. All of it is built for the Cortex-A76 now. 140 a second are left. Only SuperTuxKart got
-  faster by more than 2 %.
+  faster by more than 2 %. Programs made for Apple silicon bring their own: Steam's Chromium runs up to 800,000 `LDAPUR` and `STLUR` a second while it
+  starts, and The Long Dark 47,000 `EOR3`. Those are emulated in the exception vector now, in 125 and 92 ns instead of about 600. Steam's window is
+  there after 9 to 10 s, before after 15 to 24.
 - **The system does not make code slower**, but for such instructions. A program that walks a tree of objects as a scene graph does, from the same source and
   compiler, takes the same time on both: 4375 objects 49 ns each in macOS and 58 in Linux; 15,818 objects 59 and 100, or 59 and 58
   from one block of memory. Beside SuperTuxKart the last pair becomes 94 and 78, as WindowServer and `malum_gpud` use the 3 MB of L3
