@@ -11,8 +11,13 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
         the pace in Doom 3: 91 % busy, half of it Apple's own code. This port's driver is 26 %, spread thinly: recording a draw 9,
         `-commit` 6, buffers over the program's memory 3 (an import into the GPU for each)
   - [ ] vkQuake without ambient occlusion: 273 of 391
-  - [ ] The kernel copies each picture of the screen for the display, 3 to 4 ms of a core. The display could read WindowServer's
-        surface itself, through its IOMMU
+  - [ ] WindowServer draws the whole desktop in 16-bit floats, 8 bytes a pixel, which the kernel turns into 8 bits a colour for the
+        display. Two things make it: our driver reports the colorimetry "Default RGB" as AppleParavirtDisplay does (10 would be
+        sRGB), and `CADeviceIsVirtualized()` is true (`IOMFBDisplay::framebuffer_pixel_format()` in QuartzCore 26B131). With both
+        changed, the second by a debugger, the desktop looks the same, Doom 3 has 93.9 instead of 91.2, vkQuake 123.2 and 121.8,
+        OpenArena 138.6 and 135.9, two runs each in turns, and the copy takes 1.2 ms less. A dozen other decisions hang on the second
+  - [ ] The kernel's copy for the display, 2 to 4 ms of a core. Doing it twice costs Doom 3 4 % and vkQuake 1 %, so a pass of the GPU
+        and a pointer in the display controller would not bring much. That controller cannot read 16-bit floats
   - [ ] Multisampling together with effects that break up the pass: all samples go to memory and back
   - [ ] How many GPU cycles a picture takes in macOS, for the game and for WindowServer's drawing
   - [ ] What WindowServer and `malum_gpud` read and write for each picture: beside a game they slow memory by 20 % more than Weston
