@@ -33,12 +33,13 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
 - [ ] **More instructions that this processor lacks and the kernel imitates.** Counted so far (`malum_trapstat=1`): games, Steam, Safari's start. `LDRAA`,
       `LDAPUR`, `STLUR`, `EOR3` and `BCAX` are done ([README](../../malum-xlate/README.md)). Not counted: LibreOffice, video, compiling, copying
       large files, pages with much JavaScript. Spotlight's `corespotlightd` uses `SHA512H` and others of that kind for its index.
-- [ ] **The Witcher 2 (arm64, OpenGL) from Steam** starts, plays its videos and can be played, with medium settings. Menu 57 to 59 pictures a second,
-      the first view of the tutorial 9.0 at 1920x1080 and 16.9 at 1280x720:
-  - [ ] **The GPU sets the pace now:** 111 ms a picture and 59, so some 45 ns for each pixel. All threads of the game wait, and OpenGL's in this driver, as too
-        much is on its way to the GPU. To find out: how many passes a picture has, which are split up, what is read back and written for each
+- [ ] **The Witcher 2 (arm64, OpenGL) from Steam** starts, plays its videos, looks right and can be played, with medium settings. Menu 57 to 59
+      pictures a second, the first view of the tutorial 15 to 16 at 1280x720:
+  - [ ] **The GPU sets the pace.** A recording of one picture at 1280x720 has 69 passes: with a wait after each, 13.5 ms of the processor and 65 of the GPU. The
+        773 draws of the scene take 15 ms, 18 passes with one draw over a whole RGBA16F picture about 1 each: a mere copy of 7 MB, so memory sets
+        the pace there. To find out: whether these pictures can be compressed (AFBC) or kept in the GPU's own memory between passes, and why
+        1920x1080 needs almost twice the time
   - [ ] OpenGL's thread waits for handlers in `-commit` for 16 % of the time, which leaves the GPU without work now and then
-  - [ ] Skin, hair and light cloth shine blue and white in the tutorial, much too bright
   - [ ] Sound, and a longer game. Metal's HUD does not appear, as the game draws with OpenGL: the kernel's count of new surfaces tells the rate
 - [ ] **Other games made for Apple silicon, from Steam,** that its data marks `macosapplesilicon`: Total War: ATTILA, Potion Explosion.
       Those that draw with Metal are measured with its HUD ([HOWTO](HOWTO.md#how-fast-is-a-game)).
