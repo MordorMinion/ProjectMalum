@@ -83,6 +83,7 @@ exports:
       - _fcntl
       - ___error
       - _clock_gettime_nsec_np
+      - ___ulock_wait
       - _os_unfair_lock_lock
       - _os_unfair_lock_unlock
       - _mmap
@@ -192,6 +193,8 @@ exports:
     symbols:
       - _IOSurfaceGetID
       - _IOSurfaceGetSeed
+      - _IOSurfaceIncrementUseCount
+      - _IOSurfaceDecrementUseCount
       - _IOSurfaceLock
       - _IOSurfaceUnlock
       - _IOSurfaceGetBaseAddress

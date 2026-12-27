@@ -1,6 +1,7 @@
 #pragma once
 /* The memory of an IOSurface, or of a program, as a buffer for the GPU. */
 
+#include "mali_uapi.h"
 #include <stdint.h>
 
 #include "vma2_kpi.hpp"
@@ -24,8 +25,10 @@ void surface_close(Surface &surface) noexcept;
 bool surface_piece(const Surface &surface, uint64_t offset, uint64_t &pa, uint64_t &size) noexcept;
 
 /* MALI_SURFACE_WRITING and MALI_SURFACE_WAIT (mali_writing.hpp) for the program that calls. */
-IOReturn surface_writing(uintptr_t owner, uint32_t surface, bool begins) noexcept;
+IOReturn surface_writing(uintptr_t owner, uint32_t surface, mali_writing_step step) noexcept;
 IOReturn surface_wait(const uint32_t *surfaces, uint32_t count, uint32_t timeout_us) noexcept;
 void surface_writer_gone(uintptr_t owner) noexcept;
+/* The display shows this surface, and before it reads one it waits as long as the GPU writes to it. */
+void surface_displayed(uint32_t surface) noexcept;
 
 } // namespace malum::mali

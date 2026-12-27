@@ -79,7 +79,7 @@ They run on the board, after the driver was installed or with `MALUM_PROGRAM_DRI
 | `pace` | How many pictures a second a window takes with and without vsync, and that the last one stays, in the session of the logged in user |
 | `shown` | The kernel's sign that the GPU still writes to a surface: who waits, for how long, and what a killed program leaves |
 | `primitives` | All ten kinds of primitive of OpenGL, flat and smooth, from arrays and indices, against the same shapes taken apart; depth ranges; polygon modes |
-| `glorder` | An OpenGL window whose pictures have one colour each, their number: to look at, or to check in a recording of the screen |
+| `glorder` | An OpenGL window whose pictures show their number as three columns of colour, 6 bits each: to check in a recording of the screen that none is mixed or comes after a newer one. `glorder WORK SECONDS`; a heavier picture with more WORK |
 | `series` | Dispatches that read what the one before has written, any number of threads in a group, and what 2000 small ones cost |
 | `fault` | What comes after a fault of the GPU, also when there is no memory just then: with `MALUM_GPU_LIMIT=67108864` |
 | `depthonly` | Pipelines without a fragment function write depth and stencil, as for shadows; the stencil of a texture that has both, read through a view |
@@ -122,12 +122,13 @@ Apple's OpenGL draws with Metal (AppleMetalOpenGLRenderer), and here it does so 
   driver tells the kernel that the GPU still writes to that surface (`-dtvShowLater`, `MALI_SURFACE_WRITING`), and
   `malum_gpud` waits for the end of it, 50 ms at most, before its drawing goes to the GPU. The driver knows the case by the
   caller, `-[NSIOAccelSurface frontBuffer]` with its size in 26B131: another macOS version may need another number, and until
-  then the program waits as before.
+  then the program waits as before. It also does when its pictures take more than 40 ms (`-dtvPictureTook:`): two of them are more
+  than the 50 ms, and then an older picture would come after a newer one.
 - `-commit` returns before Mesa has the work: a thread of its own hands it over (`rw_commit_thread()`), and what comes while the
   GPU is busy goes to it together (`-dtvStaysOpen`). `MALUM_METAL_SYNC=1` in the environment does it in `-commit`.
 - The GPU does all of a program's work in one order, so a queue that is far ahead would hold up the others. `-commit` waits when
   there is too much of its own queue's (`-dtvEnter:`), not for a number of command buffers: OpenGL has a thousand small ones for
-  a picture.
+  a picture. Of the pictures of an OpenGL window two are on their way at most, or the window server falls behind.
 - The memory of an IOSurface stays with the GPU for a second after its last texture is gone, for the next one: AppKit makes the
   texture of an OpenGL window anew for each picture (`rw_spare_keep()`).
 - A command buffer that waits for an event nobody sets ends with an error after ten seconds.

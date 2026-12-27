@@ -24,8 +24,9 @@ uint64_t malum_drm_allocated(void);
 /* `call` is called before each piece of work goes to the GPU, on the thread that submits it. */
 void malum_drm_before_submit(void (*call)(void));
 /* The GPU begins (1) or ends (0) to write to the IOSurface with that number, for whoever waits in the other one, in any
- * program. 0, or -1 when the kernel does not take it. */
-int malum_drm_surface_writing(uint32_t surface, int begins);
+ * program; 2: begins, but only if the display has shown it lately, which then waits before it shows it again. 0, or -1 when
+ * the kernel does not take it. */
+int malum_drm_surface_writing(uint32_t surface, int step);
 int malum_drm_surfaces_wait(const uint32_t *surfaces, unsigned count, unsigned timeout_us);
 /* Was the work that this sync object (not a timeline) waited for lost, and not finished? */
 int malum_drm_syncobj_lost(uint32_t handle);

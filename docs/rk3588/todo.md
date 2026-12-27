@@ -5,12 +5,15 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
 
 ## Next
 
-- [ ] **Games are slower than in Linux** (44 to 94 %, [performance.md](performance.md)). vkQuake is the game to measure Metal with: it is the
+- [ ] **Games are slower than in Linux** (46 to 99 %, [performance.md](performance.md)). vkQuake is the game to measure Metal with: it is the
       same source on both systems and works the GPU. To find out, in this order:
-  - [ ] The OpenGL games: Doom 3 93 of 138, OpenArena 130 of 173, Luanti 131 of 202. The thread that translates OpenGL to Metal sets
+  - [ ] The OpenGL games: Doom 3 94 of 138, OpenArena 137 of 173, Luanti 122 of 202. The thread that translates OpenGL to Metal sets
         the pace; 28 % of it are this port's driver, and 7 % a question of AppKit's to WindowServer for each picture
         (`SLSGetSurfaceOpacity`)
-  - [ ] vkQuake without ambient occlusion: 260 of 391
+  - [ ] vkQuake without ambient occlusion: 273 of 391
+  - [ ] Luanti had 131 before WindowServer read the pictures where they are, and has 122 since
+  - [ ] The kernel copies each picture of the screen for the display, 3 to 4 ms of a core. The display could read WindowServer's
+        surface itself, through its IOMMU
   - [ ] Multisampling together with effects that break up the pass: all samples go to memory and back
   - [ ] How many GPU cycles a picture takes in macOS, for the game and for WindowServer's drawing
   - [ ] What WindowServer and `malum_gpud` read and write for each picture: beside a game they slow memory by 20 % more than Weston

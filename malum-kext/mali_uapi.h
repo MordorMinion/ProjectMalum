@@ -120,10 +120,15 @@ struct mali_heap {
 };
 
 #define MALI_MAX_SURFACES 32
+enum mali_writing_step {
+    MALI_WRITING_ENDS,
+    MALI_WRITING_BEGINS,
+    MALI_WRITING_BEGINS_DISPLAYED, /* for root: if the display has shown it lately, as it is the one that waits */
+};
 struct mali_surface_writing {
     uint32_t surface; /* its number */
     uint32_t
-        begins; /* 0: ends. Each beginning has one end; those of a program that is gone end by themselves. */
+        step; /* mali_writing_step. Each beginning has one end; those of a program that is gone end by themselves. */
 };
 struct mali_surface_wait {
     uint32_t count, timeout_us; /* 100 ms at most */

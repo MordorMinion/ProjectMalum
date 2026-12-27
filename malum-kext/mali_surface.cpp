@@ -94,6 +94,7 @@ constexpr uint32_t kThreadUnint = 0u;
 constexpr uint32_t kLongestWaitUs = 100000u;
 constexpr IOReturn kIOReturnTimeout = static_cast<IOReturn>(0xe00002d6u); /* IOKit/IOReturn.h */
 Writing g_writing{};
+Displayed g_displayed{};
 
 IOLock *writing_lock() noexcept {
     static IOLock *lock = nullptr;
@@ -118,11 +119,18 @@ bool has_surface(uint32_t id) noexcept {
 
 } // namespace
 
-IOReturn surface_writing(uintptr_t owner, uint32_t surface, bool begins) noexcept {
+IOReturn surface_writing(uintptr_t owner, uint32_t surface, mali_writing_step step) noexcept {
+    const bool begins = step != MALI_WRITING_ENDS;
     IOLock *lock = writing_lock();
     if (!lock) return kIOReturnNoMemory;
-    if (begins && !has_surface(surface)) return kIOReturnNotFound;
+    if (step == MALI_WRITING_BEGINS_DISPLAYED) {
+        /* the window server's, for which malum_gpud draws: no other program may hold up the display */
+        if (kpi_kauth_getuid() != 0u) return kIOReturnNotPrivileged;
+    } else if (begins && !has_surface(surface)) {
+        return kIOReturnNotFound;
+    }
     const platform::ScopedIoLock guard(lock);
+    if (step == MALI_WRITING_BEGINS_DISPLAYED && !g_displayed.has(surface)) return kIOReturnNotFound;
     if (begins) return g_writing.begin(owner, surface) ? kIOReturnSuccess : kIOReturnBusy;
     if (!g_writing.end(owner, surface)) return kIOReturnNotFound;
     kpi_IOLockWakeup(lock, &g_writing, false);
@@ -142,6 +150,13 @@ IOReturn surface_wait(const uint32_t *surfaces, uint32_t count, uint32_t timeout
         (void)kpi_IOLockSleepDeadline(lock, &g_writing, deadline, kThreadUnint);
     }
     return kIOReturnSuccess;
+}
+
+void surface_displayed(uint32_t surface) noexcept {
+    IOLock *lock = writing_lock();
+    if (!lock) return;
+    const platform::ScopedIoLock guard(lock);
+    g_displayed.add(surface);
 }
 
 void surface_writer_gone(uintptr_t owner) noexcept {

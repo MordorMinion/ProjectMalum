@@ -42,6 +42,9 @@ enum {
     MG_PIPELINE = 12,   /* what an unknown pipeline is made of, when MG_CAP_PIPELINE was accepted */
     MG_YCBCR = 13,      /* contents of a two-plane Y'CbCr texture, when MG_CAP_YCBCR was accepted */
     MG_MIPMAPS = 14,    /* uint64_t texture ID: make its smaller levels, when MG_CAP_MIPMAPS was accepted */
+    MG_SHOWN =
+        15, /* struct mg_surface: a texture is an IOSurface, to be read where it is; answered, status 0 if
+                         * the daemon has it and otherwise MG_TEX brings the contents. When MG_CAP_SHOWN was accepted */
 };
 
 #define MG_CAP_TEX_RELEASE (1u << 0)
@@ -54,6 +57,7 @@ enum {
 #define MG_CAP_PIPELINE (1u << 7)
 #define MG_CAP_YCBCR (1u << 8)
 #define MG_CAP_MIPMAPS (1u << 9)
+#define MG_CAP_SHOWN (1u << 10)
 
 /* macOS wakes both ends of a FIFO late and often: with the messages in it, plug-in and daemon spent most of a frame asleep
  * at the same time. When MG_CAP_RING was accepted, everything after MG_HELLO goes through a ring buffer in this file
@@ -77,7 +81,13 @@ struct mg_ring {
     uint32_t answered;
     /* The answer to MG_NEEDS: for vertex and fragment buffers the bytes to send with MG_DRAW, from the bound offset */
     uint16_t needs[2][16];
+    /* 1 from before the answer to MG_PRESENT until the GPU is done with that picture: it still reads the surfaces of
+     * MG_SHOWN. Whoever waits for its end does so with __ulock_wait(MG_ULOCK_SHARED). */
+    uint32_t reading;
 };
+/* xnu's bsd/sys/ulock.h: UL_COMPARE_AND_WAIT_SHARED, ULF_WAKE_ALL */
+#define MG_ULOCK_SHARED 3u
+#define MG_ULOCK_WAKE_ALL 0x100u
 /* More of a buffer is only sent for vertex streams. CoreAnimation's filter for windows scaled to 77 % (iPad programs) looks its
  * weights up in a table of 6144 bytes; with 4096 a third of the pixels had none and were black. */
 #define MG_MAX_CONSTANTS 16384u

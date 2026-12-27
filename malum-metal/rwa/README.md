@@ -78,6 +78,16 @@ The CPU decodes. On an Orange Pi 5 Plus 1080p at 60 pictures a second runs witho
 in a window and full screen, and the daemon takes 15% of one core for it. Safari does not start HLS streams while
 `com.apple.lskdd` is enabled, see [DAEMON-DIET.md](../../docs/DAEMON-DIET.md#lskdd-and-protected-video).
 
+## Pictures of other programs
+
+The window of a program that draws with the GPU is an IOSurface. The plug-in names it to the daemon (`MG_SHOWN`), and the GPU
+reads it where it is, after the plug-in has written back the CPU's caches. The daemon knows from the kernel whether the GPU still
+draws into it (`MALI_SURFACE_WRITING`) and waits for that, 50 ms at most, before its own drawing goes off. A copy would be made too
+early. Surfaces with several planes, with rows that do not start at a multiple of 64 bytes or that the GPU driver refuses are copied.
+
+On a Mali WindowServer does not wait for its own finished picture: the display does. So the surfaces in it stay in use until
+the daemon clears `reading` in the shared memory, or their programs would draw into them while the GPU still reads.
+
 ## Programs other than WindowServer
 
 They get no Metal device from this plug-in. Most of macOS then draws with the CPU by itself, but Core Image gives no

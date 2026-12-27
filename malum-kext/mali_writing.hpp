@@ -1,7 +1,8 @@
 #pragma once
 /* Which IOSurfaces the GPU still writes to, for who shows them. AppKit hands the surface of an OpenGL window to the
  * window server at once; with this the program does not have to wait until its picture is done, the window server's
- * drawing does (MALI_SURFACE_WRITING, MALI_SURFACE_WAIT). The caller serializes the calls. */
+ * drawing does (MALI_SURFACE_WRITING, MALI_SURFACE_WAIT). In the same way the window server hands over the picture of the
+ * screen, and the display waits. The caller serializes the calls. */
 
 #include <stdint.h>
 
@@ -48,6 +49,22 @@ struct Writing {
     constexpr void drop(uintptr_t owner) noexcept {
         for (Place &p : place)
             if (p.owner == owner) p = {};
+    }
+};
+
+/* The surfaces that the display has shown last: the window server draws the screen into two or three by turns. */
+struct Displayed {
+    static constexpr uint32_t kKept = 8u;
+    uint32_t surface[kKept]; /* 0: none */
+    uint32_t next;
+
+    constexpr bool has(uint32_t id) const noexcept {
+        for (const uint32_t s : surface)
+            if (id != 0u && s == id) return true;
+        return false;
+    }
+    constexpr void add(uint32_t id) noexcept {
+        if (!has(id)) surface[next++ % kKept] = id;
     }
 };
 

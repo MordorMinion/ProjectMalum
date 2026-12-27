@@ -77,6 +77,8 @@ extern int printf(const char *fmt, ...);
 extern kern_return_t IORegistryEntryGetRegistryEntryID(mach_port_t entry, uint64_t *entryID);
 extern void *IORegistryEntryCreateCFProperty(mach_port_t entry, void *key, void *allocator, uint32_t options);
 extern uint32_t IOSurfaceGetID(void *surface);
+extern void IOSurfaceIncrementUseCount(void *surface);
+extern void IOSurfaceDecrementUseCount(void *surface);
 extern kern_return_t IOSurfaceLock(void *surface, uint32_t options, uint32_t *seed);
 extern kern_return_t IOSurfaceUnlock(void *surface, uint32_t options, uint32_t *seed);
 extern void *IOSurfaceGetBaseAddress(void *surface);
@@ -612,7 +614,7 @@ typedef struct {
     uint32_t _swizzle;
     int _isView;
     id _viewParent;
-    uint32_t _gpuRT, _gpuTX;
+    uint32_t _gpuRT, _gpuTX, _gpuCopied; /* _gpuCopied: the daemon cannot read it where it is */
     uint64_t _gpuTok;
     uint32_t _writes;             /* how often this plug-in has changed _contents */
     uint64_t _hash, _hashOfFrame; /* of a buffer's memory, which the app writes to without a word */
@@ -4546,8 +4548,70 @@ static void malum_gpu_ring_open(void) {
     close(fd);
 }
 
+/* The display waits for the GPU and WindowServer does not, so a program would get its surface back, and draw into it, while the
+ * GPU still reads it. So those of a picture stay in use until malum_gpud says that it is done, and no longer: a Vulkan program
+ * with three pictures had only one left to draw into, and 40 new ones a second instead of 116. */
+extern int __ulock_wait(uint32_t operation, void *address, uint64_t value, uint32_t timeout_us);
+struct malum_held {
+    void *surface[64];
+    unsigned n;
+};
+static struct malum_held gGpuHeld,
+    gGpuRead;                       /* of the picture that is being made, and of the one that the GPU reads */
+static struct mg_lock gGpuReadLock; /* for gGpuRead and gGpuReadWatched */
+static int gGpuReadWatched;
+
+static void malum_gpu_hold(void *surface) {
+    for (unsigned i = 0; i < gGpuHeld.n; i++)
+        if (gGpuHeld.surface[i] == surface) return;
+    if (gGpuHeld.n == sizeof gGpuHeld.surface / sizeof *gGpuHeld.surface) return;
+    CFRetain(surface);
+    IOSurfaceIncrementUseCount(surface);
+    gGpuHeld.surface[gGpuHeld.n++] = surface;
+}
+static void malum_gpu_let_go(struct malum_held *held) {
+    for (unsigned i = 0; i < held->n; i++) {
+        IOSurfaceDecrementUseCount(held->surface[i]);
+        CFRelease(held->surface[i]);
+    }
+    held->n = 0;
+}
+static void malum_gpu_watch(void *unused) {
+    (void)unused;
+    for (int tries = 0;; tries++) {
+        /* a daemon that has died does not say anything: after a second the surfaces go back all the same */
+        if (tries < 20 && __atomic_load_n(&gGpuRing->reading, __ATOMIC_ACQUIRE))
+            (void)__ulock_wait(MG_ULOCK_SHARED, &gGpuRing->reading, 1, 50000);
+        os_unfair_lock_lock(&gGpuReadLock);
+        if (tries >= 20 || !__atomic_load_n(&gGpuRing->reading, __ATOMIC_ACQUIRE)) {
+            malum_gpu_let_go(&gGpuRead);
+            gGpuReadWatched = 0;
+            os_unfair_lock_unlock(&gGpuReadLock);
+            return;
+        }
+        os_unfair_lock_unlock(&gGpuReadLock);
+    }
+}
+/* The picture has been handed over (or not, then the GPU is done with everything), and malum_gpud waited for the one before. */
+static void malum_gpu_presented(int reading) {
+    int watch = 0;
+    os_unfair_lock_lock(&gGpuReadLock);
+    malum_gpu_let_go(&gGpuRead);
+    if (!reading) {
+        malum_gpu_let_go(&gGpuHeld);
+    } else if (gGpuHeld.n) {
+        memcpy(&gGpuRead, &gGpuHeld, sizeof gGpuRead);
+        gGpuHeld.n = 0;
+        watch = !gGpuReadWatched;
+        gGpuReadWatched = 1;
+    }
+    os_unfair_lock_unlock(&gGpuReadLock);
+    if (watch) dispatch_async_f(dispatch_get_global_queue(0x21, 0), NULL, malum_gpu_watch);
+}
+
 static void malum_gpu_drop(void) {
     int saved = *__error();
+    malum_gpu_presented(0);
     gGpuRingOn = 0;
     if (gGpuFd >= 0) close(gGpuFd);
     if (gGpuWr >= 0) close(gGpuWr);
@@ -4699,8 +4763,8 @@ static void malum_gpu_tex_release(MalumV3DMTLTexture *tex) {
 static int malum_gpu_reply(struct mg_reply *r) {
     struct mg_hdr h;
     if (gGpuRingOn && (gGpuCaps & MG_CAP_ANSWERED)) {
-        /* The end of a picture takes the daemon about a millisecond, and being woken takes as long again. */
-        const uint64_t until = malum_gpu_now() + 4000000;
+        /* The answer to the end of a picture that the display waits for comes at once, and any other can be slept for. */
+        const uint64_t until = malum_gpu_now() + 100000;
         while (__atomic_load_n(&gGpuRing->answered, __ATOMIC_ACQUIRE) != gGpuSeq && malum_gpu_now() < until)
             for (int i = 0; i < 32; i++)
                 __asm__ volatile("yield");
@@ -4760,7 +4824,7 @@ static int malum_gpu_ready(void) {
     malum_gpu_ring_open();
     uint32_t caps = MG_CAP_TEX_RELEASE | MG_CAP_COPY | MG_CAP_SAMPLERS | MG_CAP_SURFACE | MG_CAP_PIPELINE |
                     MG_CAP_YCBCR | (gGpuRing ? MG_CAP_RING | MG_CAP_ANSWERED | MG_CAP_NEEDS : 0u) |
-                    MG_CAP_MIPMAPS;
+                    MG_CAP_MIPMAPS | MG_CAP_SHOWN;
     int hok = malum_gpu_msg(MG_HELLO, &caps, sizeof caps, NULL, 0) == 0 && malum_gpu_reply(&rep) == 0 &&
               rep.status == 0;
     gGpuHelloDeadline = 0;
@@ -4903,11 +4967,46 @@ static int malum_gpu_zeros(size_t n) {
     return 0;
 }
 
+/* A program's picture is read where it is. A copy would be made at once, though the GPU may still draw into it: malum_gpud waits
+ * for that when it knows the surface. 1: the daemon has it */
+static int malum_gpu_shown(MalumV3DMTLTexture *t) {
+    if (!(gGpuCaps & MG_CAP_SHOWN) || !t->_iosurface || t->_isView || t->_levels > 1 ||
+        t->_gpuCopied == gGpuEpoch || (t->_pitch & 63u) || IOSurfaceGetPlaneCount(t->_iosurface) > 1 ||
+        (t->_swizzle && t->_swizzle != 0x05040302u) || t->_pitch * t->_height > t->_bytesLen)
+        return 0;
+    const uint64_t tok = malum_gpu_token(t);
+    const int there = t->_gpuTX == gGpuEpoch;
+    if (!there || t->_gpuTok != tok) malum_write_back(t->_contents, t->_pitch * t->_height);
+    if (!there) {
+        const struct mg_surface m = {
+            .id = malum_gpu_id(t),
+            .surface = IOSurfaceGetID(t->_iosurface),
+            .pid = (uint32_t)getpid(),
+            .w = (uint32_t)t->_width,
+            .h = (uint32_t)t->_height,
+            .fmt = (uint32_t)t->_pixelFormat,
+            .pitch = (uint32_t)t->_pitch,
+        };
+        struct mg_reply r;
+        if (malum_gpu_msg(MG_SHOWN, &m, sizeof m, NULL, 0) || malum_gpu_reply(&r)) return 0;
+        if (r.status) {
+            t->_gpuCopied = gGpuEpoch;
+            return 0;
+        }
+        t->_gpuTX = gGpuEpoch;
+    }
+    t->_gpuTok = tok;
+    malum_gpu_hold(t->_iosurface);
+    return 1;
+}
+
 /* make sure the daemon has t, either as a target it rendered or as texture contents of the moment; 1 target, 2 texture, 0 no */
 static int malum_gpu_texture(MalumV3DMTLTexture *t) {
     if (t->_gpuRT == gGpuEpoch) return 1;
     if (!t->_contents || !t->_bytesLen || t->_bytesLen > MG_MAX_MESSAGE / 4 * 3)
         return 0; /* its levels need a third more */
+    if (!malum_ycbcr_metal(t->_pixelFormat) && malum_gpu_shown(t)) return 2;
+    if (gGpuFd < 0) return 0;
     const uint64_t tok = malum_gpu_token(t);
     if (t->_gpuTX == gGpuEpoch && t->_gpuTok == tok) return 2;
     if (malum_ycbcr_metal(t->_pixelFormat)) {
@@ -5363,8 +5462,10 @@ static int malum_gpu_present(MalumV3DMTLTexture *tex, uint32_t epoch) {
     p.w = (uint32_t)tex->_width;
     p.h = (uint32_t)tex->_height;
     struct mg_reply r;
-    if (gGpuFd >= 0 && malum_gpu_msg(MG_PRESENT, &p, sizeof p, NULL, 0) == 0 && malum_gpu_reply(&r) == 0 &&
-        r.status == 0) {
+    const int presented = gGpuFd >= 0 && malum_gpu_msg(MG_PRESENT, &p, sizeof p, NULL, 0) == 0 &&
+                          malum_gpu_reply(&r) == 0 && r.status == 0;
+    malum_gpu_presented(presented && gGpuRingOn && __atomic_load_n(&gGpuRing->reading, __ATOMIC_ACQUIRE));
+    if (presented) {
         size_t bpp = (tex->_pixelFormat == 115u || tex->_pixelFormat == 113u) ? 8 : 4;
         uint32_t x1 = r.x + r.w, y1 = r.y + r.h;
         if (x1 > tex->_width) x1 = (uint32_t)tex->_width;

@@ -149,8 +149,9 @@ IOReturn client_method(void *self, uint32_t selector, IOExternalMethodArguments 
         return input(args, handle) ? heap_destroy(owner, handle.handle) : kIOReturnBadArgument;
     case MALI_SURFACE_WRITING: {
         mali_surface_writing writing{};
-        return input(args, writing) ? surface_writing(owner, writing.surface, writing.begins != 0u)
-                                    : kIOReturnBadArgument;
+        return input(args, writing) && writing.step <= MALI_WRITING_BEGINS_DISPLAYED
+                   ? surface_writing(owner, writing.surface, static_cast<mali_writing_step>(writing.step))
+                   : kIOReturnBadArgument;
     }
     case MALI_SURFACE_WAIT: {
         mali_surface_wait wait{};

@@ -31,6 +31,14 @@ int main() {
         for (uint32_t i = 1; i <= 16u; ++i)
             taken += w.begin(owner, i);
     check(taken == malum::mali::Writing::kPlaces, "the table has an end");
+    malum::mali::Displayed d{};
+    check(!d.has(0u) && !d.has(5u), "no surface on the display at first");
+    for (uint32_t i = 0; i < 100u; ++i)
+        d.add(5u + i % 3u);
+    check(d.has(5u) && d.has(6u) && d.has(7u) && d.next == 3u, "three by turns are kept once each");
+    for (uint32_t i = 20; i < 28u; ++i)
+        d.add(i);
+    check(!d.has(5u) && d.has(20u) && d.has(27u) && !d.has(0u), "the last eight");
     if (!failed) std::puts("ok");
     return failed;
 }

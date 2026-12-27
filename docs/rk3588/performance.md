@@ -8,14 +8,14 @@ Pictures per second, 26 December 2026, the same 16 GB board with a heatsink and 
 
 | Game | Window | Linux | macOS | macOS / Linux |
 |---|---|---|---|---|
-| Doom 3's demo, a recorded tour of 28 places (dhewm3 1.5.5) | 1280x720 | 138 | 93 | 67 % |
-| OpenArena, recorded match, OpenGL 1 renderer | 1280x720 | 172.9 | 130 | 75 % |
-| OpenArena, recorded match, OpenGL 2 renderer | 1280x720 | 61.2 | 47.9 | 78 % |
-| SuperTuxKart 1.5, its benchmark, Vulkan | 1280x720 | 105 | 79 | 75 % |
-| SuperTuxKart 1.5, its benchmark, OpenGL | 1280x720 | 91 | 40 | 44 % |
-| vkQuake 1.37.0, demos 1 to 3 of the free Quake 1.06, Vulkan | 1280x720 | 125, 125, 121 | 116, 120, 114 | 94 % |
-| the same, demo 1, without its ambient occlusion (`r_ssao 0`) | 1280x720 | 391 | 260 | 66 % |
-| Luanti, standing at the start of one world, view range 200 | 1024x600 | 202 | 131 | 65 % |
+| Doom 3's demo, a recorded tour of 28 places (dhewm3 1.5.5) | 1280x720 | 138 | 94 | 68 % |
+| OpenArena, recorded match, OpenGL 1 renderer | 1280x720 | 172.9 | 137 | 79 % |
+| OpenArena, recorded match, OpenGL 2 renderer | 1280x720 | 61.2 | 51.0 | 83 % |
+| SuperTuxKart 1.5, its benchmark, Vulkan | 1280x720 | 105 | 82 | 78 % |
+| SuperTuxKart 1.5, its benchmark, OpenGL | 1280x720 | 91 | 42 | 46 % |
+| vkQuake 1.37.0, demos 1 to 3 of the free Quake 1.06, Vulkan | 1280x720 | 125, 125, 121 | 122, 126, 120 | 99 % |
+| the same, demo 1, without its ambient occlusion (`r_ssao 0`) | 1280x720 | 391 | 273 | 70 % |
+| Luanti, standing at the start of one world, view range 200 | 1024x600 | 202 | 122 | 60 % |
 
 The day before, with 786 MHz in Linux and 750 MHz in macOS, these were 173, 60.2, 87.9, 78.5 and 205 for Linux and 112, 44.0,
 61.5, 37.0 and 104 for macOS, without Doom 3. The faster clock helps SuperTuxKart; the processor limits the others.
@@ -50,6 +50,13 @@ What was not:
   (`malum-metal/programs/gldrawable.m`; not with `MALUM_GL_THREAD=0` in the environment): Doom 3 went from 81 to 93, OpenArena from
   120 to 130, Luanti from 119 to 131, SuperTuxKart stayed at 40. In Doom 3 that thread is now the slower one, and the game waits for
   it once in each picture, in `glGetError()`. The profiles below are from before.
+- **WindowServer's part** is smaller since 26 December. It copied the picture of every window with the CPU, `malum_gpud` copied it
+  again, and at the end of its own picture it waited for the GPU. Now the GPU reads the picture where the program drew it, and the
+  display waits. Beside Doom 3 WindowServer takes 21 % of a core instead of 40 and `malum_gpud` 5 instead of 16, and 551 of 600
+  refreshes of the display have a new picture instead of 407. The games have more pictures of their own on the screen for that, and
+  most are 1 to 6 % faster. Luanti is not: 119 to 123 in all runs after it, and 126 and 131 before; the reason is not known.
+- An OpenGL window has two pictures on their way at most. More made no game faster, and the window server fell behind: it showed 3 of
+  52 a second, some of them older than the one before. A program whose pictures take more than 40 ms waits for each.
 - A dialog with macOS's glass that lies over a game costs it 5 % (Doom 3 88 instead of 93), as it is drawn anew for each picture.
 - **OpenGL 2 renderer of OpenArena**: one core is busy with the game, Apple's OpenGL and this port's Metal driver, the
   GPU waits. Apple's OpenGL makes about 1200 command buffers of one picture (`malum-metal/programs/README.md`): it hands in all

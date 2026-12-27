@@ -277,6 +277,28 @@ static uint32_t client_caps;
 static uint64_t textures_released;
 static int dirty_since_finish;
 
+/* The picture of the screen that the GPU still draws. The display waits for it, in the kernel, and WindowServer does not. There
+ * is one at a time, which bounds how far the GPU can be behind, and until it is done nothing that it reads is written to. */
+static struct {
+    pthread_mutex_t lock;
+    pthread_cond_t changed;
+    struct rwa_fence *fence; /* set: the thread waits for it */
+    uint32_t surface;
+    uint64_t frame; /* the last whose draws it has */
+    int under_way;
+} flight = {.lock = PTHREAD_MUTEX_INITIALIZER, .changed = PTHREAD_COND_INITIALIZER};
+
+static void land(void) {
+    if (!flight.under_way) return;
+    pthread_mutex_lock(&flight.lock);
+    while (flight.surface)
+        pthread_cond_wait(&flight.changed, &flight.lock);
+    pthread_mutex_unlock(&flight.lock);
+    rwa_fence_destroy(flight.fence);
+    flight.fence = NULL;
+    flight.under_way = 0;
+}
+
 static struct tex *tex_find(uint64_t id) {
     static uint16_t seen[TEXTURES]; /* where an entry was last time */
     uint16_t *at = &seen[id % TEXTURES];
@@ -299,8 +321,16 @@ static unsigned fmt_bpp(unsigned fmt) {
 
 static void finish(void) {
     char why[300] = "";
+    land();
     if (dirty_since_finish && rwa_finish(dev, why, sizeof why)) printf("finish: %s\n", why);
     dirty_since_finish = 0;
+}
+/* Until the GPU is done with a texture */
+static void wait_for_texture(const struct tex *e) {
+    if (e->last_use == frame_no)
+        finish();
+    else if (flight.under_way && e->last_use == flight.frame)
+        land();
 }
 
 static void tex_empty(struct tex *e) {
@@ -311,7 +341,7 @@ static void tex_empty(struct tex *e) {
 }
 
 static void tex_drop(struct tex *e) {
-    finish();
+    wait_for_texture(e);
     tex_empty(e);
     *e = texs[--ntex];
 }
@@ -379,15 +409,18 @@ static void evict(void) {
     }
 }
 
-/* ---- upload pool: one ring of big buffers per frame, so a draw does not make a buffer object per argument --------------- */
+/* ---- upload pool: big buffers, so that a draw does not make a buffer object per argument. Two sets of them by turns, as the
+ * GPU may still read those of the picture before -------------------------------------------------------------------- */
 struct pool_buf {
     struct rwa_buffer *b;
     size_t cap, used;
 };
-static struct pool_buf pool[64];
-static unsigned npool;
-static struct rwa_buffer *oversize[64];
-static unsigned noversize;
+static struct pool_set {
+    struct pool_buf pool[64];
+    unsigned npool;
+    struct rwa_buffer *oversize[64];
+    unsigned noversize;
+} pools[2], *now = &pools[0];
 #define POOL_BUF (4u << 20)
 
 static int pool_alloc(const void *bytes, size_t len, struct rwa_buffer **out, size_t *off) {
@@ -395,41 +428,42 @@ static int pool_alloc(const void *bytes, size_t len, struct rwa_buffer **out, si
     if (!len) return -1;
     size_t need = (len + 255) & ~(size_t)255;
     if (need > POOL_BUF) {
-        if (noversize >= 64) return -1;
+        if (now->noversize >= 64) return -1;
         struct rwa_buffer *b = rwa_buffer_create(dev, need, why, sizeof why);
         if (!b) return -1;
         memcpy(rwa_buffer_map(b), bytes, len);
-        oversize[noversize++] = b;
+        now->oversize[now->noversize++] = b;
         *out = b;
         *off = 0;
         return 0;
     }
-    for (unsigned i = 0; i <= npool; i++) {
-        if (i == npool) {
-            if (npool >= 64) return -1;
-            pool[npool].b = rwa_buffer_create(dev, POOL_BUF, why, sizeof why);
-            if (!pool[npool].b) return -1;
-            pool[npool].cap = POOL_BUF;
-            pool[npool].used = 0;
-            npool++;
+    for (unsigned i = 0; i <= now->npool; i++) {
+        if (i == now->npool) {
+            if (now->npool >= 64) return -1;
+            now->pool[now->npool].b = rwa_buffer_create(dev, POOL_BUF, why, sizeof why);
+            if (!now->pool[now->npool].b) return -1;
+            now->pool[now->npool].cap = POOL_BUF;
+            now->pool[now->npool].used = 0;
+            now->npool++;
         }
-        if (pool[i].used + need <= pool[i].cap) {
-            memcpy((uint8_t *)rwa_buffer_map(pool[i].b) + pool[i].used, bytes, len);
-            *out = pool[i].b;
-            *off = pool[i].used;
-            pool[i].used += need;
+        if (now->pool[i].used + need <= now->pool[i].cap) {
+            memcpy((uint8_t *)rwa_buffer_map(now->pool[i].b) + now->pool[i].used, bytes, len);
+            *out = now->pool[i].b;
+            *off = now->pool[i].used;
+            now->pool[i].used += need;
             return 0;
         }
     }
     return -1;
 }
 
+/* The GPU is done with this set. */
 static void pool_reset(void) {
-    for (unsigned i = 0; i < npool; i++)
-        pool[i].used = 0;
-    for (unsigned i = 0; i < noversize; i++)
-        rwa_buffer_destroy(oversize[i]);
-    noversize = 0;
+    for (unsigned i = 0; i < now->npool; i++)
+        now->pool[i].used = 0;
+    for (unsigned i = 0; i < now->noversize; i++)
+        rwa_buffer_destroy(now->oversize[i]);
+    now->noversize = 0;
 }
 
 /* ---- draw accounting --------------------------------------------------------------------------------------------- */
@@ -513,7 +547,8 @@ static void on_pass(const struct mg_pass *m, const uint8_t *init) {
         printf("pass target with level %u of %u\n", level, levels);
         return;
     }
-    if (e && (e->w != m->w || e->h != m->h || e->fmt != m->fmt || e->levels < levels || e->video.w)) {
+    if (e && (e->w != m->w || e->h != m->h || e->fmt != m->fmt || e->levels < levels || e->video.w ||
+              (e->surface && !e->rt))) { /* a program's picture is not drawn into */
         tex_drop(e);
         e = NULL;
     }
@@ -546,36 +581,39 @@ static void on_pass(const struct mg_pass *m, const uint8_t *init) {
     }
 }
 
-static void on_surface(const struct mg_surface *m) {
+/* A target of WindowServer's, or a picture of a program's that it only reads; 0 when it is there. */
+static int on_surface(const struct mg_surface *m, int target) {
 #ifdef GALLIUM_PANFROST
     char why[600] = "";
     struct tex *e = tex_find(m->id);
     if (e) tex_drop(e);
-    if (ntex >= TEXTURES) return;
+    if (ntex >= TEXTURES) return -1;
     const struct rwa_texture_shape sh = {
-        .pixel_format = m->fmt, .type = 2, .width = m->w, .height = m->h, .usage = 1 | 4};
+        .pixel_format = m->fmt, .type = 2, .width = m->w, .height = m->h, .usage = target ? 1 | 4 : 1};
     malum_drm_surface_owner(m->pid);
     struct rwa_texture *t = rwa_texture_from_surface(dev, &sh, (int)m->surface, 0, m->pitch, why, sizeof why);
     if (t) {
-        e = tex_add(m->id, t, m->w, m->h, m->fmt, 1, 1);
+        e = tex_add(m->id, t, m->w, m->h, m->fmt, 1, target);
         e->surface = 1;
         e->number = m->surface;
-    } else
-        note("surface", why);
+        return 0;
+    }
+    note("surface", why);
 #else
-    (void)m;
+    (void)m, (void)target;
 #endif
+    return -1;
 }
 
 /* The texture `id` in this shape, ready for new contents */
 static struct tex *tex_for_contents(uint64_t id, unsigned w, unsigned h, unsigned fmt, unsigned levels) {
     char why[600] = "";
     struct tex *e = tex_find(id);
-    if (e && (e->w != w || e->h != h || e->fmt != fmt || e->levels != levels || e->rt || e->video.w)) {
+    if (e && (e->w != w || e->h != h || e->fmt != fmt || e->levels != levels || e->rt || e->surface)) {
         tex_drop(e);
         e = NULL;
     }
-    if (e) finish(); /* queued draws must not see the new contents */
+    if (e) wait_for_texture(e); /* its draws must not see the new contents */
     if (!e) {
         evict();
         e = tex_make(id, w, h, fmt, levels, 0, why, sizeof why);
@@ -1289,6 +1327,7 @@ static void on_copy(const struct mg_copy *m) {
         return;
     }
     n_ok++;
+    shows_surface(src);
     src->last_use = dst->last_use = frame_no;
     dirty_add(dst, m->dx, m->dy, m->w, m->h);
     dirty_since_finish = 1;
@@ -1310,10 +1349,69 @@ static void on_mipmaps(uint64_t id) {
 
 static uint8_t *fb_map;
 
+#ifdef GALLIUM_PANFROST
+extern int __ulock_wake(uint32_t operation, void *address, uint64_t value);
+
+static void set_reading(uint32_t reading) {
+    if (!ring) return;
+    __atomic_store_n(&ring->reading, reading, __ATOMIC_RELEASE);
+    if (!reading) (void)__ulock_wake(MG_ULOCK_SHARED | MG_ULOCK_WAKE_ALL, &ring->reading, 0);
+}
+
+static void *flight_thread(void *unused) {
+    (void)unused;
+    pthread_mutex_lock(&flight.lock);
+    for (;;) {
+        while (!flight.surface)
+            pthread_cond_wait(&flight.changed, &flight.lock);
+        pthread_mutex_unlock(&flight.lock);
+        char why[300] = "";
+        if (rwa_fence_wait(flight.fence, why, sizeof why)) printf("a picture of the screen: %s\n", why);
+        malum_drm_surface_writing(flight.surface, 0);
+        set_reading(0);
+        pthread_mutex_lock(&flight.lock);
+        flight.surface = 0;
+        pthread_cond_broadcast(&flight.changed);
+    }
+    return NULL;
+}
+
+/* Send off what has been drawn, for the display to wait for; 0 if it does not show this texture. */
+static int take_off(const struct tex *e) {
+    static int started;
+    pthread_t thread;
+    char why[300] = "";
+    if (!e || !e->surface || !e->number || !dirty_since_finish) return 0;
+    if (!started) started = pthread_create(&thread, NULL, flight_thread, NULL) ? -1 : 1;
+    if (started < 0) return 0;
+    land();
+    if (malum_drm_surface_writing(e->number, 2)) return 0;
+    if (rwa_submit(dev, &flight.fence, why, sizeof why)) {
+        malum_drm_surface_writing(e->number, 0);
+        return 0;
+    }
+    set_reading(1);
+    flight.frame = frame_no;
+    flight.under_way = 1;
+    dirty_since_finish = 0;
+    pthread_mutex_lock(&flight.lock);
+    flight.surface = e->number;
+    pthread_cond_broadcast(&flight.changed);
+    pthread_mutex_unlock(&flight.lock);
+    now = now == pools ? pools + 1 : pools; /* free since land() */
+    return 1;
+}
+#else
+static int take_off(const struct tex *e) {
+    (void)e;
+    return 0;
+}
+#endif
+
 static void on_present(const struct mg_present *m, struct mg_reply *rep) {
     char why[300] = "";
     memset(rep, 0, sizeof *rep);
-    finish();
+    if (!take_off(tex_find(m->id))) finish();
     rep->draws = n_draws;
     rep->drawn = n_ok;
     rep->refused = n_refused;
@@ -1445,6 +1543,7 @@ static void ring_open(void) {
 static void ring_reset(void) {
     ring_tail = 0;
     __atomic_store_n(&ring->sleeping, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&ring->reading, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&ring->tail, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&ring->head, 0, __ATOMIC_RELEASE);
 }
@@ -1458,9 +1557,8 @@ static void ring_advance(uint64_t bytes) {
 static uint64_t ring_wait(int rfd, uint64_t need) {
     for (;;) {
         uint64_t have = 0;
-        /* A picture comes as hundreds of messages with gaps of up to a millisecond. macOS needs as long as that to wake a
-         * thread, and WindowServer waits for the last answer. */
-        const double until = now_ms() + 2;
+        /* A picture comes as hundreds of messages. Being woken takes some 10 us, so it is worth to look for as long. */
+        const double until = now_ms() + 0.05;
         for (unsigned i = 0; i % 256 || now_ms() < until; i++) {
             have = __atomic_load_n(&ring->head, __ATOMIC_ACQUIRE) - ring_tail;
             if (have > MG_RING_SIZE) {
@@ -1517,7 +1615,7 @@ static int dispatch(const struct mg_hdr *h, uint8_t *buf, struct mg_reply *rep) 
         if (h->len) memcpy(&client_caps, buf, sizeof client_caps);
         client_caps &= MG_CAP_TEX_RELEASE | MG_CAP_COPY | MG_CAP_SAMPLERS | MG_CAP_PIPELINE | MG_CAP_YCBCR |
                        MG_CAP_MIPMAPS | (ring ? MG_CAP_RING | MG_CAP_ANSWERED | MG_CAP_NEEDS : 0u) |
-                       (surfaces_work() ? MG_CAP_SURFACE : 0u);
+                       (surfaces_work() ? MG_CAP_SURFACE | MG_CAP_SHOWN : 0u);
         printf("client hello (texture release %s, copies %s, samplers %s, surfaces %s, %s)\n",
                client_caps & MG_CAP_TEX_RELEASE ? "enabled" : "disabled",
                client_caps & MG_CAP_COPY ? "enabled" : "disabled",
@@ -1588,7 +1686,16 @@ static int dispatch(const struct mg_hdr *h, uint8_t *buf, struct mg_reply *rep) 
         struct mg_surface surface;
         if (!(client_caps & MG_CAP_SURFACE) || h->len != sizeof surface) return -1;
         memcpy(&surface, buf, sizeof surface);
-        on_surface(&surface);
+        (void)on_surface(&surface, 1);
+        break;
+    }
+    case MG_SHOWN: {
+        struct mg_surface surface;
+        if (!(client_caps & MG_CAP_SHOWN) || h->len != sizeof surface) return -1;
+        memcpy(&surface, buf, sizeof surface);
+        memset(rep, 0, sizeof *rep);
+        rep->status = on_surface(&surface, 0) ? 1 : 0;
+        reply = 1;
         break;
     }
     case MG_NEEDS: {

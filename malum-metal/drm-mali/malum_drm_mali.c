@@ -646,8 +646,8 @@ void malum_drm_surface_owner(uint32_t pid) {
 uint64_t malum_drm_surface_size(uint32_t handle) {
     return handle < MAX_BUFFERS ? atomic_load(&g_surface_size[handle]) : 0;
 }
-int malum_drm_surface_writing(uint32_t surface, int begins) {
-    const struct mali_surface_writing in = {surface, begins != 0};
+int malum_drm_surface_writing(uint32_t surface, int step) {
+    const struct mali_surface_writing in = {surface, (uint32_t)step};
     return result(call(MALI_SURFACE_WRITING, &in, sizeof in, NULL, 0));
 }
 int malum_drm_surfaces_wait(const uint32_t *surfaces, unsigned count, unsigned timeout_us) {

@@ -1,7 +1,7 @@
-/* glorder: an OpenGL window whose every picture has one colour, and the colour is its number: 4 steps of red, green and blue
- * for the numbers 0 to 63, again and again. It is drawn slowly, in 40 bands over a red ground. On the screen, or in a
- * recording of it, no picture may have two colours or an older number than the one before: the window server would have
- * shown a surface that the GPU was not done with. glorder [work per pixel] [seconds]
+/* glorder: an OpenGL window whose every picture shows its number in the colours of three columns: each has 6 bits of it, the
+ * lowest on the left, as 4 steps of red, green and blue. It is drawn slowly, in 40 bands over a red ground. On the screen, or in
+ * a recording of it, no column may have two colours, and no picture an older number than the one before: the window server
+ * would have shown a surface that the GPU was not done with. glorder [work per pixel] [seconds]
  *
  * SPDX-License-Identifier: MIT */
 #import <Cocoa/Cocoa.h>
@@ -49,17 +49,17 @@ int main(int argc, char **argv) {
         attach(p, GL_VERTEX_SHADER,
                "#version 150\nuniform vec2 band;void main(){vec2 q=vec2(gl_VertexID&1,gl_VertexID>>1);"
                "gl_Position=vec4(q.x*2-1,mix(band.x,band.y,q.y),0,1);}");
-        attach(
-            p, GL_FRAGMENT_SHADER,
-            "#version 150\nuniform vec3 color;uniform int work;out vec4 o;void main(){float x=gl_FragCoord.x;"
-            "for(int i=0;i<work;i++)x=fract(x*1.37+.1);o=vec4(color+(x>2?1:0),1);}");
+        attach(p, GL_FRAGMENT_SHADER,
+               "#version 150\nuniform int number,work;out vec4 o;void main(){float x=gl_FragCoord.x;"
+               "int d=number>>6*int(x/160);for(int i=0;i<work;i++)x=fract(x*1.37+.1);"
+               "o=vec4(vec3(d>>4&3,d>>2&3,d&3)/3+(x>2?1:0),1);}");
         glLinkProgram(p);
         glUseProgram(p);
         GLuint array;
         glGenVertexArrays(1, &array);
         glBindVertexArray(array);
         glUniform1i(glGetUniformLocation(p, "work"), work);
-        const GLint color = glGetUniformLocation(p, "color"), band = glGetUniformLocation(p, "band");
+        const GLint number = glGetUniformLocation(p, "number"), band = glGetUniformLocation(p, "band");
         const double start = seconds();
         int n = 0;
         while (seconds() - start < most) {
@@ -67,7 +67,7 @@ int main(int argc, char **argv) {
                 glViewport(0, 0, SIDE, SIDE);
                 glClearColor(1, 0, 0, 1);
                 glClear(GL_COLOR_BUFFER_BIT);
-                glUniform3f(color, (float)(n >> 4 & 3) / 3, (float)(n >> 2 & 3) / 3, (float)(n & 3) / 3);
+                glUniform1i(number, n);
                 for (int i = 0; i < BANDS; i++) {
                     glUniform2f(band, (float)i * 2 / BANDS - 1, (float)(i + 1) * 2 / BANDS - 1);
                     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);

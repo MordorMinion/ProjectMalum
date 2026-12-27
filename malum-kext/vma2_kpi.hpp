@@ -438,6 +438,7 @@ malum::OSObject *kpi_OSBoolean_withBoolean(bool value);
 extern malum::OSObject *const *const kpi_kOSBooleanTrue;
 extern malum::OSObject *const *const kpi_kOSBooleanFalse;
 uint32_t kpi_IOSurface_getLockSeed(const malum::IOSurface *surf);
+uint32_t kpi_IOSurface_getSurfaceID(const malum::IOSurface *surf);
 /* IOSurface::getImageOriginAndExtents() returns this 24-byte struct indirectly (x8), in surface pixels. */
 struct IOSurfaceImageExtents {
     uint32_t origin_x, origin_y;

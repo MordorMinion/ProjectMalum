@@ -7,6 +7,7 @@
 #include "iomfb_rk3588.hpp"
 #include "display_modes.hpp"
 #include "display_scanout.hpp"
+#include "mali_surface.hpp"
 #include "pixel_rows.hpp"
 #include "same_picture.hpp"
 #include "vma2_kpi.hpp"
@@ -508,6 +509,7 @@ void set_layer0(IOSurface *s) noexcept {
         retain(s);
         release(g_l0_surf);
         g_l0_surf = s;
+        mali::surface_displayed(kpi_IOSurface_getSurfaceID(s));
     }
     g_l0 = g_frames.get(s);
     if (g_l0 && !g_logged_fourcc) {
@@ -665,6 +667,10 @@ void fit_output() noexcept {
 bool g_full = false, g_cursor = false;
 SamePicture g_same;
 uint32_t g_window_kept = 0u;
+uint32_t g_unfinished = 0u; // pictures that the GPU had not finished in time
+/* With Scanout::threaded, a thread draws and waits for the vertical blank, so that WindowServer does not wait in every
+ * swap. AppleParavirtDisplay works like this too, with its host's vsync interrupt in place of the thread. */
+bool g_threaded = false;
 
 /* Take over what the swap request changes. Runs on the framebuffer's work loop with its command gate held. */
 void take_swap(void *req) noexcept {
@@ -695,6 +701,11 @@ void take_swap(void *req) noexcept {
 void show_swaps() noexcept {
     const bool full = g_full, cursor = g_cursor;
     g_full = g_cursor = false;
+    if (g_l0_surf && g_threaded) {
+        /* The window server hands over its picture while the GPU still draws it. After a tenth of a second it is shown as it is. */
+        const uint32_t surface = kpi_IOSurface_getSurfaceID(g_l0_surf);
+        if (mali::surface_wait(&surface, 1u, 100000u) != kIOReturnSuccess) ++g_unfinished;
+    }
     if (g_out.lock) kpi_IOLockLock(g_out.lock);
     const uint64_t t0 = now_usec();
     if (!g_out.double_buffered) wait_frame();
@@ -751,13 +762,12 @@ void show_swaps() noexcept {
     if (t2 - g_window_start_us >= 10000000u) {
         const uint64_t span = t2 - g_window_start_us;
         klog("[MALUM-IOMFB] %u swaps, %u pictures in %llu ms (%u full frames, %u the same, %u new surfaces), "
-             "compose avg "
-             "%llu us, vsync=%s\n",
+             "compose avg %llu us, vsync=%s, %u not finished in time\n",
              g_window_swaps, g_window_pictures, static_cast<unsigned long long>(span / 1000u), g_window_full,
              g_window_kept, g_window_surfaces,
              static_cast<unsigned long long>(
                  g_compose_us / (g_window_pictures - g_window_kept ? g_window_pictures - g_window_kept : 1u)),
-             g_vsync_hw ? "firmware" : "clock");
+             g_vsync_hw ? "firmware" : "clock", g_unfinished);
         g_window_start_us = t2;
         g_window_swaps = 0u;
         g_window_pictures = 0u;
@@ -903,9 +913,6 @@ bool clean_queue_gated(void *self) noexcept {
     return at<void *>(self, off::kQueueFirst) != nullptr;
 }
 
-/* With Scanout::threaded, a thread draws and waits for the vertical blank, so that WindowServer does not wait in every
- * swap. AppleParavirtDisplay works like this too, with its host's vsync interrupt in place of the thread. */
-bool g_threaded = false;
 bool g_showing = false;        // the thread is at it; under the gate
 bool g_incomplete = false;     // the current swap waits for the picture; under the gate
 IOLock *g_wake_lock = nullptr; // protects g_wake

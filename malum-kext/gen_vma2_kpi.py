@@ -285,6 +285,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_kOSBooleanTrue", "_kOSBooleanTrue"),
     ("kpi_kOSBooleanFalse", "_kOSBooleanFalse"),
     ("kpi_IOSurface_getLockSeed", "__ZNK9IOSurface11getLockSeedEv"),
+    ("kpi_IOSurface_getSurfaceID", "__ZNK9IOSurface12getSurfaceIDEv"),
     ("kpi_IOSurface_getImageOriginAndExtents", "__ZN9IOSurface24getImageOriginAndExtentsEv"),
     ("kpi_IOMFBLegacy_note_vbl_ISR", "__ZN25IOMobileFramebufferLegacy12note_vbl_ISREj"),
     ("kpi_memcpy", "_memcpy"),
