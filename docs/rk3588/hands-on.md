@@ -30,6 +30,8 @@ the result into [bringup-log.md](bringup-log.md).
 
 **Other**
 
+- [ ] A battery at the clock's connector (two pins, "RTC", 3 V; mind plus and minus). Start once with the network, so that the clock is
+      set, then switch off at the plug for some minutes and start without the network cable: the time is right.
 - [ ] Headphone jack: plug headphones in while sound plays, **not in the ears yet**, volume low. The kernel log says "headphones
       plugged in". Both sides, no hiss or crackling, silent after pulling them out.
 - [ ] The microphone on the board: QuickTime Player, New Audio Recording, "Allow" at macOS's question, speak from half a metre,

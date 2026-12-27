@@ -22,7 +22,7 @@ ARGS=(
     malum_vdec=1
     malum_hdmi_audio=1 malum_jack=1 malum_mic=1 malum_audio_dma=0x50400000
     malum_fan_pwm=0xfd8b0030
-    "malum_epoch=$(printf '0x%08x' "$(date +%s)")" # there is no driver for the clock chip
+    malum_rtc=1 "malum_epoch=$(printf '0x%08x' "$(date +%s)")" # the date for a clock chip that was without power
 )
 TRUST=()
 for tool in build/work/apfs_grow build/work/apfs_grow_xart; do # of bringup/nvme-image/build_image.py

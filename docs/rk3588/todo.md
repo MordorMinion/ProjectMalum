@@ -36,8 +36,6 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
 
 ## Known faults
 
-- [ ] **The clock** has no driver for the board's clock chip. macOS starts with the time at which the kernel image was made, until it
-      reaches a time server.
 - [ ] **The first five minutes after a start are slow** while macOS indexes files and more: Doom 3 has 53 to 62 pictures a second then, and
       80 later.
 - [ ] `fairplayd` and `nsattributedstringagent` crashed once each in 90 minutes with several restarts. Nothing visible came of it, and

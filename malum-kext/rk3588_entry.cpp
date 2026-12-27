@@ -33,7 +33,8 @@ uint64_t arg(const char *name) noexcept {
 } // namespace
 
 void start_clock() noexcept {
-    if (const uint64_t epoch = arg("malum_epoch")) (void)rtc::register_boot_clock(epoch);
+    const uint64_t epoch = arg("malum_epoch");
+    if (epoch != 0u || arg("malum_rtc") == 1u) (void)rtc::register_boot_clock(epoch);
 }
 
 void start_drivers() noexcept {
