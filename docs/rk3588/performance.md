@@ -12,7 +12,7 @@ Pictures per second, 26 December 2026, the same 16 GB board with a heatsink and 
 | OpenArena, recorded match, OpenGL 1 renderer | 1280x720 | 172.9 | 142 | 82 % |
 | OpenArena, recorded match, OpenGL 2 renderer | 1280x720 | 61.2 | 51.0 | 83 % |
 | SuperTuxKart 1.5, its benchmark, Vulkan | 1280x720 | 105 | 82 | 78 % |
-| SuperTuxKart 1.5, its benchmark, OpenGL | 1280x720 | 91 | 42 | 46 % |
+| SuperTuxKart 1.5, its benchmark, OpenGL | 1280x720 | 91 | 55 | 60 % |
 | vkQuake 1.37.0, demos 1 to 3 of the free Quake 1.06, Vulkan | 1280x720 | 125, 125, 121 | 122, 126, 120 | 99 % |
 | the same, demo 1, without its ambient occlusion (`r_ssao 0`) | 1280x720 | 391 | 273 | 70 % |
 | Luanti, standing at the start of one world, view range 200 | 1024x600 | 202 | 142 | 70 % |
@@ -68,9 +68,12 @@ What was not:
 - **OpenGL 1 renderer of OpenArena**: 45 % of the main thread are the game itself, half of that its interpreter; Apple's OpenGL
   and this port's driver share the rest. A kernel per draw is gone, which wrote new indices because the driver had no quads and
   did not say that it can take a flat colour from the last corner: 94 pictures became 112 (`malum-metal/programs/README.md`).
-- **SuperTuxKart with OpenGL**: more than half of the time of its main thread is `dynamic_cast`, with which the game looks at each
-  object of the track for each picture: about 25 ms of it. In Linux a whole picture takes 13, so GCC's C++ library must be much
-  quicker at that than Apple's. The driver is idle nine tenths of the time. The game's Vulkan renderer does not do that.
+- **SuperTuxKart with OpenGL** had 42 pictures a second and has 55 since 27 December. More than half of its main thread was
+  `dynamic_cast`, with which the game looks at each object of the track for each picture. An earlier version of this page put that down to
+  Apple's C++ library. It was this project's kernel: the library loads from C++ classes with `LDRAA`, which a Cortex-A76 does not
+  have, and each one was emulated, 146,000 a second at 0.55 us and with all that the trip to the kernel throws out of the caches.
+  Now the kernel puts the plain load in its place the first time. `dynamic_cast` is 3 % of the thread, and a fifth of its time it waits
+  in `glGetError()` for the OpenGL thread, as Doom 3 does.
 - **vkQuake** never had more than about 115 pictures a second, however little it drew, where Linux has 400 to 500. A window with three
   pictures got two of them back at each refresh of the screen, so 120 was the most for any program that draws with Metal. The driver
   now takes back what the window server has passed over (`malum-metal/programs/present.m`): a window that is only cleared went from
@@ -84,7 +87,11 @@ What was not:
   too: with 400 and 600 MHz the game has 47 and 69 pictures a second, which is about 8.5 million cycles for each. In macOS a picture
   takes 13.3 ms at 1000 MHz, so more has to be done for it there, or the GPU has gaps. Which of these is not known yet.
   (An earlier version of this page said that the game's own code takes 9 ms instead of 6. That came from a sample of a few seconds.)
-- **The system does not make code slower.** A program that walks a tree of objects as a scene graph does, from the same source and
+- **Instructions that the processor does not have.** Boot with `malum_trapstat=1` and look for `malum:trap` in the kernel's log. Beside
+  Doom 3 there were 27,000 a second: `LDRAA` in Apple's libraries (above), and `LDAPUR` and `STLUR` in this port's own driver, since a compiler
+  for macOS takes the processor for an M1. All of it is built for the Cortex-A76 now. 140 a second are left. Only SuperTuxKart got
+  faster by more than 2 %.
+- **The system does not make code slower**, but for such instructions. A program that walks a tree of objects as a scene graph does, from the same source and
   compiler, takes the same time on both: 4375 objects 49 ns each in macOS and 58 in Linux; 15,818 objects 59 and 100, or 59 and 58
   from one block of memory. Beside SuperTuxKart the last pair becomes 94 and 78, as WindowServer and `malum_gpud` use the 3 MB of L3
   cache more than Weston does. Others take 0.1 % of a thread's time in macOS while the game runs. Large pages are not the
