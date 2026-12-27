@@ -28,7 +28,7 @@ signed.
 ## What was tested
 
 On the Orange Pi 5 Plus, each picture against ffmpeg's: H.264 with B pictures, interlaced, 640x360 to 1920x1080, sizes that are cropped;
-HEVC with 8 and 10 bits up to 3840x2160; VP9. All were the same bit for bit, also with four films at once. Films cropped at the left and the top are right, too. In Safari 246
+HEVC with 8 and 10 bits up to 3840x2160; VP9. All were the same bit for bit, also with four films at once. Films cropped at the left and the top are right, too. In Safari 178
 pictures that were shown again looked as the first time. Damaged films (40 and 2000 wrong
 bits) end without a crash and leave the decoder working. Pictures per second, the best of three runs of `vttest -q`:
 
