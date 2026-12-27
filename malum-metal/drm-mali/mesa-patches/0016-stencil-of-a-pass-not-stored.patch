@@ -1,0 +1,30 @@
+Patch to Mesa dba445e0f6bb2e3c8b271dbe20f0bb782d1b920c (MIT) for ../../rwa/build_rwa_software.sh with MALI_TOOLS. Apply with
+`patch -p1` in the Mesa source, after 0015.
+
+Why: panfrost_invalidate_resource() took the stencil for the same value everywhere from then on, and did not load it again. That is right for
+OpenGL's glInvalidateFramebuffer, after which nobody may expect anything there. This driver comes here for Metal's
+MTLStoreActionDontCare, too, and Apple's OpenGL gives that to each pass that only tests depth and stencil, and loads them in the next: on
+Apple's GPUs memory keeps what was there. The Witcher 2 marks skin and hair in the stencil, and lit the whole picture wrongly. The pass
+still does not write what it need not. ../../programs/tests/keptstencil.m shows it.
+
+--- a/src/gallium/drivers/panfrost/pan_resource.c
++++ b/src/gallium/drivers/panfrost/pan_resource.c
+@@ -2498,14 +2498,16 @@
+ {
+    struct panfrost_context *ctx = pan_context(pctx);
+    struct panfrost_batch *batch = panfrost_get_render_batch(ctx);
+-   struct panfrost_resource *rsrc = pan_resource(prsrc);
+ 
+    if (!batch) {
+       mesa_loge("panfrost_invalidate_resource failed");
+       return;
+    }
+ 
+-   rsrc->constant_stencil = true;
++   /* Metal comes here at the end of a pass that does not store an attachment
++    * (MTLStoreActionDontCare). Apple's OpenGL does so where a pass only tests
++    * depth and stencil, and loads them again in the next one: what is in memory
++    * stays, so the stencil must not be taken for constant from now on. */
+ 
+    /* Handle the glInvalidateFramebuffer case */
+    if (batch->key.zsbuf.texture == prsrc)
