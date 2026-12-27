@@ -35,9 +35,10 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
       large files, pages with much JavaScript. Spotlight's `corespotlightd` uses `SHA512H` and others of that kind for its index.
 - [ ] **The Witcher 2 (arm64, OpenGL) from Steam** starts, plays its videos, looks right and can be played, with medium settings. Menu 57 to 59
       pictures a second, the first view of the tutorial 18.6 at 1280x720:
-  - [ ] **The GPU sets the pace.** A recording of one picture at 1280x720 has 69 passes: with a wait after each, 13.5 ms of the processor and 65 of the GPU,
-        before colour buffers were compressed. To do: the same again; the scene's 773 draws took 15 ms of it. The R32F picture of the depth is
-        not compressed, as Mesa has no such format; 1920x1080 has not been measured since
+  - [ ] **The GPU sets the pace.** A recording of one picture at 1280x720 has 69 passes: with a wait after each, 12.4 ms of the processor and 55.6 of the GPU
+        (65 before colour buffers were compressed). 14 of them are the scene, 794 draws with 675,000 vertices and four targets, 5.6 the lights, 3.6
+        what is transparent, 3.0 the shadows, 2.7 a count of brightness in 21,600 points. Nothing sticks out any more. The R32F picture of
+        the depth is not compressed, as Mesa has no such format; 1920x1080 has not been measured since
   - [ ] OpenGL's thread waits for handlers in `-commit` for 16 % of the time, which leaves the GPU without work now and then
   - [ ] Sound, and a longer game. Metal's HUD does not appear, as the game draws with OpenGL: the kernel's count of new surfaces tells the rate
 - [ ] **Other games made for Apple silicon, from Steam,** that its data marks `macosapplesilicon`: Total War: ATTILA, Potion Explosion.
