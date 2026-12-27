@@ -89,6 +89,7 @@ They run on the board, after the driver was installed or with `MALUM_PROGRAM_DRI
 | `nomem` | Everything is made and used without memory, and has to work when there is some again: with `MALUM_GPU_LIMIT=100663296` |
 | `borrow` | 4.6 GB of buffers, more than the GPU has of its own: filled and read by GPU and CPU, new ones empty, and macOS gets its memory back. `borrow MIB` for another amount |
 | `locks` | A program that holds locks on Metal's objects while another thread works with them |
+| `handlers` | `-waitUntilCompleted` returns after the completed handlers, and one of them may wait |
 | `events` | Command buffers that wait for the processor and for each other, and an event that never comes; their times |
 | `regid` | Metal finds the device by its registry ID |
 | `cifilters` | 24 Core Image filters against the CPU's pictures: `MALUM_APP_METAL=0 cifilters ref FILE`, then `cifilters FILE` |
