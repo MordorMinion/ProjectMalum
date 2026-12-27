@@ -23,14 +23,11 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
 - [ ] **More instructions that this processor lacks and the kernel imitates.** Counted so far (`malum_trapstat=1`): games, Steam, Safari's start. `LDRAA`,
       `LDAPUR`, `STLUR`, `EOR3` and `BCAX` are done ([README](../../malum-xlate/README.md)). Not counted: LibreOffice, video, compiling, copying
       large files, pages with much JavaScript. Spotlight's `corespotlightd` uses `SHA512H` and others of that kind for its index.
-- [ ] **Games made for Apple silicon, from Steam.** The Long Dark (Unity 6, 1920x1080) runs and draws as it should. To do: how fast it is, a
-      longer game, sound, and others that Steam's data marks `macosapplesilicon`: Total War: ATTILA, The Witcher 2, Potion Explosion.
-- [ ] Metal's performance HUD (`defaults write -g MetalForceHudEnabled -bool YES`) shows "FPS inf" and 0 ms for the GPU: the driver does not say
-      when a drawable was shown, nor when the GPU began and ended with a command buffer in the way the HUD wants it.
+- [ ] **Games made for Apple silicon, from Steam.** The next one to look at is The Witcher 2 (1920x1080): how it looks, how fast it is, a longer
+      game, sound. Others that Steam's data marks `macosapplesilicon`: Total War: ATTILA, Potion Explosion. Measured with Metal's HUD
+      ([HOWTO](HOWTO.md#how-fast-is-a-game)).
 - [ ] **Rosetta 2, for games that are for Intel processors only,** as most older ones for the Mac are: ProjectMalum has it on the Raspberry Pi
       ([ROSETTA.md](../ROSETTA.md)), 8 to 80 times slower than native. Not tried here. It needs Apple's files from the owner's own copy of macOS, about 6 GB.
-- [ ] The test `pace` sometimes says "vsync does not hold" while other programs draw, and never alone. Find out whether the test or the driver is
-      wrong.
 - [ ] **Apple Account and App Store: signing in fails,** "An unknown error occurred", before the password matters. macOS first registers the
       machine at Apple. Apple's server answers, and the next step fails on the board (`ADIProvisioningEnd failed. Error: -43004` from `akd`,
       each of over 2,000 times since 24 December); after some tries the server answers 503. The likely reason: to macOS this is a
@@ -61,6 +58,14 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
       (`nvme_port_bcm2712.hpp` and `nvme_port_rk3588.hpp`, `xhci_board_*.cpp`, `board_*.py`), and the shared driver knows no board. Here most of the
       RK3588 is in files of its own, too (`malum-kext/*_rk3588.*`, `boards/rk3588-common/`), but shared files ask which board it is: `nvme_bcm2712.cpp`,
       `xhci_rp1.cpp`, `apple_usb.cpp`, `eth_registry.cpp`, `hdmi_audio_engine.cpp`, `malum_pack.py`, `malum_el2.c`. NVMe first, along that interface.
+- [ ] **A third port to an RK3588: the Orange Pi 5 by kuudori** ([comment](https://github.com/Cam396/ProjectMalum/pull/57#issuecomment-8128032016)
+      of 27 December). It takes the core policy, clock chip, power-off and watchdog from here and adds NVMe on `pcie@fe190000`, the RK3588's own
+      Ethernet (GMAC1 with a YT8531) and the USB 3.0 PHY's second port. The branch is not public yet. Of use here:
+  - [ ] Its hint on the A55 cores: a program with many threads in the background never woke them. It is so here, too: eight
+        such threads take 3.7 to 7.1 s, and 3.3 when the A55 help. A change is written and has to be measured
+  - [ ] Its GMAC driver, for boards without the RTL8125, and its NVMe for the other PCIe controller, when the branch is there
+  - Its other hint, that `fips_mode` did not reach the EL1 shim, does not apply: the kernel's log says
+    `corecrypto pages: rewrite (malum_pacrw=1 fips_mode=0x4)` here
 - [ ] **Take over from [Pectin](https://github.com/Cosmo/pectin),** the sister project for the Raspberry Pi 5 by Cosmo (MIT), read on 27 December:
   - [ ] its drivers lie in the place of Xsan in the kernel, and no longer in FairPlay's (`8090fa5`)
   - [ ] Night Shift, Invert Colors, contrast and the colour filters of Accessibility (`2aef36e`, `2f9a18b`, `bc4962e`)

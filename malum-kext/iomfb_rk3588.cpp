@@ -5,6 +5,7 @@
  * objects come from that driver's code and are listed in one place (namespace off). */
 
 #include "iomfb_rk3588.hpp"
+#include "display_frame_info.hpp"
 #include "display_modes.hpp"
 #include "display_scanout.hpp"
 #include "mali_surface.hpp"
@@ -37,7 +38,7 @@ inline constexpr uint32_t kPowerFields = 7180;     // 4 x u32 that start_hardwar
 /* IOMFBSwapIORequest */
 inline constexpr uint32_t kCursorX = 97;         // s32 (unaligned): cursor surface top-left on screen
 inline constexpr uint32_t kCursorY = 101;        // s32 (unaligned)
-inline constexpr uint32_t kSwapId = 912;         // u64
+inline constexpr uint32_t kSwapRequested = 912;  // u64, when the client wants it on screen
 inline constexpr uint32_t kSwapInfo = 976;       // u32
 inline constexpr uint32_t kLayerUpdates = 984;   // u8: bit0 layer 0 updated, bit1 cursor updated
 inline constexpr uint32_t kSwapStatus = 1004;    // u32: 0 (or 8) = programmable, else drop
@@ -109,7 +110,7 @@ struct SwapInfoBlob {
     uint32_t pad;
     uint64_t vbl_time;
     uint64_t zero0;
-    uint64_t swap_id;
+    uint64_t requested;
     uint64_t swap_info;
     uint64_t zero1;
 };
@@ -845,6 +846,28 @@ IOReturn mfb_get_protection_options(void *, uint64_t *opts) noexcept {
     return kIOReturnSuccess;
 }
 
+/* Which values a client can have with each swap that was shown, by number: WindowServer looks for the names it knows and then
+ * asks for those numbers. AppleParavirtDisplay has none, and then a drawable's presentedTime is always 0: Metal's performance HUD
+ * shows no rate, and a game that paces itself by it cannot. The names are in the order of mfb_do_swap_info_notify_gated. */
+IOReturn mfb_supported_frame_info(void *, uint32_t tag, uint32_t *tags, char (*name)[64],
+                                  uint32_t *flags) noexcept {
+    if (tags) *tags = frameinfo::kTags;
+    if (flags) *flags = 0u;
+    if (tag >= frameinfo::kTags) return kIOReturnBadArgument;
+    if (name) {
+        kpi_bzero(name, sizeof(*name));
+        for (uint32_t i = 0u; i < sizeof(frameinfo::kTagNames[0]); ++i)
+            (*name)[i] = frameinfo::kTagNames[tag][i];
+    }
+    return kIOReturnSuccess;
+}
+
+/* Apple's display drivers write these reports into a queue that they share with the client, and the base class says that every
+ * driver does: such a client is entered without the port that mfb_do_swap_info_notify_gated sends to. */
+bool mfb_frame_info_has_queue(const void *) noexcept {
+    return false;
+}
+
 IOReturn mfb_set_notify_tag_mask_gated(void *, uint32_t type, void *notify_req, uint32_t mask) noexcept {
     if (type != 3u) return kIOReturnBadArgument;
     at<uint32_t>(notify_req, off::kNotifyMask) = mask;
@@ -889,7 +912,7 @@ IOReturn mfb_notify_swap_done_gated(void *self, uint32_t tag, void *, uint32_t *
                      0u,
                      at<uint64_t>(self, off::kVblTime),
                      0u,
-                     at<uint64_t>(req, off::kSwapId),
+                     at<uint64_t>(req, off::kSwapRequested),
                      at<uint32_t>(req, off::kSwapInfo),
                      0u};
     if (at<uint16_t>(self, off::kNotifyDeferred) != 0u) {
@@ -1320,7 +1343,8 @@ IOService *start(IOService *provider, const Scanout &scanout) noexcept {
     set_vslot(g_vptr, kpi::kSlotMfbVerifySwap, mfb_verify_swap);
     set_vslot(g_vptr, kpi::kSlotMfbDoPowerStateChangeGated, mfb_do_power_state_change_gated);
     set_vslot(g_vptr, kpi::kSlotMfbSetNotifyTagMaskGated, mfb_set_notify_tag_mask_gated);
-    set_vslot(g_vptr, kpi::kSlotMfbSupportedFrameInfo, mfb_unsupported);
+    set_vslot(g_vptr, kpi::kSlotMfbSupportedFrameInfo, mfb_supported_frame_info);
+    set_vslot(g_vptr, kpi::kSlotMfbFrameInfoQueue, mfb_frame_info_has_queue);
     set_vslot(g_vptr, kpi::kSlotMfbFactoryPortal, mfb_unsupported);
     set_vslot(g_vptr, kpi::kSlotMfbExecFactoryConfigs, mfb_unsupported);
     set_vslot(g_vptr, kpi::kSlotMfbSetFrameInfoNotifState, mfb_nothing);

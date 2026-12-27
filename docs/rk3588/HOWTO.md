@@ -218,6 +218,17 @@ processors comes from Valve's own update server:
 
 It fetches the rest itself, 300 MB. Games must have a version for Apple silicon.
 
+## How fast is a game?
+
+Metal's performance HUD tells it for each game that draws with Metal: pictures a second, the time between two of them, and what the GPU
+needs for one.
+
+- For all programs that start from now on: `defaults write -g MetalForceHudEnabled -bool YES`, and `defaults delete -g MetalForceHudEnabled`
+  when done.
+- For one program from a terminal: `MTL_HUD_ENABLED=1 program`. With `MTL_HUD_LOG_ENABLED=1` as well it writes a line each second that
+  begins with `metal-HUD:`. After three numbers (the picture's number and two amounts of memory) come two for each picture, in milliseconds:
+  the time since the one before and the GPU's time.
+
 ## When it does not work
 
 | What you see | Look here |
