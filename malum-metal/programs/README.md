@@ -77,6 +77,7 @@ They run on the board, after the driver was installed or with `MALUM_PROGRAM_DRI
 | `surfaces` | The texture of an IOSurface made again and again, with views, and that its memory is given back |
 | `between` | Buffers that a copy or a kernel changes between two draws into the same picture |
 | `pace` | How many pictures a second a window takes with and without vsync, and that the last one stays, in the session of the logged in user |
+| `compressed` | Colour buffers that a shader could write to, too, keep every bit when they are drawn, copied, drawn into in part and written by a kernel; what a copy takes |
 | `keptstencil` | Depth and stencil that a pass only tests and does not store are there in the next pass, as on Apple's GPUs |
 | `presented` | When each picture of a window was on screen, as `presentedTime` tells the program, in the session of the logged in user |
 | `shown` | The kernel's sign that the GPU still writes to a surface: who waits, for how long, and what a killed program leaves |

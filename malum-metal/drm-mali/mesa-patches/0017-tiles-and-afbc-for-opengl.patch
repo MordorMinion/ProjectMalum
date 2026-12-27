@@ -1,0 +1,120 @@
+Patch to Mesa dba445e0f6bb2e3c8b271dbe20f0bb782d1b920c (MIT) for ../../rwa/build_rwa_software.sh with MALI_TOOLS. Apply with
+`patch -p1` in the Mesa source, after 0016.
+
+Why: Apple's OpenGL asks Metal for every use of every texture, a shader's writes among them, and panfrost gave a texture that a shader may
+write to (PIPE_BIND_SHADER_IMAGE) rows of pixels in memory instead of tiles, and no compression. So all colour buffers and
+uncompressed textures of OpenGL games lay in rows. Shaders do write to tiles: panfrost_set_shader_images() turns AFBC into just
+that. So such a texture is in tiles now, and becomes AFBC when it is first drawn into with nothing in it. If a shader writes to it later, it
+is turned back once. And RGBA16F can be AFBC on v10, bit for bit. A copy of 1280x720 pixels in RGBA16F took 1.4 ms, now 0.55.
+../../programs/tests/compressed.m compares the bits.
+
+--- a/src/gallium/drivers/panfrost/pan_context.c
++++ b/src/gallium/drivers/panfrost/pan_context.c
+@@ -426,6 +426,11 @@
+    util_copy_framebuffer_state(&ctx->pipe_framebuffer, fb);
+    ctx->batch[PANFROST_BATCH_RENDER] = NULL;
+ 
++   for (unsigned i = 0; i < fb->nr_cbufs; i++) {
++      if (fb->cbufs[i].texture)
++         panfrost_drawn_into(ctx, pan_resource(fb->cbufs[i].texture));
++   }
++
+    /* Lower YUV RTs as no DRI function exists to lower YUV formats to RGB
+     * style YUV formats */
+    for (unsigned i = 0; i < ctx->pipe_framebuffer.nr_cbufs; i++) {
+--- a/src/gallium/drivers/panfrost/pan_resource.c
++++ b/src/gallium/drivers/panfrost/pan_resource.c
+@@ -669,7 +669,7 @@
+    const unsigned valid_binding =
+       PIPE_BIND_DEPTH_STENCIL | PIPE_BIND_RENDER_TARGET | PIPE_BIND_BLENDABLE |
+       PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_DISPLAY_TARGET | PIPE_BIND_SCANOUT |
+-      PIPE_BIND_SHARED;
++      PIPE_BIND_SHARED | PIPE_BIND_SHADER_IMAGE;
+ 
+    /* The purpose of tiling is improving locality in both X- and
+     * Y-directions. If there is only a single pixel in either direction,
+@@ -1053,6 +1053,16 @@
+ 
+    panfrost_resource_setup(screen, so, modifier, template->format, plane_idx);
+ 
++   /* Apple's OpenGL asks for every use of every texture, a shader's writes among
++    * them, which rule AFBC out. Few are written so. */
++   const unsigned both = PIPE_BIND_SHADER_IMAGE | PIPE_BIND_RENDER_TARGET;
++   if (modifier == DRM_FORMAT_MOD_INVALID && (template->bind & both) == both) {
++      so->base.bind &= ~PIPE_BIND_SHADER_IMAGE;
++      so->compress_when_drawn =
++         drm_is_afbc(panfrost_best_modifier(screen, so, template->format));
++      so->base.bind = template->bind;
++   }
++
+    if (dev->ro && (template->bind & PIPE_BIND_SCANOUT)) {
+       struct winsys_handle handle;
+ 
+@@ -1833,6 +1843,30 @@
+    }
+ }
+ 
++/* A texture that could not be AFBC, as a shader may write to it, becomes a
++ * colour buffer. If nothing is in it yet, that costs nothing now, and bandwidth
++ * is saved in each pass. Should a shader write to it after all, it is converted
++ * back (panfrost_set_shader_images) and stays so. */
++void
++panfrost_drawn_into(struct panfrost_context *ctx,
++                    struct panfrost_resource *rsrc)
++{
++   if (!rsrc->compress_when_drawn)
++      return;
++
++   rsrc->compress_when_drawn = false;
++   if (rsrc->modifier_constant ||
++       !BITSET_IS_EMPTY(rsrc->valid.data))
++      return;
++
++   const unsigned bind = rsrc->base.bind;
++   rsrc->base.bind &= ~PIPE_BIND_SHADER_IMAGE;
++   const uint64_t modifier =
++      panfrost_best_modifier(ctx->base.screen, rsrc, rsrc->base.format);
++   rsrc->base.bind = bind;
++   pan_resource_modifier_convert(ctx, rsrc, modifier, false, "Drawn into");
++}
++
+ void
+ pan_resource_modifier_convert(struct panfrost_context *ctx,
+                               struct panfrost_resource *rsrc, uint64_t modifier,
+--- a/src/gallium/drivers/panfrost/pan_resource.h
++++ b/src/gallium/drivers/panfrost/pan_resource.h
+@@ -88,6 +88,9 @@
+    /* Used to decide when to convert to another modifier */
+    uint16_t modifier_updates;
+ 
++   /* Is it worth to be AFBC once it is drawn into? (panfrost_drawn_into) */
++   bool compress_when_drawn;
++
+    /* Do all pixels have the same stencil value? */
+    bool constant_stencil;
+ 
+@@ -207,6 +210,9 @@
+       pan_resource_afbcp_update(ctx, rsrc, write);
+ }
+ 
++void panfrost_drawn_into(struct panfrost_context *ctx,
++                         struct panfrost_resource *rsrc);
++
+ void pan_resource_modifier_convert(struct panfrost_context *ctx,
+                                    struct panfrost_resource *rsrc,
+                                    uint64_t modifier, bool copy_resource,
+--- a/src/panfrost/lib/pan_afbc.h
++++ b/src/panfrost/lib/pan_afbc.h
+@@ -527,6 +527,12 @@
+    case PIPE_FORMAT_R16G16B16X16_UNORM:
+       return PIPE_FORMAT_R16G16B16A16_UNORM;
+ 
++   case PIPE_FORMAT_R16G16B16A16_FLOAT:
++   case PIPE_FORMAT_R16G16B16X16_FLOAT:
++      /* The encoder looks at bits, not at numbers: 1280x720 pixels of noise from
++       * all finite halves come back as they were on a Mali-G610 (v10). */
++      return arch >= 10 ? PIPE_FORMAT_R16G16B16A16_UNORM : format;
++
+    default:
+       return format;
+    }
