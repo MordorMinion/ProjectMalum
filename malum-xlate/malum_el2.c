@@ -1195,6 +1195,12 @@ void el2_handle_sync(TrapFrame *tf) {
 #else
             tf->x[0] = 0ULL;
 #endif
+#ifdef MALUM_BOOT_CPU
+        } else if (fid == 0x82000010ULL) {
+            /* RK3588: "there is a message for you" to TF-A's SCMI, which has the clocks that EL1 cannot reach
+             * (malum-kext/scmi_rk3588.hpp). Only this number passes; TF-A checks the message itself. */
+            tf->x[0] = psci_smc4(fid, 0ULL, 0ULL, 0ULL);
+#endif
         } else if ((fid & 0xffff0000ULL) == 0xc1000000ULL) {
             tf->x[0] = 0ULL;
         } else if (fid == 0x84000008ULL || fid == 0x84000009ULL) {

@@ -83,6 +83,7 @@ SOURCES = [
     "rtc_bcm2712.cpp",
     "rtc_boot.cpp",
     "rtc_rk3588.cpp",
+    "dwmmc_rk3588.cpp",
     "nvram_controller.cpp",
     "nvram_persist.cpp",
     "nvram_store.cpp",

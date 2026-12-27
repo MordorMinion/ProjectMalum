@@ -99,6 +99,11 @@ It includes the [TF-A BSD-3-Clause license](malum-xlate/rpi5/tf-a.txt),
 [runtime notices](malum-xlate/rpi5/tf-a-runtime.txt), [LLVM license](licenses/llvm.txt)
 and both projects' MIT notices.
 
+## Sven Guenther's RK3588 port
+
+`malum-kext/dwmmc_rk3588.cpp`, `malum-kext/dwmmc_proto.hpp` and `tests/dwmmc_proto_driver.cpp` come from Sven Guenther's port of this project
+to the Radxa ROCK 5B ([0x6e3078/ProjectMalum](https://github.com/0x6e3078/ProjectMalum), commit `9a80710`), under this project's MIT license.
+
 ## Rockchip MPP (fetched) and WebKit's declarations
 
 [`malum-video/build_mpp.sh`](malum-video/build_mpp.sh) fetches Rockchip's

@@ -54,7 +54,7 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
 - [ ] What the GPU has borrowed does not count for the program that uses it, in Activity Monitor for example
 - [ ] Metal: arrays of more than 32 textures in an argument buffer, as engines with "bindless" textures have them
 - [ ] The second HDMI output, the HDMI input, DisplayPort over USB-C
-- [ ] The SD card in macOS: 0x6e3078's port (above) has a driver, `rk3588_dwmmc.cpp`, that its macOS starts from
+- [ ] The SD card: writing (`malum_sd_rw=1`, not tried), cards put in or pulled out while macOS runs, DMA (reading keeps one core busy), UHS speeds
 - [ ] eMMC, Wi-Fi in the M.2 slot for it, the 40-pin header, speaker, infrared, power button, LED
 - [ ] The NPU, and the chip's decoder for AV1
 - [ ] Video: decode straight into macOS's pictures, wait for the decoder's interrupt, use its second core ([limits](../../malum-video/README.md#limits))

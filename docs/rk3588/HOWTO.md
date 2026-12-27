@@ -134,8 +134,9 @@ first program comes from the SPI flash or a card. A UEFI in the SPI flash, such 
 starts the second U-Boot. In macOS:
 
 ```bash
-diskutil mount disk0s1 && mkdir -p /Volumes/MALUM/EFI/BOOT
-cp BOOTAA64.EFI /Volumes/MALUM/EFI/BOOT/ && cp malum-uboot2.img mali_csffw.bin malum-gpu.img /Volumes/MALUM/
+mkdir -p /private/var/malum-ssd && diskutil mount -mountPoint /private/var/malum-ssd disk0s1
+mkdir -p /private/var/malum-ssd/EFI/BOOT
+cp BOOTAA64.EFI /private/var/malum-ssd/EFI/BOOT/ && cp malum-uboot2.img mali_csffw.bin malum-gpu.img /private/var/malum-ssd/
 diskutil unmount disk0s1
 ```
 
@@ -166,8 +167,8 @@ wants to know:
 malum-metal/rwa/desktop/install.sh root@BOARD ../mali
 malum-video/install.sh root@BOARD ../video
 boards/rk3588-common/orangepi_5_plus.sh ../out/malum-gpu.img $(cat ../mali/trust.args ../video/trust.args) --boot-uuid VOLUME-GROUP
-ssh root@BOARD diskutil mount disk0s1
-scp ../out/malum-gpu.img ../out/mali_csffw.bin root@BOARD:/Volumes/MALUM/
+ssh root@BOARD 'mkdir -p /private/var/malum-ssd && diskutil mount -mountPoint /private/var/malum-ssd disk0s1'
+scp ../out/malum-gpu.img ../out/mali_csffw.bin root@BOARD:/private/var/malum-ssd/
 ssh root@BOARD 'diskutil unmount disk0s1 && reboot'
 ```
 

@@ -20,7 +20,7 @@ ARGS=(
     malum_usb2_dma=0x56000000 AppleUSBUserHCI-isoch=1
     malum_vop=0xfdd90000 malum_vop_fb=0x65000000 malum_cpu_gfx=1
     malum_mali_mem=0x61000000 malum_mali_mhz=1000
-    malum_vdec=1
+    malum_vdec=1 malum_sd=1
     malum_hdmi_audio=1 malum_jack=1 malum_mic=1 malum_audio_dma=0x50400000
     malum_fan_pwm=0xfd8b0030
     malum_rtc=1 "malum_epoch=$(printf '0x%08x' "$(date +%s)")" # the date for a clock chip that was without power

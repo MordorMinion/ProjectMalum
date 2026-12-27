@@ -39,6 +39,12 @@ the result into [bringup-log.md](bringup-log.md).
       play it back. A headset's microphone needs a kernel with `malum_mic=2`.
 - [ ] Start with the SSD's kernel image gone (rename `malum-gpu.img` in its FAT partition): the SD card's takes over.
 
+**SD card** (macOS shows the card that was in the slot at the start, read-only)
+
+- [ ] Writing, with a spare card and a kernel with `malum_sd_rw=1`: copy a large file there and back, eject, read it in another computer.
+      Not with the card that starts the board.
+- [ ] Pull the card out while macOS runs: nothing but the card's volume should suffer.
+
 **Without the SD card**
 
 - [ ] Switch off, **pull the SD card out**, switch on. The UEFI in this board's SPI flash should wait about 10 s, perhaps with a picture

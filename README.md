@@ -24,13 +24,14 @@ macOS 27.2.1 starts from an NVMe SSD to the desktop on an Orange Pi 5 Plus with 
 | **From reset to desktop**, About This Mac and System Report ([video](docs/rk3588/video/boot.mp4), 83 s; the preview runs four times as fast) | **Doom 3's demo**, loading and running ([video](docs/rk3588/video/doom3.mp4), 77 s; the preview runs twice as fast) |
 
 ![The top of the board: which connectors and chips work in macOS](docs/rk3588/images/ports-front.webp)
-![The bottom of the board: the NVMe slot and the network chips work, the SD card only starts the board, and there is nothing for the connectors for a display, touch and a camera](docs/rk3588/images/ports-back.webp)
+![The bottom of the board: the NVMe slot and the network chips work, the SD card starts the board and can be read, and there is nothing for the connectors for a display, touch and a camera](docs/rk3588/images/ports-back.webp)
 
 **Works**
 
 - The desktop, drawn by the Mali-G610 through a Metal driver of this project's; Metal and OpenGL for programs and games
 - All 8 processor cores, 11.9 GB of memory for macOS and 3.1 GB for the GPU, which borrows up to 6 GB more from macOS when it needs them
 - NVMe SSD, network at 1 Gbit/s, keyboard, mouse and storage on the USB 3 ports, one HDMI output with sound
+- The SD card that is in the slot at the start, read-only (driver by [Sven Guenther](https://github.com/0x6e3078))
 - Video in hardware: H.264, HEVC and VP9 in Safari, QuickTime Player and other programs, up to 4K ([numbers](malum-video/README.md))
 
 **Has a driver, but nobody has tried it with a device yet** ([list](docs/rk3588/hands-on.md))
@@ -39,7 +40,7 @@ macOS 27.2.1 starts from an NVMe SSD to the desktop on an Orange Pi 5 Plus with 
 
 **Does not work**
 
-- Wi-Fi, the second HDMI output and the HDMI input, DisplayPort over USB-C, eMMC, the SD card inside macOS, the 40-pin header
+- Wi-Fi, the second HDMI output and the HDMI input, DisplayPort over USB-C, eMMC, the 40-pin header
 - The NPU, and AV1 in hardware. Protected video (streaming services) is not planned.
 - An Apple Account and macOS updates have not been tried. Do not install Apple's updates.
 

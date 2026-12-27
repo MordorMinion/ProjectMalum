@@ -5,6 +5,7 @@
 #include "apple_usb.hpp"
 #include "cores_rk3588.hpp"
 #include "display_rk3588.hpp"
+#include "dwmmc_rk3588.hpp"
 #include "eth_rtl8125.hpp"
 #include "hdmi_audio_bcm2712.hpp"
 #include "mali_rk3588.hpp"
@@ -81,6 +82,10 @@ void start_drivers() noexcept {
     /* Before the root mounts, so that the EL1 shim's switches are fixed before any program runs. */
     (void)trap_census::configure_shim();
     (void)trap_census::start(); /* only with malum_trapstat=1 */
+}
+
+void root_found() noexcept {
+    dwmmc::start(); /* only with malum_sd=1 */
 }
 
 } // namespace malum::rk3588

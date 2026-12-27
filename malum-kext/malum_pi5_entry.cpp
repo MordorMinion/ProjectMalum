@@ -105,6 +105,11 @@ extern "C" int malum_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
         malum::rk3588::start_drivers();
     }
     const int status = kpi_IOFindBSDRoot(rootName, rootNameSize, rootDev, flags);
+    static bool s_root_found = false; /* XNU may call this again when a root device does not mount */
+    if (status == 0 && !s_root_found) {
+        s_root_found = true;
+        malum::rk3588::root_found();
+    }
     if (status == 0 && rootName && rootNameSize) malum::nvram::root_device_resolved(rootName);
     return status;
 }
