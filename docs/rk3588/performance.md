@@ -39,7 +39,7 @@ What was not:
   both: in Linux the game says "AA disabled" whatever `vid_fsaa` is, so there is nothing to compare it with. (An earlier version of
   this page did.)
 - One run for most numbers; two to four for Doom 3 on both and OpenArena's first renderer in macOS. The runs of one game differ by
-  2 to 4 %. macOS needs about five minutes after a start before they do.
+  2 to 4 %. macOS needs a minute and a half after logging in before they do.
 - dhewm3 lets no picture begin before its next sixtieth of a second, a timedemo included: 57.7 for Linux in any window. Both
   numbers are with `timescale 10`, which makes that a six hundredth.
 

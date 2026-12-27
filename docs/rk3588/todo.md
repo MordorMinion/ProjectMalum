@@ -36,8 +36,11 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
 
 ## Known faults
 
-- [ ] **The first five minutes after a start are slow** while macOS indexes files and more: Doom 3 has 53 to 62 pictures a second then, and
-      80 later.
+- [ ] **At the login window `audiomxd` and `configd` keep more than one core busy** until somebody logs in. macOS's sound service asks the
+      one for Bluetooth headphones, which wants to know who is logged in, takes "nobody" for a crash of that service and asks again, 950
+      times a second. There is no setting for it (`BTAudioRoutingRequest isSupported` is a constant).
+- [ ] The first minute and a half after logging in is slow while macOS starts its services: Doom 3 has 49 pictures a second in the first
+      half minute, 57 in the second, and its full 94 after that.
 - [ ] `fairplayd` and `nsattributedstringagent` crashed once each in 90 minutes with several restarts. Nothing visible came of it, and
       the reason is not known.
 - [ ] Two programs that both need more than the GPU's largest tiler heap can lose jobs after 5 s ([drm-mali](../../malum-metal/drm-mali/README.md)).

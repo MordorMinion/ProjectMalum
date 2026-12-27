@@ -14,6 +14,7 @@ python3 malum-kext/build_malum_kext.py --nvme-only --apple-usb --kc-out "$KERNEL
 # Addresses: BAR0 of the NVMe drive and BAR2 of the two network controllers as U-Boot assigns them, the USB 3 and display
 # controllers, and memory below 4 GiB that macOS does not have. malum-kext/README.md explains each argument.
 ARGS=(
+    fips_mode=4 # skips the self-test of Apple's crypto library, so that the kernel may translate its code (malum-xlate/README.md)
     malum_nvme_bar=0xf0300000 malum_eth_bar=0xf4300000 malum_eth_bar2=0xf3300000
     malum_xhci_bar=0xfc400000 malum_xhci_bar2=0xfc000000 malum_usbc=1 malum_usb_dma=0x52000000
     malum_usb2_dma=0x56000000 AppleUSBUserHCI-isoch=1

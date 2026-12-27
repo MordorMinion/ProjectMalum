@@ -172,7 +172,7 @@ ssh root@BOARD 'diskutil unmount disk0s1 && reboot'
 ```
 
 The login window comes after about half a minute. The first login is slow, as every effect is translated for the GPU when it is
-first drawn; the driver keeps the results. Give macOS some minutes after each start before you judge its speed.
+first drawn; the driver keeps the results. Give macOS two minutes after each login before you judge its speed.
 
 ## When it does not work
 
