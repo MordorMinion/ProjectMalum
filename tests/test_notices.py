@@ -17,7 +17,7 @@ except ModuleNotFoundError:  # Python 3.10
 NOTICES = PROJECT / "THIRD_PARTY_NOTICES.md"
 REUSE = PROJECT / "REUSE.toml"
 KNOWN_LICENSES = {
-    "MIT", "APSL-1.1", "APSL-2.0", "GPL-2.0-only", "GPL-2.0-or-later", "BSD-2-Clause-Patent", "BSD-3-Clause",
+    "MIT", "Apache-2.0", "APSL-1.1", "APSL-2.0", "GPL-2.0-only", "GPL-2.0-or-later", "BSD-2-Clause-Patent", "BSD-3-Clause",
 }
 # Trees whose text quotes other projects' paths (exported upstream patches, archived logs).
 QUOTING_TREES = ("patches/", "arm64/docs/", "docs/archive/", "licenses/")

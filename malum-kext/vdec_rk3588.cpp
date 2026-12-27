@@ -1,0 +1,464 @@
+/* The RK3588's video decoder, the first of its two VDPU381 cores: power, clock, IOMMU and one job after the other. What the registers
+ * mean is the program's business (Rockchip's MPP, Apache-2.0). It can only reach its own buffers: every address in them goes
+ * through the IOMMU.
+ *
+ * Addresses, clocks and bits: RK3588 TRM, and the device tree and register names of Linux and of Rockchip's kernel. */
+
+#include "vdec_rk3588.hpp"
+#include "malum_platform.hpp"
+#include "mali_surface.hpp"
+#include "vdec_mmu.hpp"
+#include "vdec_uapi.h"
+#include "vma2_kpi.hpp"
+
+namespace malum::vdec {
+
+namespace {
+
+using mali::Surface;
+using platform::dsb_sy;
+using platform::wait_us_until;
+
+constexpr uint64_t kPmuPhys = 0xfd8d8000u, kCruPhys = 0xfd7c0000u, kCorePhys = 0xfdc38000u;
+/* PMU. The decoder's domain is inside of two others, "vcodec" and "vdpu". The upper half-word enables the write. */
+constexpr uint32_t kPmuIdleReq = 0x10cu, kPmuIdleAck = 0x118u, kPmuIdle = 0x120u, kPmuGate = 0x14cu;
+constexpr uint32_t kPmuStatus = 0x180u, kPmuRepair = 0x290u;
+struct Domain {
+    const char *name;
+    uint32_t gate, off, on,
+        idle; /* bits: `off` of kPmuStatus or `on` of kPmuRepair tells, `idle` of the bus requests */
+};
+constexpr Domain kDomains[] = {{"vcodec", 1u << 2, 1u << 2, 0u, 0u},
+                               {"vdpu", 1u << 10, 0u, 1u << 9, 1u << 8},
+                               {"rkvdec0", 1u << 8, 0u, 1u << 7, 1u << 6}};
+/* CRU. GPLL runs at 1188 MHz, CPLL at 1500. */
+constexpr uint32_t kSel89 = 0x464u, kSel90 = 0x468u, kSel91 = 0x46cu, kSel98 = 0x488u, kGate40 = 0x8a0u,
+                   kGate44 = 0x8b0u, kReset40 = 0xaa0u;
+constexpr uint32_t kCoreResets = 0x3f8u; /* bits 3 to 9: both buses, their interfaces and the three cores */
+constexpr uint32_t kCoreMhz = 594u;
+/* The core: registers, its caches, two IOMMUs. */
+constexpr uint32_t kRegs = 0x100u, kStatus = kRegs + VDEC_STATUS * 4u;
+constexpr uint32_t kCacheClear[] = {0x610u, 0x650u, 0x690u}, kCacheMode[] = {0x61cu, 0x65cu, 0x69cu};
+constexpr uint32_t kCacheOn = 0x13u; /* cacheable, allocate on reads, lines of 64 bytes */
+constexpr uint32_t kMmu[] = {0x700u, 0x740u};
+constexpr uint32_t kMmuDirectory = 0x00u, kMmuStatus = 0x04u, kMmuCommand = 0x08u, kMmuFault = 0x0cu,
+                   kMmuRaw = 0x14u, kMmuGating = 0x24u;
+constexpr uint32_t kEnablePaging = 0u, kEnableStall = 2u, kZap = 4u, kMmuReset = 6u;
+constexpr uint32_t kPaging = 1u << 0, kStalled = 1u << 2;
+constexpr uint32_t kRaw = 1u << 1, kReady = 1u << 2, kErrors = 0xf8u;
+constexpr uint32_t kLongestJobUs = 500000u;
+
+constexpr uint32_t kClients = 32u, kBuffers = 2048u;
+constexpr uint32_t kFirstAddress = 0x00100000u, kAddressEnd = 0xf0000000u, kAddressStep = 0x10000u;
+constexpr uint64_t kMostBytes = 256ull << 20;
+
+struct Client {
+    const void *owner;
+    uint32_t directory;
+};
+struct Buffer {
+    const void *owner;
+    Surface memory;
+    uint32_t address;
+};
+struct State {
+    Tables tables;
+    Client client[kClients];
+    Buffer buffer[kBuffers];
+    uint32_t directory; /* 1 + the one the IOMMUs have */
+    bool powered;
+};
+
+MmioRegion g_core{}, g_pmu{}, g_cru{};
+platform::UncachedDmaRegion g_table_memory{};
+IOLock *g_lock = nullptr, *g_nap = nullptr;
+State *g = nullptr;
+
+bool domain_on(const Domain &domain) noexcept {
+    const auto is_on = [&] {
+        return domain.off != 0u ? (g_pmu.rd32(kPmuStatus) & domain.off) == 0u
+                                : (g_pmu.rd32(kPmuRepair) & domain.on) != 0u;
+    };
+    if (!is_on()) g_pmu.wr32(kPmuGate, domain.gate << 16);
+    bool ok = wait_us_until(10000u, 10u, is_on);
+    if (ok && domain.idle != 0u) {
+        g_pmu.wr32(kPmuIdleReq, domain.idle << 16);
+        /* Reading a register while the bus is still idle would hang the CPU. */
+        ok = wait_us_until(10000u, 10u, [&] {
+            return ((g_pmu.rd32(kPmuIdleAck) | g_pmu.rd32(kPmuIdle)) & domain.idle) == 0u;
+        });
+    }
+    if (!ok)
+        klog("[MALUM-VDEC] no power for %s: gates 0x%x, off 0x%x, on 0x%x, idle 0x%x\n", domain.name,
+             g_pmu.rd32(kPmuGate), g_pmu.rd32(kPmuStatus), g_pmu.rd32(kPmuRepair), g_pmu.rd32(kPmuIdle));
+    return ok;
+}
+
+bool power_on() noexcept {
+    if (g->powered) return true;
+    /* the buses' clocks from CPLL / 2 = 750 MHz, the bitstream units and the core from GPLL / 2 = 594 */
+    g_cru.wr32(kSel98, 0x0600u << 16 | 0x007fu << 16 | 1u << 5 | 1u);
+    g_cru.wr32(kSel89, 0xffffu << 16 | 1u << 14 | 1u << 9 | 1u << 7 | 1u << 2);
+    g_cru.wr32(kSel90, 0x1fffu << 16 | 1u << 11 | 1u << 6 | 1u);
+    g_cru.wr32(kSel91, 0x003fu << 16 | 1u);
+    g_cru.wr32(kGate44, 0x00ffu << 16);
+    g_cru.wr32(kGate40, 0x03ffu << 16);
+    for (const Domain &domain : kDomains)
+        if (!domain_on(domain)) return false;
+    g->powered = true;
+    klog("[MALUM-VDEC] on, hardware 0x%x\n", g_core.rd32(kRegs));
+    return true;
+}
+
+/* After a job that went wrong nothing of it may write any more, and the next has to work: the domain goes off, with its buses at rest
+ * and all of it in reset, and on again. A reset alone left the core without an answer to any job. */
+void reset() noexcept {
+    const Domain &core = kDomains[2];
+    g_pmu.wr32(kPmuIdleReq, core.idle << 16 | core.idle);
+    if (!wait_us_until(10000u, 10u,
+                       [&] { return (g_pmu.rd32(kPmuIdleAck) & g_pmu.rd32(kPmuIdle) & core.idle) != 0u; }))
+        klog("[MALUM-VDEC] the bus does not come to rest\n");
+    g_cru.wr32(kReset40, kCoreResets << 16 | kCoreResets);
+    g_pmu.wr32(kPmuGate, core.gate << 16 | core.gate);
+    (void)wait_us_until(10000u, 10u, [&] { return (g_pmu.rd32(kPmuRepair) & core.on) == 0u; });
+    udelay(10u);
+    g_pmu.wr32(kPmuGate, core.gate << 16);
+    (void)wait_us_until(10000u, 10u, [&] { return (g_pmu.rd32(kPmuRepair) & core.on) != 0u; });
+    g_cru.wr32(kReset40, kCoreResets << 16);
+    udelay(10u);
+    g->directory = 0u;
+    g->powered = domain_on(core);
+}
+
+bool mmu_use(uint32_t directory) noexcept {
+    const bool same = g->directory == directory + 1u;
+    for (uint32_t mmu : kMmu) {
+        if (!same) {
+            if ((g_core.rd32(mmu + kMmuStatus) & kPaging) != 0u) {
+                g_core.wr32(mmu + kMmuCommand, kEnableStall);
+                if (!wait_us_until(1000u, 1u,
+                                   [mmu] { return (g_core.rd32(mmu + kMmuStatus) & kStalled) != 0u; }))
+                    return false;
+            }
+            g_core.wr32(mmu + kMmuCommand, kMmuReset);
+            if (!wait_us_until(1000u, 1u, [mmu] { return g_core.rd32(mmu + kMmuDirectory) == 0u; }))
+                return false;
+            g_core.wr32(mmu + kMmuDirectory,
+                        entry_for(g->tables.pa + uint64_t{directory} * kPageBytes, kValid));
+            g_core.wr32(mmu + kMmuGating, g_core.rd32(mmu + kMmuGating) | 1u << 31);
+        }
+        g_core.wr32(mmu + kMmuCommand, kZap);
+        if (!same) {
+            g_core.wr32(mmu + kMmuCommand, kEnablePaging);
+            if (!wait_us_until(1000u, 1u, [mmu] { return (g_core.rd32(mmu + kMmuStatus) & kPaging) != 0u; }))
+                return false;
+        }
+    }
+    g->directory = directory + 1u;
+    return true;
+}
+
+Client *client_of(const void *owner) noexcept {
+    for (Client &client : g->client)
+        if (client.owner == owner) return &client;
+    return nullptr;
+}
+Buffer *buffer_of(const void *owner, uint32_t handle) noexcept {
+    return handle != 0u && handle <= kBuffers && g->buffer[handle - 1u].owner == owner
+               ? &g->buffer[handle - 1u]
+               : nullptr;
+}
+
+/* Room for `size` bytes and an empty page behind them, 0 if there is none */
+uint32_t address_for(const void *owner, uint64_t size) noexcept {
+    uint64_t at = kFirstAddress;
+    for (bool moved = true; moved;) {
+        moved = false;
+        for (const Buffer &buffer : g->buffer) {
+            const uint64_t end = uint64_t{buffer.address} + buffer.memory.size + kPageBytes;
+            if (buffer.owner != owner || at >= end || at + size + kPageBytes <= buffer.address) continue;
+            at = (end + kAddressStep - 1u) & ~uint64_t{kAddressStep - 1u};
+            moved = true;
+        }
+    }
+    return at + size + kPageBytes <= kAddressEnd ? static_cast<uint32_t>(at) : 0u;
+}
+
+void buffer_free(Buffer &buffer, uint32_t directory) noexcept {
+    mmu_unmap(g->tables, directory, buffer.address, buffer.memory.size);
+    dsb_sy();
+    mali::surface_close(buffer.memory);
+    buffer = {};
+}
+
+IOReturn buffer_add(const void *owner, Surface &memory, vdec_buffer &out) noexcept {
+    const platform::ScopedIoLock lock(g_lock);
+    const Client *client = client_of(owner);
+    uint32_t i = 0u;
+    while (i < kBuffers && g->buffer[i].owner)
+        ++i;
+    const uint32_t address = client && i < kBuffers ? address_for(owner, memory.size) : 0u;
+    if (address == 0u) {
+        mali::surface_close(memory);
+        return kIOReturnNoMemory;
+    }
+    g->buffer[i] = {owner, memory, address};
+    uint64_t offset = 0u, pa = 0u, size = 0u;
+    while (offset < memory.size) {
+        if (!mali::surface_piece(memory, offset, pa, size) ||
+            !mmu_map(g->tables, client->directory, address + static_cast<uint32_t>(offset), pa, size)) {
+            buffer_free(g->buffer[i], client->directory);
+            return kIOReturnNoMemory;
+        }
+        offset += size;
+    }
+    dsb_sy();
+    out = {i + 1u, 0u, memory.size, address, 0u};
+    return kIOReturnSuccess;
+}
+
+IOReturn client_open(const void *owner) noexcept {
+    const platform::ScopedIoLock lock(g_lock);
+    if (!power_on()) return kIOReturnNotReady;
+    Client *client = client_of(nullptr);
+    if (!client) return kIOReturnBusy;
+    const uint32_t directory = table_take(g->tables);
+    if (directory == kTables) return kIOReturnNoMemory;
+    *client = {owner, directory};
+    return kIOReturnSuccess;
+}
+
+void client_gone(const void *owner) noexcept {
+    const platform::ScopedIoLock lock(g_lock);
+    Client *client = client_of(owner);
+    if (!client) return;
+    for (Buffer &buffer : g->buffer)
+        if (buffer.owner == owner) buffer_free(buffer, client->directory);
+    /* the IOMMUs may still have its directory: the next job sets another */
+    if (g->directory == client->directory + 1u) g->directory = 0u;
+    mmu_free(g->tables, client->directory);
+    *client = {};
+}
+
+/* A job takes some milliseconds. There is no interrupt yet: look, sleep a little, look again. */
+bool finished(uint32_t &status) noexcept {
+    const uint64_t began = now_usec();
+    for (;;) {
+        status = g_core.rd32(kStatus);
+        if ((status & kRaw) != 0u) return true;
+        if (now_usec() - began > kLongestJobUs) return false;
+        uint64_t nap = 0u;
+        kpi_nanoseconds_to_absolutetime(150000u, &nap);
+        const platform::ScopedIoLock lock(g_nap);
+        (void)kpi_IOLockSleepDeadline(g_nap, &g_nap, kpi_mach_absolute_time() + nap, 0u);
+    }
+}
+
+IOReturn run(const void *owner, const vdec_job &job, vdec_result &result) noexcept {
+    const platform::ScopedIoLock lock(g_lock);
+    const Client *client = client_of(owner);
+    if (!client) return kIOReturnNotOpen;
+    if (!power_on()) return kIOReturnNotReady;
+    if (!mmu_use(client->directory)) {
+        reset();
+        klog("[MALUM-VDEC] the IOMMU does not answer: 0x%x 0x%x\n", g_core.rd32(kMmu[0] + kMmuStatus),
+             g_core.rd32(kMmu[1] + kMmuStatus));
+        return kIOReturnIOError;
+    }
+    for (uint32_t cache : kCacheMode)
+        g_core.wr32(cache, kCacheOn);
+    for (uint32_t cache : kCacheClear)
+        g_core.wr32(cache, 1u);
+    for (uint32_t i = VDEC_FIRST; i < VDEC_REGISTERS; ++i)
+        if (i != VDEC_START && (i < VDEC_STATUS || i >= VDEC_STATUS + VDEC_STATUS_COUNT))
+            g_core.wr32(kRegs + i * 4u, job.reg[i]);
+    dsb_sy();
+    const uint64_t began = now_usec();
+    g_core.wr32(kRegs + VDEC_START * 4u, 1u);
+    uint32_t status = 0u;
+    const bool done = finished(status);
+    for (uint32_t i = 0u; i < VDEC_STATUS_COUNT; ++i)
+        result.status[i] = g_core.rd32(kStatus + i * 4u);
+    result.microseconds = static_cast<uint32_t>(now_usec() - began);
+    g_core.wr32(kStatus, 0u);
+    if (done && (status & kReady) != 0u && (status & kErrors) == 0u) return kIOReturnSuccess;
+    static uint32_t told;
+    if (told < 40u) {
+        ++told;
+        klog("[MALUM-VDEC] a job %s: status 0x%x, IOMMUs 0x%x at 0x%x, 0x%x at 0x%x\n",
+             done ? "failed" : "did not end", status, g_core.rd32(kMmu[0] + kMmuRaw),
+             g_core.rd32(kMmu[0] + kMmuFault), g_core.rd32(kMmu[1] + kMmuRaw),
+             g_core.rd32(kMmu[1] + kMmuFault));
+    }
+    reset();
+    return done ? kIOReturnSuccess : kIOReturnIOError; /* the status tells of errors in the stream */
+}
+
+/* ---- the service ---- */
+
+constexpr uint32_t kClientSize = 0x200u;
+CustomMetaClass g_client_meta{};
+bool g_ready = false;
+uint64_t *g_client_vptr = nullptr;
+void (*g_client_base_dtor)(void *) = nullptr;
+
+const OSMetaClass *client_meta(const void *) noexcept {
+    return g_client_meta.as_meta();
+}
+OSObject *no_alloc(const OSMetaClass *) noexcept {
+    return nullptr;
+}
+
+void client_dtor1(void *self) noexcept {
+    client_gone(self);
+    if (g_client_base_dtor) g_client_base_dtor(self);
+}
+void client_dtor0(void *self) noexcept {
+    client_dtor1(self);
+    kpi_IOFreeData(self, kClientSize);
+}
+IOReturn client_close(void *self) noexcept {
+    client_gone(self);
+    kpi_IOService_terminate(static_cast<IOService *>(self), 0u);
+    return kIOReturnSuccess;
+}
+IOReturn client_memory(void *self, uint32_t type, IOOptionBits *options,
+                       IOMemoryDescriptor **memory) noexcept {
+    if (!options || !memory) return kIOReturnBadArgument;
+    const platform::ScopedIoLock lock(g_lock);
+    const Buffer *buffer = buffer_of(self, type);
+    if (!buffer) return kIOReturnNotFound;
+    kpi_OSObject_retain(reinterpret_cast<const OSObject *>(buffer->memory.memory));
+    *memory = buffer->memory.memory;
+    *options = 0u; /* the cache mode is the caller's */
+    return kIOReturnSuccess;
+}
+
+template <typename T> bool input(const IOExternalMethodArguments &args, T &value) noexcept {
+    if (!args.structureInput || args.structureInputSize != sizeof(T)) return false;
+    mem_copy(&value, args.structureInput, sizeof(T));
+    return true;
+}
+template <typename T> bool has_output(const IOExternalMethodArguments &args) noexcept {
+    return args.structureOutput && args.structureOutputSize == sizeof(T);
+}
+template <typename T>
+IOReturn output(IOExternalMethodArguments &args, const T &value, IOReturn result) noexcept {
+    if (result == kIOReturnSuccess) mem_copy(args.structureOutput, &value, sizeof(T));
+    return result;
+}
+
+IOReturn client_method(void *self, uint32_t selector, IOExternalMethodArguments *arguments,
+                       IOExternalMethodDispatch *, OSObject *, void *) noexcept {
+    if (!arguments) return kIOReturnBadArgument;
+    IOExternalMethodArguments &args = *arguments;
+    vdec_buffer buffer{};
+    switch (selector) {
+    case VDEC_INFO: {
+        if (!has_output<vdec_info>(args)) return kIOReturnBadArgument;
+        const platform::ScopedIoLock lock(g_lock);
+        return output(args, vdec_info{g_core.rd32(kRegs), kCoreMhz}, kIOReturnSuccess);
+    }
+    case VDEC_BUFFER_CREATE: {
+        if (!input(args, buffer) || !has_output<vdec_buffer>(args) || buffer.size == 0u ||
+            buffer.size > kMostBytes)
+            return kIOReturnBadArgument;
+        Surface memory{};
+        if (!mali::memory_borrow((buffer.size + 0x3fffu) & ~0x3fffull, (buffer.flags & VDEC_CACHED) != 0u,
+                                 memory))
+            return kIOReturnNoMemory;
+        const IOReturn result = buffer_add(self, memory, buffer);
+        return output(args, buffer, result);
+    }
+    case VDEC_BUFFER_IMPORT: {
+        vdec_import import{};
+        Surface memory{};
+        if (!input(args, import) || !has_output<vdec_buffer>(args)) return kIOReturnBadArgument;
+        if (!mali::surface_open(import.surface, static_cast<uint32_t>(kpi_proc_selfpid()), memory))
+            return kIOReturnNotFound;
+        const IOReturn result = buffer_add(self, memory, buffer);
+        return output(args, buffer, result);
+    }
+    case VDEC_BUFFER_DESTROY: {
+        if (!input(args, buffer)) return kIOReturnBadArgument;
+        const platform::ScopedIoLock lock(g_lock);
+        Buffer *found = buffer_of(self, buffer.handle);
+        const Client *client = client_of(self);
+        if (!found || !client) return kIOReturnNotFound;
+        buffer_free(*found, client->directory);
+        return kIOReturnSuccess;
+    }
+    case VDEC_RUN: {
+        vdec_job job;
+        vdec_result result{};
+        if (!input(args, job) || !has_output<vdec_result>(args)) return kIOReturnBadArgument;
+        const IOReturn ran = run(self, job, result);
+        return output(args, result, ran);
+    }
+    default:
+        return kIOReturnUnsupported;
+    }
+}
+
+} // namespace
+
+IOReturn open_client(void *self, task_t task, void *security, uint32_t type, OSDictionary *properties,
+                     IOUserClient **handler) noexcept {
+    if (!handler) return kIOReturnBadArgument;
+    if (!__atomic_load_n(&g_ready, __ATOMIC_ACQUIRE)) return kIOReturnUnsupported;
+    void *memory = kpi_IOMallocData(kClientSize);
+    if (!memory) return kIOReturnNoMemory;
+    mem_zero(memory, kClientSize);
+    kpi_IOUserClient_ctor(memory, g_client_meta.as_meta());
+    install_vptr(memory, g_client_vptr);
+    kpi_OSMetaClass_instanceConstructed(g_client_meta.as_meta());
+    auto *client = static_cast<IOService *>(memory);
+    if (!kpi_IOUserClient_initWithTask4(memory, task, security, type, properties) ||
+        !kpi_IOService_attach(client, static_cast<IOService *>(self)) ||
+        !kpi_IOService_start(client, static_cast<IOService *>(self))) {
+        kpi_OSObject_release(reinterpret_cast<const OSObject *>(memory));
+        return kIOReturnError;
+    }
+    if (const IOReturn opened = client_open(memory); opened != kIOReturnSuccess) {
+        kpi_IOService_terminate(client, 0u);
+        kpi_OSObject_release(reinterpret_cast<const OSObject *>(memory));
+        return opened;
+    }
+    *handler = static_cast<IOUserClient *>(memory);
+    return kIOReturnSuccess;
+}
+
+bool start() noexcept {
+    uint32_t on = 0u;
+    if (!kpi_PE_parse_boot_argn("malum_vdec", &on, sizeof(on)) || on != 1u) return false;
+    g_lock = kpi_IOLockAlloc();
+    g_nap = kpi_IOLockAlloc();
+    g = static_cast<State *>(kpi_IOMallocData(sizeof(State)));
+    if (!g_lock || !g_nap || !g || !g_core.map(kCorePhys, 0x1000u) || !g_pmu.map(kPmuPhys, 0x400u) ||
+        !g_cru.map(kCruPhys, 0x1000u) || !g_table_memory.alloc(kTables * kPageBytes, 0x4000u)) {
+        klog("[MALUM-VDEC] no memory\n");
+        return false;
+    }
+    kpi_bzero(g, sizeof(State));
+    g->tables.words = g_table_memory.as<volatile uint32_t>();
+    g->tables.pa = g_table_memory.phys;
+
+    void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
+    const bool ok =
+        g_client_meta.init(VDEC_CLIENT_CLASS, &kpi_gMetaClass_IOUserClient, kClientSize, no_alloc);
+    if (mod) kpi_OSMetaClass_postModLoad(mod);
+    g_client_vptr = clone_vtable(kpi_vtable_IOUserClient, kpi::kVtableSlotsIOUserClient);
+    if (!ok || !g_client_vptr) return false;
+    g_client_base_dtor = reinterpret_cast<void (*)(void *)>(g_client_vptr[kpi::kSlotDtorD1]);
+    set_vslot(g_client_vptr, kpi::kSlotDtorD1, client_dtor1);
+    set_vslot(g_client_vptr, kpi::kSlotDtorD0, client_dtor0);
+    set_vslot(g_client_vptr, kpi::kSlotGetMetaClass, client_meta);
+    set_vslot(g_client_vptr, kpi::kSlotUCClientClose, client_close);
+    set_vslot(g_client_vptr, kpi::kSlotUCClientMemoryForType, client_memory);
+    set_vslot(g_client_vptr, kpi::kSlotUCExternalMethod, client_method);
+    __atomic_store_n(&g_ready, true, __ATOMIC_RELEASE);
+    klog("[MALUM-VDEC] ready\n");
+    return true;
+}
+
+} // namespace malum::vdec

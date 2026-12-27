@@ -99,6 +99,16 @@ It includes the [TF-A BSD-3-Clause license](malum-xlate/rpi5/tf-a.txt),
 [runtime notices](malum-xlate/rpi5/tf-a-runtime.txt), [LLVM license](licenses/llvm.txt)
 and both projects' MIT notices.
 
+## Rockchip MPP (fetched) and WebKit's declarations
+
+[`malum-video/build_mpp.sh`](malum-video/build_mpp.sh) fetches Rockchip's
+[MPP](https://github.com/rockchip-linux/mpp/tree/9b56348cc61393c84662e6d6dd78feae67773a36), Copyright Rockchip Electronics Co., Ltd., under
+`Apache-2.0 OR MIT`, and builds its decoders into `MalumVideoDecoder.bundle`. `malum-video/mpp-macos.patch` is under the same licences.
+Whoever distributes the bundle has to include MPP's notice.
+
+[`malum-video/vt_decoder_spi.h`](malum-video/vt_decoder_spi.h) follows declarations in WebKit (`CMBaseObjectSPI.h`,
+`VTVideoDecoderSPI.h`), Copyright (C) 2018-2020 Apple Inc., under the 2-clause BSD licence in that file.
+
 ## HakiOS / DarwinTV AIR front end (host tool, fetched)
 
 [`malum-metal/air/build_air_host.sh`](malum-metal/air/build_air_host.sh) builds, on a

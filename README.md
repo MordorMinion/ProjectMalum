@@ -31,7 +31,7 @@ macOS 27.2.1 starts from an NVMe SSD to the desktop on an Orange Pi 5 Plus with 
 - The desktop, drawn by the Mali-G610 through a Metal driver of this project's; Metal and OpenGL for programs and games
 - 7 of the 8 processor cores, 11.9 GB of memory for macOS and 3.1 GB for the GPU, which borrows up to 6 GB more from macOS when it needs them
 - NVMe SSD, network at 1 Gbit/s, keyboard, mouse and storage on the USB 3 ports, one HDMI output with sound
-- 1080p video at 60 pictures a second, decoded by the processor
+- Video in hardware: H.264, HEVC and VP9 in Safari, QuickTime Player and other programs, up to 4K ([numbers](malum-video/README.md))
 
 **Has a driver, but nobody has tried it with a device yet** ([list](docs/rk3588/hands-on.md))
 
@@ -40,7 +40,7 @@ macOS 27.2.1 starts from an NVMe SSD to the desktop on an Orange Pi 5 Plus with 
 **Does not work**
 
 - Wi-Fi, the second HDMI output and the HDMI input, DisplayPort over USB-C, eMMC, the SD card inside macOS, the 40-pin header
-- The video decoder and the NPU. Protected video (streaming services) is not planned.
+- The NPU, and AV1 in hardware. Protected video (streaming services) is not planned.
 - An Apple Account and macOS updates have not been tried. Do not install Apple's updates.
 
 ### Games, compared with Linux
@@ -62,7 +62,7 @@ measured](docs/rk3588/performance.md)):
 
 - Find out why games are slower in macOS than in Linux
 - Start without an SD card, with the whole system on the M.2 drive
-- The Radxa Rock 5B+, the second HDMI output, video decoding in hardware and the NPU
+- The Radxa Rock 5B+, the second HDMI output and the NPU
 
 [The whole list](docs/rk3588/todo.md), with known faults · [What needs somebody at the board](docs/rk3588/hands-on.md)
 

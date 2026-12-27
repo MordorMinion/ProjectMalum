@@ -1,0 +1,53 @@
+diff --git a/osal/mpp_singleton.c b/osal/mpp_singleton.c
+index 57956df..57f6411 100644
+--- a/osal/mpp_singleton.c
++++ b/osal/mpp_singleton.c
+@@ -40,8 +40,8 @@ static void mpp_singleton_deinit(void)
+     mpp_sgln_base_deinit(&mpp_sgln_base);
+ }
+ 
+-__attribute__((constructor(65535)))
+-static void mpp_singleton_init(void)
++/* macOS runs constructors in the order of the files, not of their numbers: malum_video_start() calls this after them. */
++void mpp_singleton_init(void)
+ {
+     atexit(mpp_singleton_deinit);
+     mpp_sgln_base_run_init(&mpp_sgln_base);
+diff --git a/osal/mpp_soc.c b/osal/mpp_soc.c
+index c146e55..e8e6723 100644
+--- a/osal/mpp_soc.c
++++ b/osal/mpp_soc.c
+@@ -1119,32 +1119,7 @@ RK_S32 mpp_coding_to_index(MppCodingType coding)
+ 
+ static void read_soc_name(char *name, rk_s32 size)
+ {
+-    const char *path = "/proc/device-tree/compatible";
+-    char *ptr = NULL;
+-    rk_s32 fd = open(path, O_RDONLY);
+-
+-    if (fd < 0) {
+-        mpp_err("open %s error\n", path);
+-    } else {
+-        ssize_t soc_name_len = 0;
+-
+-        snprintf(name, size - 1, "unknown");
+-        soc_name_len = read(fd, name, size - 1);
+-        if (soc_name_len > 0) {
+-            name[soc_name_len] = '\0';
+-            /* replacing the termination character to space */
+-            for (ptr = name;; ptr = name) {
+-                ptr += strnlen(name, size);
+-                if (ptr >= name + soc_name_len - 1)
+-                    break;
+-                *ptr = ' ';
+-            }
+-
+-            sys_dbg_platform("chip name: %s\n", name);
+-        }
+-
+-        close(fd);
+-    }
++    snprintf(name, size, "rockchip,rk3588");
+ }
+ 
+ static const MppSocInfo *check_soc_info(const char *soc_name)

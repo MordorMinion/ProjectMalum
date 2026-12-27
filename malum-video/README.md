@@ -1,0 +1,51 @@
+# Video decoding on the RK3588
+
+macOS decodes H.264, HEVC (8 and 10 bits) and VP9 with the RK3588's decoder VDPU381. Safari, QuickTime Player, the screen saver and
+everything else that uses AVFoundation or VideoToolbox gets it without knowing.
+
+| File | What it does |
+|---|---|
+| `../malum-kext/vdec_rk3588.cpp` | The kernel's part: power, clocks, one job at a time, and an address space per program in the decoder's IOMMU, with nothing in it but that program's buffers |
+| `build_mpp.sh`, `mpp-macos.patch`, `shim/` | Rockchip's library MPP for macOS: it reads the streams and makes the decoder's registers |
+| `mpp_malum.c` | MPP's memory and device on top of the kernel's part |
+| `plugin.c`, `vt_decoder_spi.h`, `Info.plist` | The plug-in for VideoToolbox: from the container's form to MPP and from MPP's pictures to macOS's |
+| `vdectest.c`, `vttest.m` | Tests on the board: MPP alone, and AVFoundation with whatever decoder macOS chooses. Both print a CRC-32 per picture. |
+
+## Build and install
+
+```bash
+MACOS_SDK=<MacOSX.sdk> malum-video/build_plugin.sh WORK
+malum-video/install.sh root@BOARD WORK
+```
+
+Then pack the kernel image with `$(cat WORK/trust.args)` and `malum_vdec=1`, which `boards/rk3588-common/orangepi_5_plus.sh` sets, and
+restart. Without the image's trust Safari cannot load the plug-in and goes on decoding in software. To go back to macOS's
+decoders, delete `/System/Library/Video/Plug-Ins/MalumVideoDecoder.bundle`.
+
+The plug-in is on the System volume, as the Metal driver is. From `/Library/Video/Plug-Ins` macOS takes only plug-ins that Apple has
+signed.
+
+## What was tested
+
+On the Orange Pi 5 Plus, each picture against ffmpeg's: H.264 with B pictures, interlaced, 640x360 to 1920x1080, sizes that are cropped;
+HEVC with 8 and 10 bits up to 3840x2160; VP9. All were the same bit for bit, also with four films at once. Damaged films (40 and 2000 wrong
+bits) end without a crash and leave the decoder working. Pictures per second, the best of three runs of `vttest -q`:
+
+| Film | This decoder | macOS's software |
+|---|---|---|
+| H.264, 1920x1080, 80 Mbit/s | 144 | 18 |
+| H.264, 1920x1080, 8 Mbit/s | 645 | 149 |
+| HEVC, 1920x1080, 12 Mbit/s | 292 | 140 |
+| HEVC with 10 bits, 1920x1080, 12 Mbit/s | 264 | 117 |
+| HEVC with 10 bits, 3840x2160, 25 Mbit/s | 143 | 69 |
+| VP9, 1280x720, 3 Mbit/s | 392 | has none |
+
+## Limits
+
+- HEVC with 4:2:2 or 4:4:4 goes to macOS's software. H.264 with 10 bits, 4:2:2 or 4:4:4 does not play, with or without this. VP9 with 10
+  bits does not play. AV1 is another decoder on the chip, which has no driver.
+- `kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder` is not answered for a session, `VTIsHardwareDecodeSupported()` is right.
+- Pictures are copied from MPP's memory into macOS's, 9 % of a core for 1080p at 60 pictures a second. The driver can decode into an
+  IOSurface (`VDEC_BUFFER_IMPORT`), but nothing uses that yet.
+- The driver asks the decoder every 150 us whether it is done, in place of its interrupt, and uses one of the chip's two cores.
+- Not tried: streams that change their size without a new format description, films above 3840x2160, sleep.

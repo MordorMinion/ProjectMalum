@@ -98,7 +98,8 @@ it out otherwise.
 ## 5. The kernel image
 
 ```bash
-boards/rk3588-common/orangepi_5_plus.sh ../out/malum-gpu.img $(cat ../mali/trust.args)
+MACOS_SDK=<MacOSX.sdk> malum-video/build_plugin.sh ../video
+boards/rk3588-common/orangepi_5_plus.sh ../out/malum-gpu.img $(cat ../mali/trust.args ../video/trust.args)
 ```
 
 The image names every program of this project that macOS may run as its own. **Kernel image and graphics driver belong
@@ -163,7 +164,8 @@ wants to know:
 
 ```bash
 malum-metal/rwa/desktop/install.sh root@BOARD ../mali
-boards/rk3588-common/orangepi_5_plus.sh ../out/malum-gpu.img $(cat ../mali/trust.args) --boot-uuid VOLUME-GROUP
+malum-video/install.sh root@BOARD ../video
+boards/rk3588-common/orangepi_5_plus.sh ../out/malum-gpu.img $(cat ../mali/trust.args ../video/trust.args) --boot-uuid VOLUME-GROUP
 ssh root@BOARD diskutil mount disk0s1
 scp ../out/malum-gpu.img ../out/mali_csffw.bin root@BOARD:/Volumes/MALUM/
 ssh root@BOARD 'diskutil unmount disk0s1 && reboot'
@@ -182,9 +184,6 @@ first drawn; the driver keeps the results. Give macOS some minutes after each st
 | The logo stays, but ssh works | `/var/log/malum-desktop.log` and `/tmp/gpud.log`. `killed` there means that image and driver are not from the same build. |
 | A black screen | A monitor that takes 1920x1080 at 60 Hz, at the middle HDMI output |
 | A kernel that hangs, and nobody at the board | `WATCHDOG=600 orangepi_5_plus.sh ...`: such an image resets the board after 10 minutes |
-
-macOS starts a video as its screen saver after 20 minutes. The processor has to decode it, which keeps two to three cores busy: choose
-another one in System Settings, Wallpaper, or none under Lock Screen.
 
 Do not install Apple's updates: they would replace the files this depends on. USB 2 ports need one more program,
 [malum-usb2](../../malum-usb2/README.md). What each part does is in the [README of the boards](../../boards/rk3588-common/README.md), of

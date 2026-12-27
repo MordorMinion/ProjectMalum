@@ -3,11 +3,13 @@
  * Metal's MTLIOAccelDevice creates one device for each IOAccelerator in the I/O Registry and loads the bundle
  * that "MetalPluginName" names from /Library/GPUBundles. The device opens a user client, so there has to be
  * one, but nothing is behind it: IOUserClient's own externalMethod() refuses every call. With MALI_CLIENT_TYPE it is the
- * Mali's. */
+ * Mali's, and with VDEC_CLIENT_TYPE the video decoder's. */
 
 #include "accel_rk3588.hpp"
 #include "mali_rk3588.hpp"
 #include "v3d_service_class.hpp"
+#include "vdec_rk3588.hpp"
+#include "vdec_uapi.h"
 
 namespace malum::accel {
 
@@ -44,6 +46,8 @@ IOReturn new_client5(void *self, task_t task, void *security_id, uint32_t type, 
                      IOUserClient **handler) noexcept {
     if (type == MALI_CLIENT_TYPE)
         return mali::open_client(self, task, security_id, type, properties, handler);
+    if (type == VDEC_CLIENT_TYPE)
+        return vdec::open_client(self, task, security_id, type, properties, handler);
     if (type == kSurfaceClientType)
         return open_surface_client(static_cast<IOService *>(self), task, security_id, type, properties,
                                    handler);

@@ -36,8 +36,6 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
 
 ## Known faults
 
-- [ ] **The video screen saver** starts after 20 minutes and keeps two to three cores busy, since there is no video decoder in
-      hardware. Off on this project's board; a new installation still has it.
 - [ ] **The clock** has no driver for the board's clock chip. macOS starts with the time at which the kernel image was made, until it
       reaches a time server.
 - [ ] **The first five minutes after a start are slow** while macOS indexes files and more: Doom 3 has 53 to 62 pictures a second then, and
@@ -57,7 +55,8 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
 - [ ] The second HDMI output, the HDMI input, DisplayPort over USB-C
 - [ ] The SD card in macOS: 0x6e3078's port (above) has a driver, `rk3588_dwmmc.cpp`, that its macOS starts from
 - [ ] eMMC, Wi-Fi in the M.2 slot for it, the 40-pin header, speaker, infrared, power button, LED
-- [ ] Video decoding in hardware, and the NPU
+- [ ] The NPU, and the chip's decoder for AV1
+- [ ] Video: decode straight into macOS's pictures, wait for the decoder's interrupt, use its second core ([limits](../../malum-video/README.md#limits))
 - [ ] More than 340 MHz of pixel clock: 4K at 60 Hz
 - [ ] The eighth processor core, which only starts the others. 0x6e3078's port (above) stays on that core and has all eight
 - [ ] `install.sh` leaves out [malum_usb2d](../../malum-usb2/README.md), which the USB 2 ports need

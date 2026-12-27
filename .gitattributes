@@ -9,3 +9,4 @@ malum-metal/programs/*.patch -whitespace
 # Raw board console captures (CRLF, trailing blanks): kept byte for byte.
 docs/rk3588/evidence/*.log -text -whitespace
 malum-metal/mesa/patches/*.patch -whitespace
+malum-video/mpp-macos.patch -whitespace

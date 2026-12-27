@@ -18,6 +18,7 @@
 #include "vc_mailbox.hpp"
 #include "vma2_kpi.hpp"
 #include "xhci_rp1.hpp"
+#include "vdec_rk3588.hpp"
 
 namespace malum::rk3588 {
 
@@ -66,6 +67,7 @@ void start_drivers() noexcept {
         gpu = mali::start(memory, buffers, mhz) && mali::register_service();
     }
     if (arg("malum_cpu_gfx") == 1u) (void)accel::register_accelerator(gpu);
+    (void)vdec::start(); /* only with malum_vdec=1 */
 
     (void)hdmi_audio::register_device(); /* only with malum_hdmi_audio=1 */
 
