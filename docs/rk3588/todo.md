@@ -25,7 +25,7 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
         find out: whether another source of the clock or more voltage gives the full 2400, and how much is possible beyond
   - [ ] A55 and L3 cache: 1800 MHz at 950 mV
   - [ ] GPU: 1000 MHz at 850 mV, the last step in Linux' table. More means a rate and a voltage that nobody vouches for
-  - [ ] Memory: its clock comes from Rockchip's program (rkbin) that runs before U-Boot, and has not been measured. Games may gain most from
+  - [ ] Memory: LPDDR4X at 2112 MHz, as Rockchip's program (rkbin) says that sets it before U-Boot runs. Games may gain most from
         it, since WindowServer and `malum_gpud` slow memory (above). **Only with somebody at the board:** with a wrong setting it does not start
         any more, and the program lies in the SPI flash
   - Each step with checksums on all cores, the GPU's tests, the temperature and the over-temperature reset, as for the steps before; and
@@ -33,13 +33,11 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
 - [ ] **More instructions that this processor lacks and the kernel imitates.** Counted so far (`malum_trapstat=1`): games, Steam, Safari's start. `LDRAA`,
       `LDAPUR`, `STLUR`, `EOR3` and `BCAX` are done ([README](../../malum-xlate/README.md)). Not counted: LibreOffice, video, compiling, copying
       large files, pages with much JavaScript. Spotlight's `corespotlightd` uses `SHA512H` and others of that kind for its index.
-- [ ] **The Witcher 2 (arm64, OpenGL) from Steam** starts, plays its videos and can be played. Menu 57 to 59 pictures a second, the
-      tutorial 8. The game chose medium settings; in which resolution it draws has to be checked, as its settings say 800x600 for a full screen of 1920x1080:
-  - [ ] It is the Windows game, translated ahead of time into arm64 code that lies in memory the program can write to. That code turns
-        the carry flag round after most comparisons, for which the M1 has `CFINV` and `RMIF` and the Cortex-A76 has nothing: the
-        three busiest threads spent 79 to 85 % of their time at these, each an exception. Two `CFINV` in a row are jumped over now, which gives 8.1
-        instead of 7.5. Left are single ones and `RMIF`, 69 to 77 % of the time: they need a few instructions of their own within 128 MB
-        of the code, in memory that the kernel adds to the program
+- [ ] **The Witcher 2 (arm64, OpenGL) from Steam** starts, plays its videos and can be played, with medium settings. Menu 57 to 59 pictures a second,
+      the first view of the tutorial 9.0 at 1920x1080 and 16.9 at 1280x720:
+  - [ ] **The GPU sets the pace now:** 111 ms a picture and 59, so some 45 ns for each pixel. All threads of the game wait, and OpenGL's in this driver, as too
+        much is on its way to the GPU. To find out: how many passes a picture has, which are split up, what is read back and written for each
+  - [ ] OpenGL's thread waits for handlers in `-commit` for 16 % of the time, which leaves the GPU without work now and then
   - [ ] Skin, hair and light cloth shine blue and white in the tutorial, much too bright
   - [ ] Sound, and a longer game. Metal's HUD does not appear, as the game draws with OpenGL: the kernel's count of new surfaces tells the rate
 - [ ] **Other games made for Apple silicon, from Steam,** that its data marks `macosapplesilicon`: Total War: ATTILA, Potion Explosion.
