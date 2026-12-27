@@ -43,7 +43,8 @@ macOS 27.2.1 starts from an NVMe SSD to the desktop on an Orange Pi 5 Plus with 
 
 - Wi-Fi, the second HDMI output and the HDMI input, DisplayPort over USB-C, eMMC, the 40-pin header
 - The NPU, and AV1 in hardware. Protected video (streaming services) is not planned, and Music and TV do not open.
-- An Apple Account and macOS updates have not been tried. Do not install Apple's updates.
+- Signing in to an Apple Account fails, and so nothing can be installed from the App Store ([why](docs/rk3588/todo.md#next)).
+- macOS updates have not been tried. Do not install them.
 
 ### Games, compared with Linux
 

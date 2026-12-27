@@ -175,6 +175,19 @@ ssh root@BOARD 'diskutil unmount disk0s1 && reboot'
 The login window comes after about half a minute. The first login is slow, as every effect is translated for the GPU when it is
 first drawn; the driver keeps the results. Give macOS two minutes after each login before you judge its speed.
 
+## Steam
+
+The Steam that Valve's website offers (27 December 2026) starts with a program for Intel processors, which does not run here. Its successor for both
+processors comes from Valve's own update server:
+
+1. Fetch `https://client-update.steamstatic.com/steam_client_osx`, a list of files. In it, look under `appdmg_osx` for the file
+   `appdmg_osx.zip.` with a long number behind it, and its `sha2`.
+2. Fetch that file from the same server, compare `shasum -a 256` with the `sha2`, and unpack it: `SteamMacBootstrapper.tar.gz`.
+3. On the board: `tar -xzf SteamMacBootstrapper.tar.gz`. `lipo -archs Steam.app/Contents/MacOS/steam_osx` must say `x86_64 arm64`, and
+   `codesign -dv --verbose=2 Steam.app` Valve Corporation. Then move it to `/Applications`.
+
+It fetches the rest itself, 300 MB. Games must have a version for Apple silicon.
+
 ## When it does not work
 
 | What you see | Look here |

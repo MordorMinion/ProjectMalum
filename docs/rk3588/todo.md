@@ -20,11 +20,29 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
   - [ ] How many GPU cycles a picture takes in macOS, for the game and for WindowServer's drawing
   - [ ] What WindowServer and `malum_gpud` read and write for each picture: beside a game they slow memory by 20 % more than Weston
   - [ ] SuperTuxKart with OpenGL, 55 of 91: waits for the thread that translates OpenGL, as Doom 3 does
-- [ ] **Steam and games made for Apple silicon:** install Steam for macOS, sign in, and run some games that have an arm64 version. ⚑ The
-      owner has to sign in. To find out on the way: whether Steam itself starts (parts of it may still be for Intel processors, and
-      nothing for those runs here), and what each game asks of Metal.
-- [ ] **App Store:** sign in to an Apple Account and install programs from it, Pages and Numbers among them, which Apple offers nowhere
-      else. ⚑ The owner has to sign in. The App Store opens and shows its pages; whether Apple's servers accept this machine is not known.
+- [ ] **Look for more instructions that this processor lacks and the kernel imitates,** as `LDRAA` in Apple's C++ library was, whose removal
+      took SuperTuxKart with OpenGL from 42 to 55 pictures a second. A kernel with `malum_trapstat=1` counts them, by instruction and
+      program. Beside Doom 3 140 a second are left, most of them SHA3 for Spotlight. Not counted yet: Safari (JavaScript above all), LibreOffice,
+      Steam and its games, video, compiling, copying large files. For each that is common: a plain instruction in its place, or a
+      faster way to imitate it. And the same for what the kernel itself does more slowly than on a Mac, as asking for a file's
+      permissions (24 us).
+- [ ] **Games made for Apple silicon, from Steam.** Steam is installed, the owner is signed in, and it draws as it should
+      ([HOWTO](HOWTO.md#steam)). Aegis Defenders and Broken Age are installed, but both are for Intel processors only and do not start. Wanted: a few
+      games with an arm64 version (`lipo -archs` of the program in `Contents/MacOS` says so), and what each asks of Metal.
+- [ ] **Rosetta 2, for games that are for Intel processors only,** as most older ones for the Mac are: ProjectMalum has it on the Raspberry Pi
+      ([ROSETTA.md](../ROSETTA.md)), 8 to 80 times slower than native. Not tried here. It needs Apple's files from the owner's own copy of macOS, about 6 GB.
+- [ ] **More room for macOS.** Its volume has less than 4 GB left, and 204 GB of the SSD are not used. A second volume there for Steam's games
+      changes nothing about the first one, but it does change the partition table of the drive that starts the board.
+- [ ] Metal: blending with the encoder's blend colour (`MTLBlendFactorBlendColor` and its kin), the last factors the driver refuses.
+- [ ] The test `pace` sometimes says "vsync does not hold" while other programs draw, and never alone. Find out whether the test or the driver is
+      wrong.
+- [ ] **Apple Account and App Store: signing in fails,** "An unknown error occurred", before the password matters. macOS first registers the
+      machine at Apple. Apple's server answers, and the next step fails on the board (`ADIProvisioningEnd failed. Error: -43004` from `akd`,
+      each of over 2,000 times since 24 December); after some tries the server answers 503. The likely reason: to macOS this is a
+      `VirtualMac2,1`, whose identity [comes from the Secure Enclave of the Mac it runs on](https://developer.apple.com/documentation/virtualization/using-icloud-with-macos-virtual-machines),
+      and here there is neither that nor a serial number. An identity made up or taken from a Mac is not an answer: that would deceive
+      Apple's servers and puts the account at risk. So no Pages and no Numbers, which Apple offers in the App Store only.
+- [ ] `akd` repeats that registration without end, some thousand requests to Apple in three hours. Find what asks for it and turn that off.
 - [ ] **No SD card:** all that is needed lies on the SSD, and a UEFI in the SPI flash can start it ([HOWTO](HOWTO.md#without-a-card)). To do: the
       first start with the card pulled out ([hands-on.md](hands-on.md)), and then this project's own U-Boot in the SPI flash, which
       saves the UEFI's 10 s and is the way for boards that have nothing there.
@@ -35,6 +53,20 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
       controller. Doing the copy twice costs Doom 3 4 % and vkQuake 1 %, so games gain little; the desktop saves the core's time
 - [ ] **A check of what the desktop looks like** after each change of the GPU driver: login window, Dock and widgets against a picture that
       was right. The clock and the widgets' text were missing for three commits while all tests passed.
+
+## Together with ProjectMalum
+
+- [ ] **Separate the commits that improve ProjectMalum for every board from those that only the RK3588 needs.** The first kind goes on a
+      branch of its own, one change at a time, on top of the original's main. Candidates: `LDRAA` as a plain load, the driver's
+      `-waitUntilCompleted`, reading older Metal programs, `-mcpu=cortex-a76`. Each says what was tested, and on which board: nothing
+      here has run on a Raspberry Pi.
+- [ ] **Match what Cam396 would like.** The original project plans to reorganize the repository so that several boards share the common code,
+      and in [issue 60](https://github.com/Cam396/ProjectMalum/issues/60) names the direction: the code of a board split out, as
+      `board_bcm2712.py` and `nvme_port_*.hpp` in the Orange Pi 5 port of MicahBird. Compare that branch with `boards/rk3588-common/`
+      and `malum-kext/` here. What counts for a contribution there: that it ran on the real board, and where the code and
+      the details of the registers come from.
+- [ ] **Explore [Pectin](https://github.com/Cosmo/pectin),** the sister project for the Raspberry Pi 5 by Cosmo (MIT): what it has that is missing
+      here, and what of this port could be of use there.
 
 ## Radxa ROCK 5B+
 
