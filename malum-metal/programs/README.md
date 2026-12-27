@@ -89,6 +89,9 @@ They run on the board, after the driver was installed or with `MALUM_PROGRAM_DRI
 | `nomem` | Everything is made and used without memory, and has to work when there is some again: with `MALUM_GPU_LIMIT=100663296` |
 | `borrow` | 4.6 GB of buffers, more than the GPU has of its own: filled and read by GPU and CPU, new ones empty, and macOS gets its memory back. `borrow MIB` for another amount |
 | `locks` | A program that holds locks on Metal's objects while another thread works with them |
+| `starts` | Draws that start at a later vertex and instance, with attributes for each vertex and each instance |
+| `dualsource` | Blending with a second colour of the fragment function |
+| `oldmetal` | Empty inline assembly, which ANGLE has in its loops; with a `.metallib` for an old macOS, each program of it as a pipeline |
 | `handlers` | `-waitUntilCompleted` returns after the completed handlers, and one of them may wait |
 | `events` | Command buffers that wait for the processor and for each other, and an event that never comes; their times |
 | `regid` | Metal finds the device by its registry ID |

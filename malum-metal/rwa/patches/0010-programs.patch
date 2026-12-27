@@ -436,7 +436,34 @@ Why: programs other than WindowServer draw with this library too (../../programs
     /* A comparison belongs to a depth texture and to a sample: Apple's header declares
      * sample_compare and gather_compare on depth2d and depth2d_array and on nothing
      * else, so a name claiming either of the other two shapes is a misparse and not a
-@@ -3248,6 +3320,9 @@
+@@ -3119,10 +3191,16 @@
+       uint64_t has_offset = 0, is_level = 0;
+       nir_def *offset = NULL, *ddx = NULL, *ddy = NULL, *min_lod = NULL, *level = NULL;
+ 
++      if (in->num_operands < arg + 2 + (t.no_offset ? 0 : 2))
++         return air_error(c, "intrinsic: air.%s of %u arguments", n->part[0], in->num_operands - 1);
++      /* Metal 1 has no minimum level: the last argument, or after the gradients the flag comes at once. */
+       if (t.grad) {
+          ddx = air_get_ssa(c, in->operands[arg++]);
+          ddy = air_get_ssa(c, in->operands[arg++]);
+-         min_lod = air_get_ssa(c, in->operands[arg++]);
++         const bool has_min = arg < in->num_operands && air_type_is_float(in->operands[arg]->type);
++         if (has_min && in->num_operands < arg + 1 + (t.no_offset ? 0 : 2))
++            return air_error(c, "intrinsic: air.%s of %u arguments", n->part[0], in->num_operands - 1);
++         min_lod = has_min ? air_get_ssa(c, in->operands[arg++]) : nir_imm_float(&c->b, 0.0);
+          if (!ddx || !ddy || !min_lod)
+             return false;
+          if (!t.no_offset) {
+@@ -3144,7 +3222,7 @@
+             return false;
+          arg++;
+          level = air_get_ssa(c, in->operands[arg++]);
+-         min_lod = air_get_ssa(c, in->operands[arg++]);
++         min_lod = arg < in->num_operands ? air_get_ssa(c, in->operands[arg++]) : nir_imm_float(&c->b, 0.0);
+          if (!level || !min_lod)
+             return false;
+       }
+@@ -3248,6 +3326,9 @@
     tex_instr->coord_components = ncoord;
     tex_instr->texture_index = tex.binding;
     tex_instr->sampler_index = have_sampler ? samp.binding : 0;
@@ -446,7 +473,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     if (op == nir_texop_tg4) {
        uint64_t component;
        if (!tex_flag(c, in, arg, &component))
-@@ -3482,7 +3557,8 @@
+@@ -3482,7 +3563,8 @@
     /* air.get_imageblock_width / _height: the block is the threadgroup's, a pixel a thread
      * (imageblock_pixel_offset lays it out so), so its size is the group's x and y (Portrait's
      * backgroundReplacement writes the block out by them) */
@@ -456,7 +483,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        if (c->nir->info.stage != MESA_SHADER_COMPUTE)
           return air_error(c, "intrinsic: air.%s outside a kernel", n.part[0]);
        nir_def *size = nir_channel(&c->b, nir_load_workgroup_size(&c->b),
-@@ -3494,6 +3570,22 @@
+@@ -3494,6 +3576,22 @@
        return imageblock_slice_write(c, in, &n);
  
     bool handled = false;
@@ -4205,7 +4232,40 @@ Why: programs other than WindowServer draw with this library too (../../programs
                "struct rwa_render_shape is not the shape metal_driver.m asserts: a field "
                "was added in the middle, or only one of the two copies was rebuilt");
  static_assert(sizeof(struct rwa_render_info) == 116 &&
-@@ -8573,13 +10112,19 @@
+@@ -8081,17 +9620,6 @@
+              "the blend would be against the zero a Gallium context starts with -- the "
+              "layer would vanish rather than fail. Serving it is one float[4] in "
+              "rwa_draw and one set_blend_color, on the day something asks";
+-   if (f >= 15 && f <= 18)
+-      /* Deliberately short: `why` is 512 bytes here and in the driver, and the prefix
+-       * naming the field takes some of it, so a longer sentence would arrive truncated
+-       * -- which is how a refusal stops being evidence. The argument in full is in
+-       * air_metal.h's refusal list.
+-       */
+-      return "one of Metal's SOURCE 1 factors: dual-source blending reads a SECOND "
+-             "fragment output at [[color(0), index(1)]], and neither this contract nor "
+-             "this frontend carries one -- air_shader_info has one colour per target and "
+-             "names no index. The gap is this library's, not a6xx's: freedreno reports "
+-             "one dual-source target";
+    return NULL;
+ }
+ 
+@@ -8119,10 +9647,10 @@
+       PIPE_BLENDFACTOR_INV_CONST_COLOR,    /* ...OneMinusBlendColor    12  REFUSED */
+       PIPE_BLENDFACTOR_CONST_ALPHA,        /* ...BlendAlpha            13  REFUSED */
+       PIPE_BLENDFACTOR_INV_CONST_ALPHA,    /* ...OneMinusBlendAlpha    14  REFUSED */
+-      PIPE_BLENDFACTOR_SRC1_COLOR,         /* ...Source1Color          15  REFUSED */
+-      PIPE_BLENDFACTOR_INV_SRC1_COLOR,     /* ...OneMinusSource1Color  16  REFUSED */
+-      PIPE_BLENDFACTOR_SRC1_ALPHA,         /* ...Source1Alpha          17  REFUSED */
+-      PIPE_BLENDFACTOR_INV_SRC1_ALPHA,     /* ...OneMinusSource1Alpha  18  REFUSED */
++      PIPE_BLENDFACTOR_SRC1_COLOR,         /* ...Source1Color          15 */
++      PIPE_BLENDFACTOR_INV_SRC1_COLOR,     /* ...OneMinusSource1Color  16 */
++      PIPE_BLENDFACTOR_SRC1_ALPHA,         /* ...Source1Alpha          17 */
++      PIPE_BLENDFACTOR_INV_SRC1_ALPHA,     /* ...OneMinusSource1Alpha  18 */
+    };
+    if (f >= ARRAY_SIZE(factor)) {
+       say(why, why_size, "%s is %u, which is not one of MTLBlendFactor's nineteen values",
+@@ -8573,13 +10101,19 @@
        .cull_face = draw->cull_mode == 1 ? PIPE_FACE_FRONT
                   : draw->cull_mode == 2 ? PIPE_FACE_BACK : PIPE_FACE_NONE,
        .front_ccw = draw->winding == 1,
@@ -4228,7 +4288,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     if (draw->depth_bias != 0.0f || draw->depth_slope_scale != 0.0f) {
        /* Metal's bias is in the depth buffer's smallest steps, as Gallium's offset_units is
         * for a fixed-point depth buffer and twice it for a float one: freedreno and softpipe
-@@ -8611,6 +10156,96 @@
+@@ -8611,6 +10145,96 @@
     return cso;
  }
  
@@ -4325,7 +4385,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  unsigned
  rwa_render_patch_vertices(const struct rwa_render *render)
  {
-@@ -8619,6 +10254,26 @@
+@@ -8619,6 +10243,26 @@
     return air_tess_vertices(render->vinfo.tess_domain, tess_level());
  }
  
@@ -4352,7 +4412,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  struct rwa_render *
  rwa_render_create(struct rwa_device *device,
                    const void *vertex_bitcode, size_t vertex_size,
-@@ -8783,6 +10438,7 @@
+@@ -8783,6 +10427,7 @@
     render->device = device;
     render->mem_ctx = ralloc_context(NULL);
     render->shape = *shape;
@@ -4360,7 +4420,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  
     struct rwa_render_info out = { 0 };
  
-@@ -8799,12 +10455,13 @@
+@@ -8799,12 +10444,13 @@
     /* (softpipe draws a multisampled attachment with one sample: fake_sw_msaa) */
     const struct air_to_nir_options fopts = { .constants = ffc, .num_constants = num_ffc,
                                               .linked = flinked, .num_linked = num_flinked,
@@ -4378,7 +4438,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     render->times_ms[0] = cost_now_ms() - t_fs;
     if (!fs) {
        say(why, why_size, "%s", error ? error : "the fragment module could not be translated");
-@@ -8823,7 +10480,7 @@
+@@ -8823,7 +10469,7 @@
     count_resources(&render->finfo, render->frag_slots, &out.fragment_buffers,
                     &out.fragment_textures, &out.fragment_samplers);
     out.fragment_writes_depth = fragment_writes_depth(fs) ? 1 : 0;
@@ -4387,7 +4447,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  
     /* A shader that stores to [[depth]] with nowhere to store it is refused here, by name.
      *
-@@ -8879,8 +10536,8 @@
+@@ -8879,8 +10525,8 @@
                                                  .linked = vlinked, .num_linked = num_vlinked,
                                                  .stage_in = vsi };
        double t_vs = cost_now_ms();
@@ -4398,7 +4458,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        render->times_ms[1] = cost_now_ms() - t_vs;
        if (!vs) {
           say(why, why_size, "%s", error ? error : "the vertex module could not be translated");
-@@ -8932,7 +10589,19 @@
+@@ -8932,7 +10578,19 @@
        slot_shapes(vs, render->vert_slots, render->vert_compare_sampler);
        unsigned vtex = 0, vsamp = 0;
        count_resources(&render->vinfo, render->vert_slots, &out.vertex_buffers, &vtex, &vsamp);
@@ -4419,7 +4479,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        render->generated_vertex = false;
        out.generated_vertex_stage = 0;
     } else {
-@@ -8967,6 +10636,10 @@
+@@ -8967,6 +10625,10 @@
        out.generated_vertex_stage = 1;
     }
  
@@ -4430,7 +4490,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     double t_link = cost_now_ms();
     if (!render->generated_vertex &&
         !link_varyings(vs, &render->vinfo, fs, &render->finfo, why, why_size))
-@@ -9030,6 +10703,22 @@
+@@ -9030,6 +10692,22 @@
     if (!blend_state_from_metal(shape, device->screen, &blend, &out.blend_enabled_mask,
                                 &out.color_write_masks, why, why_size))
        goto fail;
@@ -4453,7 +4513,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     render->blend = device->pipe->create_blend_state(device->pipe, &blend);
     /* The pipeline's own depth/stencil state, and it is the ZEROED one on purpose: it is
      * what a draw gets when the caller passes no rwa_depth_stencil, which is Metal's
-@@ -9071,20 +10760,31 @@
+@@ -9071,20 +10749,31 @@
      * util_framebuffer_get_num_samples) and emits with emit_msaa. So this bit is the
      * honest state for a multisample pass and not the thing that turns multisampling on.
      */
@@ -4490,7 +4550,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     if (!render->blend || !render->dsa || !render->rast) {
        say(why, why_size, "%s would not make the fixed render state", rwa_device_name(device));
        goto fail;
-@@ -9252,6 +10952,8 @@
+@@ -9252,6 +10941,8 @@
        pipe->bind_vertex_elements_state(pipe, NULL);
        pipe->set_vertex_buffers(pipe, 0, NULL);
        pipe->delete_vertex_elements_state(pipe, render->velem);
@@ -4499,7 +4559,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     }
     if (render->vbuf)
        pipe_resource_reference(&render->vbuf, NULL);
-@@ -9284,8 +10986,12 @@
+@@ -9284,8 +10975,12 @@
  attachment_shape_fits(const struct rwa_texture *t, unsigned samples, const char *what,
                        char *why, size_t why_size)
  {
@@ -4513,7 +4573,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        say(why, why_size, "%s is a %s and a pass of %u sample%s per pixel renders into a %s",
            what, texture_type_name(t->shape.type), samples, samples == 1 ? "" : "s",
            texture_type_name(want_type));
-@@ -9301,6 +11007,18 @@
+@@ -9301,6 +10996,18 @@
     return true;
  }
  
@@ -4532,7 +4592,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  /* Probes for a GPU whose draws leave their target as it was (the Pi 5, 2026-12-08: the logo's
   * quad placed, the pixel under it 00000000). RWA_PROBE, read once: bit 0 counts the samples
   * each of the first 256 draws passes (rwa_probe_last_samples: none, the draw made no
-@@ -9353,9 +11071,9 @@
+@@ -9353,9 +11060,9 @@
     return probe_white_cso;
  }
  
@@ -4545,7 +4605,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  {
     struct rwa_device *device = render->device;
     struct pipe_context *pipe = device->pipe;
-@@ -9415,8 +11133,12 @@
+@@ -9415,8 +11122,12 @@
      * the draw at the bottom reads one field and not a flag plus a field.
      */
     unsigned index_size = 0, index_start = 0;
@@ -4558,7 +4618,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     if (!draw->index_buffer) {
        /* Metal's non-indexed forms have no baseVertex and no index type or offset to
         * give. A caller that filled one in asked for something -drawPrimitives: cannot
-@@ -9472,9 +11194,14 @@
+@@ -9472,9 +11183,14 @@
           return -1;
        }
        index_start = (unsigned)(draw->index_buffer_offset / index_size);
@@ -4576,7 +4636,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        /* The generated vertex stage's own quad has four corners and this library owns the
         * buffer they are in, so an index past it is not the application's mistake to make
         * -- it is a fetch outside a resource of ours, and both back ends answer one with
-@@ -9534,27 +11261,36 @@
+@@ -9534,27 +11250,36 @@
         * reads is the hardware's arithmetic over the base instance and the divisor, and a
         * bound computed from the wrong formula would refuse legal draws (air_metal.h).
         */
@@ -4619,7 +4679,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     /* Each colour attachment: a 2D texture, made as a render target, of the format the
      * pipeline was compiled for, and all the same size -- one render pass has one size.
      */
-@@ -9562,17 +11298,19 @@
+@@ -9562,17 +11287,19 @@
     unsigned w = 0, h = 0;
     for (unsigned i = 0; i < draw->color_count; i++) {
        struct rwa_texture *t = draw->color ? draw->color[i] : NULL;
@@ -4642,7 +4702,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
           return -1;
        }
        if (t->shape.pixel_format != render->shape.color_format[i]) {
-@@ -9584,12 +11322,8 @@
+@@ -9584,12 +11311,8 @@
        /* (the level's size: a pass into level n of a pyramid is that level's pixels) */
        unsigned level = draw->color_level ? draw->color_level[i] : 0;
        unsigned layer = draw->color_layer ? draw->color_layer[i] : 0;
@@ -4656,7 +4716,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        /* Attachments of different sizes are a pass over the smallest (Metal's render area, and
         * Gallium's framebuffer as GL's intersection): QuartzCore's variable_blur_downsample_frag
         * draws level n of the blur pyramid with a full-size second attachment beside it, and
-@@ -9625,8 +11359,10 @@
+@@ -9625,8 +11348,10 @@
                              "could be drawn into", t->format_name);
           return -1;
        }
@@ -4669,7 +4729,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        /* a depth-only pass is the depth attachment's size; otherwise the smallest, as above */
        w = draw->color_count == 0 ? tw : MIN2(w, tw);
        h = draw->color_count == 0 ? th : MIN2(h, th);
-@@ -9657,19 +11393,7 @@
+@@ -9657,19 +11382,7 @@
      * field left at zero that happens to mean "one sample" is a thing to be found out by
      * the next driver rather than by this comment.
      */
@@ -4690,7 +4750,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     pipe->set_framebuffer_state(pipe, &fb);
  
     /* The viewport, and now its z as well. Gallium's window depth is
-@@ -9722,12 +11446,15 @@
+@@ -9722,12 +11435,15 @@
                       (uint8_t)(draw->stencil_reference[1] & 0xff) } });
     void *rast = draw->scissor && render->rast_scissor ? render->rast_scissor : render->rast;
     if (draw->cull_mode || draw->winding || draw->fill_mode || draw->depth_clamp ||
@@ -4706,7 +4766,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     pipe->bind_vs_state(pipe, render->vs_cso);
     void *probe_fs = (probe_flags() & 2) ? probe_white_fs(device) : NULL;
     pipe->bind_fs_state(pipe, probe_fs ? probe_fs : render->fs_cso);
-@@ -9755,18 +11482,9 @@
+@@ -9755,18 +11471,9 @@
      * emits fetches for the inputs the shader has -- which is the ordinary case of a GL
      * program with more arrays enabled than it reads.
      *
@@ -4728,7 +4788,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
      */
     /*
      * The streams, when the stage fetches attributes: one pipe_vertex_buffer per slot
-@@ -9783,17 +11501,17 @@
+@@ -9783,17 +11490,17 @@
        nvb = MIN2(vst->stream_count, (unsigned)PIPE_MAX_ATTRIBS);
        for (unsigned k = 0; k < nvb; k++) {
           if (k == RWA_MAX_VERTEX_BUFFERS) {
@@ -4750,7 +4810,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     }
     /* Elements first, buffers second, which is the order p_context.h requires of a
      * frontend: "Frontends MUST call set_vertex_buffers after bind_vertex_elements_state
-@@ -9801,7 +11519,7 @@
+@@ -9801,7 +11508,7 @@
      * set_vertex_buffers rather than in draw_vbo. Neither driver here does, so the
      * other order worked; it worked by permission and not by contract.
      */
@@ -4759,7 +4819,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     pipe->set_vertex_buffers(pipe, nvb, vbs);
  
     struct rwa_bound fbound = { 0 }, vbound = { 0 };
-@@ -9814,8 +11532,8 @@
+@@ -9814,8 +11521,8 @@
        if (!(render->sw_fbfetch & (1u << i)) || !draw->color[i])
           continue;
        struct pipe_resource *src = draw->color[i]->res;
@@ -4770,7 +4830,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        struct pipe_resource tmpl = {
           .target = PIPE_TEXTURE_2D, .format = src->format,
           .width0 = u_minify(src->width0, level), .height0 = u_minify(src->height0, level),
-@@ -9906,11 +11624,18 @@
+@@ -9906,11 +11613,18 @@
     for (unsigned i = 0; i < 8 && i < draw->color_count; i++) {
        if (!fetch_views[i] || !((draw->clear_colors ? draw->clear_mask : draw->clear_color ? ~0u : 0) & (1u << i)))
           continue;
@@ -4790,7 +4850,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     {
        /*
         * The one call both forms go through, which is Gallium's shape and not two of
-@@ -9919,27 +11644,45 @@
+@@ -9919,27 +11633,45 @@
         * buffer's base), and `index_bias` is the base vertex. Nothing below is
         * conditional except what the index buffer itself provides.
         *
@@ -4842,7 +4902,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        bool probing = (probe_flags() & 1) && probe_draws < 256;
        struct pipe_query *probe_q = probing
           ? pipe->create_query(pipe, PIPE_QUERY_OCCLUSION_COUNTER, 0) : NULL;
-@@ -9949,7 +11692,13 @@
+@@ -9949,7 +11681,13 @@
           pipe->begin_query(pipe, probe_q);
        if (probe_p)
           pipe->begin_query(pipe, probe_p);
@@ -4857,7 +4917,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        if (probe_p) {
           union pipe_query_result r;
           pipe->end_query(pipe, probe_p);
-@@ -9974,6 +11723,10 @@
+@@ -9974,6 +11712,10 @@
           pipe->flush(pipe, NULL, 0);
     }
  
@@ -4868,7 +4928,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     /* Waited for here, on the same grounds as a dispatch: a picture that was never drawn
      * must not read as a result, and this is the call that can say which draw did not
      * come back (docs/air.md section 5). A link error between the stages, which ir3 only
-@@ -9996,6 +11749,29 @@
+@@ -9996,6 +11738,29 @@
     return rc;
  }
  
@@ -4898,7 +4958,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  
  /* -- rwa_ir3_cost: the phone's compiler, run here (air_metal.h) ------------------------------ */
  
-@@ -10115,7 +11891,7 @@
+@@ -10115,7 +11880,7 @@
      * 15, so that what ir3 makes of the guard is measured too */
     const char *partial = getenv("RWA_COST_PARTIAL");
     if (partial && *partial == '1' && clone->info.stage == MESA_SHADER_COMPUTE) {
@@ -5143,7 +5203,20 @@ Why: programs other than WindowServer draw with this library too (../../programs
   *   - a vertex descriptor on a pipeline whose vertex stage this library GENERATED. That
   *     stage draws the library's own quad out of the library's own buffer; a descriptor
   *     for it would describe memory the caller does not own.
-@@ -1333,6 +1482,7 @@
+@@ -1155,12 +1304,6 @@
+  *     "multiply by nothing": the layer would vanish instead of failing. Serving them is
+  *     one float[4] in rwa_draw and one call to set_blend_color, on the day something
+  *     asks.
+- *   - MTLBlendFactorSource1Color, OneMinusSource1Color, Source1Alpha and
+- *     OneMinusSource1Alpha (15-18): dual-source blending, where the second factor comes
+- *     from a SECOND fragment output at [[color(0), index(1)]]. Neither this contract nor
+- *     this frontend carries a second output -- air_shader_info has one colour per target
+- *     and nothing names an index -- so the factor would read whatever register happened
+- *     to be there.
+  *   - MTLBlendFactorSourceAlphaSaturated as the sourceAlphaBlendFactor or the
+  *     destinationAlphaBlendFactor -- and only there. For the three colour channels the
+  *     factor is min(As, 1 - Ad) in Metal and in GL alike and it is served; for the ALPHA
+@@ -1333,6 +1476,7 @@
  struct rwa_vertex_stream {
  	struct rwa_buffer *buffer;   /* NULL: nothing bound at this index */
  	size_t offset;               /* bytes, Metal's own `offset:` argument */
@@ -5151,7 +5224,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  };
  
  struct rwa_draw {
-@@ -1418,8 +1568,8 @@
+@@ -1418,8 +1562,8 @@
  	 * A driver fills these from the same table it fills `vertex.buffers` and
  	 * `fragment.buffers` from -- the one Metal has -- and this library takes from
  	 * each side what that side owns. A stream's offset is NOT here: a vertex stream
@@ -5162,7 +5235,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  	 *
  	 * APPENDED, and that is the whole reason they are four fields here instead of
  	 * two in rwa_bindings: `vertex` and `fragment` are embedded by value above, so a
-@@ -1481,10 +1631,32 @@
+@@ -1481,10 +1625,32 @@
  	unsigned fill_mode;
  	unsigned depth_clamp;
  	float depth_bias, depth_slope_scale, depth_bias_clamp;
@@ -5195,6 +5268,445 @@ Why: programs other than WindowServer draw with this library too (../../programs
  
  /*
   * What one stage costs the phone's compiler, measured anywhere: the module translated (air_to_nir with the
+--- a/src/compiler/air/air_metallib.c
++++ b/src/compiler/air/air_metallib.c
+@@ -158,8 +158,11 @@
+          }
+          q += 6 + vlen;
+       }
++      /* A library for macOS 10.11 has no MDSZ. The module's own header says how long it is. */
++      if (have_off && !module_size && module_off < bc_len)
++         module_size = bc_len - module_off;
+       if (!f->name || !have_off || !module_size) {
+-         *error = "function entry without NAME, OFFT or MDSZ";
++         *error = "function entry without NAME or OFFT, or an empty module";
+          return false;
+       }
+       if (!inside(module_off, module_size, bc_len)) {
+--- a/src/compiler/air/air_module.c
++++ b/src/compiler/air/air_module.c
+@@ -7,7 +7,9 @@
+  * Bitcode records -> struct air_module. The record layouts are those LLVM
+  * has written since the 4.0/5.0 days (string table, relative value ids,
+  * explicit types on loads, GEPs and calls), which is what Apple's
+- * metalfe-31001 emits: typed pointers, MODULE_CODE_VERSION 2.
++ * metalfe-31001 emits: typed pointers, MODULE_CODE_VERSION 2. Version 1,
++ * from before the string table, is read as well: programs that were built
++ * for macOS 10.13 and older come with it.
+  */
+ 
+ #include "air_module.h"
+@@ -106,9 +108,12 @@
+    CST_CODE_CE_CMP = 17,
+    CST_CODE_CE_INBOUNDS_GEP = 20,
+    CST_CODE_DATA = 22,
++   CST_CODE_INLINEASM_OLD2 = 23,
+    CST_CODE_CE_GEP_WITH_INRANGE_INDEX = 24,
+    CST_CODE_CE_UNOP = 25,
+    CST_CODE_POISON = 26,
++   CST_CODE_INLINEASM_OLD3 = 28,
++   CST_CODE_INLINEASM = 30,
+ };
+ 
+ /* function records */
+@@ -116,6 +121,7 @@
+    FUNC_CODE_DECLAREBLOCKS = 1,
+    FUNC_CODE_INST_BINOP = 2,
+    FUNC_CODE_INST_CAST = 3,
++   FUNC_CODE_INST_GEP_OLD = 4,
+    FUNC_CODE_INST_SELECT = 5,
+    FUNC_CODE_INST_EXTRACTELT = 6,
+    FUNC_CODE_INST_INSERTELT = 7,
+@@ -128,10 +134,12 @@
+    FUNC_CODE_INST_PHI = 16,
+    FUNC_CODE_INST_ALLOCA = 19,
+    FUNC_CODE_INST_LOAD = 20,
++   FUNC_CODE_INST_STORE_OLD = 24,
+    FUNC_CODE_INST_EXTRACTVAL = 26,
+    FUNC_CODE_INST_INSERTVAL = 27,
+    FUNC_CODE_INST_CMP2 = 28,
+    FUNC_CODE_INST_VSELECT = 29,
++   FUNC_CODE_INST_INBOUNDS_GEP_OLD = 30,
+    FUNC_CODE_DEBUG_LOC_AGAIN = 33,
+    FUNC_CODE_INST_CALL = 34,
+    FUNC_CODE_DEBUG_LOC = 35,
+@@ -784,6 +792,20 @@
+          c->pending[0] = e.ops[1];
+          c->pending[1] = e.ops[2];
+          break;
++      case CST_CODE_INLINEASM_OLD2:
++      case CST_CODE_INLINEASM_OLD3:
++      case CST_CODE_INLINEASM: {
++         /* the function's type in the last of them, flags, the text's length, the text. The empty text is what ANGLE has
++          * in its loops, so that the compiler leaves them in: nothing to do (air_to_nir.c). */
++         const unsigned at = e.id == CST_CODE_INLINEASM ? 2 : 1;
++         if (e.num_ops <= at)
++            return fail(r, "INLINEASM too short");
++         if (e.ops[at] != 0)
++            return fail(r, "inline assembly");
++         if (!new_constant(r, cur, AIR_CONST_ASM))
++            return false;
++         break;
++      }
+       default:
+          return fail(r, "unknown constant record %u", e.id);
+       }
+@@ -915,6 +937,50 @@
+           code == 40 || code == 41 || code == 44 || code == 45 || code == 47;
+ }
+ 
++/* A node as Metal's compiler writes it for macOS 10.11: each operand with its type, and a value as it is where today
++ * METADATA_VALUE gives it a number of its own. The values are those of the module, which come before its metadata. */
++static bool
++read_old_md_node(struct reader *r, const struct air_bs_entry *e)
++{
++   if (e->num_ops % 2)
++      return fail(r, "OLD_NODE of %u operands", e->num_ops);
++   const unsigned n = e->num_ops / 2;
++   struct air_md *md = new_md(r, AIR_MD_NODE);
++   if (!md)
++      return false;
++   md->ops = rzalloc_array(r->m, struct air_md *, MAX2(n, 1));
++   md->pending = rzalloc_array(r->m, unsigned, MAX2(n, 1));
++   if (!md->ops || !md->pending) {
++      md->pending = NULL;
++      return fail(r, "no memory for a metadata node of %u operands", n);
++   }
++   md->num_ops = n;
++   for (unsigned i = 0; i < n; i++) {
++      const struct air_type *t = type_by_id(r, e->ops[2 * i]);
++      const uint64_t id = e->ops[2 * i + 1];
++      if (!t)
++         return false;
++      if (t->kind == AIR_TYPE_VOID)
++         continue; /* null */
++      if (id >= UINT32_MAX)
++         return fail(r, "OLD_NODE names %" PRIu64, id);
++      if (t->kind == AIR_TYPE_METADATA) {
++         md->pending[i] = id + 1;
++         continue;
++      }
++      struct air_md *v = rzalloc(r->m, struct air_md);
++      if (!v)
++         return fail(r, "no memory for a metadata value");
++      v->kind = AIR_MD_VALUE;
++      v->value_type = t;
++      v->value_id = id;
++      if (!(v->value = value_by_id(r, id)))
++         return false;
++      md->ops[i] = v;
++   }
++   return true;
++}
++
+ static bool
+ read_metadata_block(struct reader *r)
+ {
+@@ -1016,6 +1082,9 @@
+       case METADATA_GLOBAL_DECL_ATTACHMENT:
+          break; /* for lazy loading and global attachments; nothing AIR needs */
+       case METADATA_OLD_NODE:
++         if (!read_old_md_node(r, &e))
++            return false;
++         break;
+       case METADATA_OLD_FN_NODE:
+       case METADATA_ARG_LIST:
+          return fail(r, "unsupported metadata record %u", e.id);
+@@ -1079,23 +1148,44 @@
+ 
+ /* -- module records ----------------------------------------------------- */
+ 
++/* The record of a global or a function without its name: in version 2 that is a place in the string table, the first two
++ * operands. Version 1, which LLVM wrote before 5.0 and SDL still ships its shaders in, has it in the symbol table. */
++static bool
++split_name(struct reader *r, const struct air_bs_entry *e, uint64_t name[2], struct air_bs_entry *rest)
++{
++   const unsigned version = r->m->version, n = version >= 2 ? 2 : 0;
++   if (version < 1)
++      return fail(r, "module version %u: only bitcode with relative value ids is read", version);
++   if (e->num_ops < n)
++      return fail(r, "a global without a name");
++   name[0] = n ? e->ops[0] : 0;
++   name[1] = n ? e->ops[1] : 0;
++   *rest = *e;
++   rest->ops += n;
++   rest->num_ops -= n;
++   return true;
++}
++
+ static bool
+ read_globalvar(struct reader *r, const struct air_bs_entry *e)
+ {
+    struct air_module *m = r->m;
+-   if (r->m->version < 2)
+-      return fail(r, "module version %u: only bitcode with a string table is read", m->version);
+-   if (e->num_ops < 8)
++   struct air_bs_entry rest;
++   uint64_t name[2];
++   if (!split_name(r, e, name, &rest))
++      return false;
++   e = &rest;
++   if (e->num_ops < 6)
+       return fail(r, "GLOBALVAR too short");
+ 
+    struct air_global *g = rzalloc(m, struct air_global);
+    g->base.kind = AIR_VALUE_GLOBAL;
+-   g->strtab_offset = e->ops[0];
+-   g->strtab_size = e->ops[1];
+-   const struct air_type *t = type_by_id(r, e->ops[2]);
++   g->strtab_offset = name[0];
++   g->strtab_size = name[1];
++   const struct air_type *t = type_by_id(r, e->ops[0]);
+    if (!t)
+       return false;
+-   uint64_t flags = e->ops[3];
++   uint64_t flags = e->ops[1];
+    g->is_const = flags & 1;
+    if (flags & 2) {
+       g->value_type = t;
+@@ -1107,20 +1197,20 @@
+       g->addrspace = t->addrspace;
+    }
+    g->base.type = pointer_to(r, g->value_type, g->addrspace);
+-   g->init_id = e->ops[4];
+-   g->linkage = e->ops[5];
+-   if (!log2_align(r, e->ops[6], &g->align))
++   g->init_id = e->ops[2];
++   g->linkage = e->ops[3];
++   if (!log2_align(r, e->ops[4], &g->align))
+       return false;
+-   if (e->ops[7]) {
+-      if (e->ops[7] - 1 >= m->num_section_names)
+-         return fail(r, "GLOBALVAR names section %" PRIu64, e->ops[7] - 1);
+-      g->section = m->section_names[e->ops[7] - 1];
+-   }
+-   if (e->num_ops > 10)
+-      g->unnamed_addr = e->ops[10];
+-   if (e->num_ops > 11)
+-      g->externally_initialized = e->ops[11];
+-   if (e->num_ops > 9 && e->ops[9])
++   if (e->ops[5]) {
++      if (e->ops[5] - 1 >= m->num_section_names)
++         return fail(r, "GLOBALVAR names section %" PRIu64, e->ops[5] - 1);
++      g->section = m->section_names[e->ops[5] - 1];
++   }
++   if (e->num_ops > 8)
++      g->unnamed_addr = e->ops[8];
++   if (e->num_ops > 9)
++      g->externally_initialized = e->ops[9];
++   if (e->num_ops > 7 && e->ops[7])
+       return fail(r, "thread-local global");
+ 
+    struct air_global **globals = reralloc(m, m->globals, struct air_global *, m->num_globals + 1);
+@@ -1135,16 +1225,19 @@
+ read_function_record(struct reader *r, const struct air_bs_entry *e)
+ {
+    struct air_module *m = r->m;
+-   if (m->version < 2)
+-      return fail(r, "module version %u: only bitcode with a string table is read", m->version);
+-   if (e->num_ops < 8)
++   struct air_bs_entry rest;
++   uint64_t name[2];
++   if (!split_name(r, e, name, &rest))
++      return false;
++   e = &rest;
++   if (e->num_ops < 7)
+       return fail(r, "FUNCTION too short");
+ 
+    struct air_function *f = rzalloc(m, struct air_function);
+    f->base.kind = AIR_VALUE_FUNCTION;
+-   f->strtab_offset = e->ops[0];
+-   f->strtab_size = e->ops[1];
+-   const struct air_type *t = type_by_id(r, e->ops[2]);
++   f->strtab_offset = name[0];
++   f->strtab_size = name[1];
++   const struct air_type *t = type_by_id(r, e->ops[0]);
+    if (!t)
+       return false;
+    if (t->kind == AIR_TYPE_POINTER && t->elem)
+@@ -1152,22 +1245,22 @@
+    if (t->kind != AIR_TYPE_FUNCTION)
+       return fail(r, "FUNCTION record of a non-function type");
+    f->fn_type = t;
+-   unsigned as = e->num_ops > 18 ? e->ops[18] : 0;
++   unsigned as = e->num_ops > 16 ? e->ops[16] : 0;
+    f->base.type = pointer_to(r, t, as);
+-   f->cc = e->ops[3];
+-   f->is_declaration = e->ops[4];
+-   f->linkage = e->ops[5];
+-   f->paramattr = e->ops[6];
+-   if (!log2_align(r, e->ops[7], &f->align))
++   f->cc = e->ops[1];
++   f->is_declaration = e->ops[2];
++   f->linkage = e->ops[3];
++   f->paramattr = e->ops[4];
++   if (!log2_align(r, e->ops[5], &f->align))
+       return false;
+-   if (e->ops[8]) {
+-      if (e->ops[8] - 1 >= m->num_section_names)
+-         return fail(r, "FUNCTION names section %" PRIu64, e->ops[8] - 1);
+-      f->section = m->section_names[e->ops[8] - 1];
+-   }
+-   if (e->num_ops > 11)
+-      f->unnamed_addr = e->ops[11];
+-   if (e->num_ops > 16 && e->ops[16])
++   if (e->ops[6]) {
++      if (e->ops[6] - 1 >= m->num_section_names)
++         return fail(r, "FUNCTION names section %" PRIu64, e->ops[6] - 1);
++      f->section = m->section_names[e->ops[6] - 1];
++   }
++   if (e->num_ops > 9)
++      f->unnamed_addr = e->ops[9];
++   if (e->num_ops > 14 && e->ops[14])
+       return fail(r, "function with a personality");
+ 
+    f->num_args = t->num_members;
+@@ -1416,17 +1509,23 @@
+          in->flags = take(&rc);
+       break;
+    }
++   case FUNC_CODE_INST_GEP_OLD:
++   case FUNC_CODE_INST_INBOUNDS_GEP_OLD:
+    case FUNC_CODE_INST_GEP: {
+-      bool inbounds = take(&rc) & 1;
+-      const struct air_type *src = type_by_id(r, take(&rc));
++      /* (the old ones have the operands only: the pointer's type says what it points to) */
++      const bool old = e->id != FUNC_CODE_INST_GEP;
++      bool inbounds = old ? e->id == FUNC_CODE_INST_INBOUNDS_GEP_OLD : take(&rc) & 1;
++      const struct air_type *src = old ? NULL : type_by_id(r, take(&rc));
+       unsigned ids[64], n = 0;
+       while (more(&rc) && n < ARRAY_SIZE(ids))
+          ids[n++] = take_value_type(r, &rc);
+-      if (!src || n == 0 || more(&rc))
++      if ((!old && !src) || n == 0 || more(&rc))
+          return fail(r, "GEP of %u operands", n);
+       const struct air_type *pt = type_of_id(r, ids[0]);
+       if (!pt)
+          return false;
++      if (old && !(src = pt->kind == AIR_TYPE_POINTER ? pt->elem : NULL))
++         return fail(r, "GEP of something that is not a pointer");
+       in = new_inst(r, AIR_OP_GEP, NULL, n);
+       if (!in)
+          return false;
+@@ -1699,9 +1798,11 @@
+       in->is_volatile = take(&rc);
+       break;
+    }
++   case FUNC_CODE_INST_STORE_OLD:
+    case FUNC_CODE_INST_STORE: {
+       a = take_value_type(r, &rc); /* the pointer */
+-      b = take_value_type(r, &rc); /* the value */
++      /* the value, whose type the old one leaves to the pointer */
++      b = e->id == FUNC_CODE_INST_STORE_OLD ? take_value(r, &rc) : take_value_type(r, &rc);
+       in = new_inst(r, AIR_OP_STORE, NULL, 2);
+       if (!in)
+          return false;
+@@ -2043,6 +2144,28 @@
+ 
+ /* -- the module block --------------------------------------------------- */
+ 
++/* the names of a version 1 module's globals and functions */
++static bool
++read_module_vst(struct reader *r)
++{
++   for (;;) {
++      struct air_bs_entry e = air_bs_next(&r->bs);
++      if (e.kind == AIR_BS_END_BLOCK)
++         return true;
++      if (e.kind != AIR_BS_RECORD)
++         return check_bs(r) && fail(r, "symbol table ends early");
++      /* a function that has a body: where that is comes before its name */
++      const unsigned skip = e.id == VST_CODE_FNENTRY ? 2 : 1;
++      if ((e.id != VST_CODE_ENTRY && e.id != VST_CODE_FNENTRY) || e.num_ops < skip)
++         continue;
++      if (e.ops[0] >= r->num_values)
++         return fail(r, "name for value %" PRIu64, e.ops[0]);
++      struct air_value *v = r->values[e.ops[0]];
++      if (v && (v->kind == AIR_VALUE_GLOBAL || v->kind == AIR_VALUE_FUNCTION))
++         v->name = air_bs_ops_to_string(r->m, e.ops + skip, e.num_ops - skip);
++   }
++}
++
+ static bool
+ read_module_block(struct reader *r)
+ {
+@@ -2087,8 +2210,16 @@
+             air_bs_enter(&r->bs, e.id);
+             ok = ok && read_function_block(r);
+             break;
++         case VALUE_SYMTAB_BLOCK_ID:
++            if (m->version >= 2) {
++               ok = air_bs_skip_block(&r->bs); /* only where the bodies are */
++               break;
++            }
++            air_bs_enter(&r->bs, e.id);
++            ok = read_module_vst(r);
++            break;
+          default:
+-            /* attributes, symbol table, operand bundle tags, sync scopes,
++            /* attributes, operand bundle tags, sync scopes,
+              * use lists: nothing the translation depends on
+              */
+             ok = air_bs_skip_block(&r->bs);
+@@ -2196,9 +2327,12 @@
+    }
+ }
+ 
++/* the name of a global or a function; 'given' is what the symbol table of a version 1 module says */
+ static const char *
+-strtab_name(struct reader *r, uint64_t off, uint64_t size)
++strtab_name(struct reader *r, const char *given, uint64_t off, uint64_t size)
+ {
++   if (r->m->version < 2)
++      return given ? given : "";
+    /* (off + size wraps for an offset and size of 2^63 each) */
+    if (!r->strtab || off > r->strtab_size || size > r->strtab_size - off) {
+       fail(r, "name at %" PRIu64 "+%" PRIu64 " outside the string table", off, size);
+@@ -2281,11 +2415,11 @@
+    /* the string table comes after the module, so names come last */
+    for (unsigned i = 0; i < m->num_globals; i++)
+       if (!(m->globals[i]->base.name =
+-               strtab_name(&r, m->globals[i]->strtab_offset, m->globals[i]->strtab_size)))
++               strtab_name(&r, m->globals[i]->base.name, m->globals[i]->strtab_offset, m->globals[i]->strtab_size)))
+          goto out;
+    for (unsigned i = 0; i < m->num_functions; i++)
+       if (!(m->functions[i]->base.name =
+-               strtab_name(&r, m->functions[i]->strtab_offset, m->functions[i]->strtab_size)))
++               strtab_name(&r, m->functions[i]->base.name, m->functions[i]->strtab_offset, m->functions[i]->strtab_size)))
+          goto out;
+ 
+ out:
+--- a/src/compiler/air/air_module.h
++++ b/src/compiler/air/air_module.h
+@@ -93,6 +93,7 @@
+    AIR_CONST_AGGREGATE, /* struct, array or vector of other constants */
+    AIR_CONST_DATA,      /* array or vector of plain integers/floats, in .data */
+    AIR_CONST_EXPR,      /* a constant expression: .expr_op, .operands */
++   AIR_CONST_ASM,       /* inline assembly with an empty text */
+ };
+ 
+ enum air_opcode {
+@@ -275,7 +276,7 @@
+ 
+ struct air_module {
+    void *mem_ctx;
+-   unsigned version;               /* MODULE_CODE_VERSION: 2 = relative ids + strtab */
++   unsigned version;               /* MODULE_CODE_VERSION: 1 = relative ids, 2 = strtab, too */
+    const char *identification;
+    const char *triple;
+    const char *datalayout;
+--- a/src/compiler/air/air_print.c
++++ b/src/compiler/air/air_print.c
+@@ -224,6 +224,9 @@
+    case AIR_CONST_POISON:
+       fputs("poison", fp);
+       break;
++   case AIR_CONST_ASM:
++      fputs("asm \"\", \"\"", fp);
++      break;
+    case AIR_CONST_AGGREGATE:
+    case AIR_CONST_DATA: {
+       const char *open = t->kind == AIR_TYPE_ARRAY ? "[" : t->kind == AIR_TYPE_VECTOR ? "<" :
 --- a/src/compiler/air/air_private.h
 +++ b/src/compiler/air/air_private.h
 @@ -38,6 +38,16 @@
@@ -6262,7 +6774,17 @@ Why: programs other than WindowServer draw with this library too (../../programs
  air_val_agg(struct air_ctx *c, unsigned n)
  {
     struct air_val *v = rzalloc(c->mem_ctx, struct air_val);
-@@ -968,6 +968,23 @@
+@@ -851,6 +851,9 @@
+       return v;
+    }
+ 
++   case AIR_CONST_ASM:
++      break; /* called, never a value */
++
+    case AIR_CONST_EXPR:
+       /* with opaque pointers the only constant expression left in the corpus
+        * is a pointer bitcast, which is the pointer itself
+@@ -968,6 +971,23 @@
  static const struct air_value *air_global_of_variable(struct air_ctx *c, nir_variable *var);
  static const struct air_value *air_global_at_scratch(struct air_ctx *c, nir_def *offset, const struct air_type *type);
  
@@ -6286,7 +6808,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  nir_def *
  air_load_ptr(struct air_ctx *c, struct air_ptr ptr, const struct air_type *type, unsigned align)
  {
-@@ -987,7 +1004,7 @@
+@@ -987,7 +1007,7 @@
     nir_def *res;
     switch (ptr.class) {
     case AIR_PTR_UBO:
@@ -6295,7 +6817,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
                           .align_mul = align, .align_offset = 0, .range_base = 0, .range = ~0);
        break;
     case AIR_PTR_SSBO:
-@@ -997,6 +1014,9 @@
+@@ -997,6 +1017,9 @@
     case AIR_PTR_SHARED:
        res = nir_load_shared(&c->b, comps, bits, off, .base = 0, .align_mul = align);
        break;
@@ -6305,7 +6827,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     case AIR_PTR_SCRATCH:
        /* (a program-scope variable the static initializers alone decide: its value, see air_static_value) */
        if ((res = air_static_value(c, air_global_at_scratch(c, off, type), type)) != NULL)
-@@ -1122,6 +1142,10 @@
+@@ -1122,6 +1145,10 @@
        nir_store_shared(&c->b, value, off, .base = 0, .write_mask = BITFIELD_MASK(comps),
                         .align_mul = align);
        return true;
@@ -6316,7 +6838,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     case AIR_PTR_SCRATCH:
        nir_store_scratch(&c->b, value, off, .align_mul = align,
                          .write_mask = BITFIELD_MASK(comps));
-@@ -1154,7 +1178,7 @@
+@@ -1154,7 +1181,7 @@
  
  /* -- metadata helpers --------------------------------------------------- */
  
@@ -6325,7 +6847,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  md_str(const struct air_md *node, unsigned i)
  {
     if (!node || i >= node->num_ops || !node->ops[i] || node->ops[i]->kind != AIR_MD_STRING)
-@@ -1162,7 +1186,7 @@
+@@ -1162,7 +1189,7 @@
     return air_md_string(node->ops[i]);
  }
  
@@ -6334,7 +6856,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  md_int(const struct air_md *node, unsigned i, uint64_t *out)
  {
     if (!node || i >= node->num_ops || !node->ops[i] || node->ops[i]->kind != AIR_MD_VALUE)
-@@ -1172,7 +1196,7 @@
+@@ -1172,7 +1199,7 @@
  }
  
  /* the index of the operand after the key, or -1 */
@@ -6343,7 +6865,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  md_key(const struct air_md *node, const char *key)
  {
     for (unsigned i = 0; i < (node ? node->num_ops : 0); i++) {
-@@ -1183,7 +1207,7 @@
+@@ -1183,7 +1210,7 @@
     return -1;
  }
  
@@ -6352,7 +6874,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  md_key_int(const struct air_md *node, const char *key, uint64_t *out)
  {
     int i = md_key(node, key);
-@@ -1204,7 +1228,7 @@
+@@ -1204,7 +1231,7 @@
     return node->ops[i + 1];
  }
  
@@ -6361,7 +6883,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  md_key_str(const struct air_md *node, const char *key)
  {
     int i = md_key(node, key);
-@@ -1231,6 +1255,8 @@
+@@ -1231,6 +1258,8 @@
     { MESA_SHADER_VERTEX, "air.vertex" },
     { MESA_SHADER_FRAGMENT, "air.fragment" },
     { MESA_SHADER_COMPUTE, "air.kernel" },
@@ -6370,7 +6892,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     { MESA_SHADER_NONE, "air.visible" },
  };
  
-@@ -1323,10 +1349,10 @@
+@@ -1323,10 +1352,10 @@
     AIR_SV_FRONT_FACING, AIR_SV_SAMPLE_ID, AIR_SV_SAMPLE_MASK_IN, AIR_SV_POINT_COORD,
     AIR_SV_THREAD_POS_GRID, AIR_SV_THREAD_POS_TG, AIR_SV_TG_POS_GRID,
     AIR_SV_THREADS_PER_TG, AIR_SV_TGS_PER_GRID, AIR_SV_THREAD_INDEX_TG,
@@ -6383,7 +6905,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     AIR_SV_DISPATCH_THREADS_PER_TG,
     AIR_SV_PATCH_ID, AIR_SV_POSITION_IN_PATCH,
  };
-@@ -1347,6 +1373,8 @@
+@@ -1347,6 +1376,8 @@
     { "air.threadgroups_per_grid", AIR_SV_TGS_PER_GRID },
     { "air.thread_index_in_threadgroup", AIR_SV_THREAD_INDEX_TG },
     { "air.threads_per_grid", AIR_SV_THREADS_PER_GRID },
@@ -6392,7 +6914,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     { "air.thread_index_in_simdgroup", AIR_SV_SIMD_LANE },
     { "air.simdgroup_index_in_threadgroup", AIR_SV_SIMD_INDEX },
     { "air.threads_per_simdgroup", AIR_SV_SIMD_WIDTH },
-@@ -1361,6 +1389,7 @@
+@@ -1361,6 +1392,7 @@
     { "air.amplification_id", AIR_SV_AMPLIFICATION_ID },
     { "air.amplification_count", AIR_SV_AMPLIFICATION_COUNT },
     { "air.viewport_array_index", AIR_SV_VIEWPORT_INDEX },
@@ -6400,7 +6922,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  };
  
  static nir_def *
-@@ -1370,6 +1399,13 @@
+@@ -1370,6 +1402,13 @@
                                  .base = AIR_GRID_THREADS_INPUT, .range = 12);
  }
  
@@ -6414,7 +6936,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  /* [[position_in_patch]] of the vertex this invocation is, on the grid a patch is drawn as.
   *
   * A quad: vertex v is corner v % 6 of cell v / 6, the cells row by row, the two triangles of a
-@@ -1422,6 +1458,12 @@
+@@ -1422,6 +1461,12 @@
  static nir_def *
  load_sysval(struct air_ctx *c, enum air_sysval sv)
  {
@@ -6427,7 +6949,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     switch (sv) {
     case AIR_SV_VERTEX_ID: return nir_load_vertex_id(&c->b);
     /* Metal's instance id counts from the base instance, GL's does not */
-@@ -1430,7 +1472,10 @@
+@@ -1430,7 +1475,10 @@
     case AIR_SV_BASE_VERTEX: return nir_load_first_vertex(&c->b);
     case AIR_SV_BASE_INSTANCE: return nir_load_base_instance(&c->b);
     case AIR_SV_FRONT_FACING: return nir_load_front_face(&c->b, 1);
@@ -6439,7 +6961,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     case AIR_SV_SAMPLE_MASK_IN: return nir_load_sample_mask_in(&c->b);
     /* an input at VARYING_SLOT_PNTC rather than the system value: ir3 has no
      * load_point_coord ("Unhandled intrinsic type", CoreAnimation's particle
-@@ -1451,20 +1496,21 @@
+@@ -1451,20 +1499,21 @@
     case AIR_SV_THREAD_POS_GRID: return nir_load_global_invocation_id(&c->b, 32);
     case AIR_SV_THREAD_POS_TG: return nir_load_local_invocation_id(&c->b);
     case AIR_SV_TG_POS_GRID: return nir_load_workgroup_id(&c->b);
@@ -6469,7 +6991,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     case AIR_SV_SIMD_LANE: return nir_load_subgroup_invocation(&c->b);
     /* a quad is four consecutive lanes of the SIMD group, as quad_shuffle and quad_broadcast take it */
     case AIR_SV_QUAD_LANE: return nir_iand_imm(&c->b, nir_load_subgroup_invocation(&c->b), 3);
-@@ -1483,7 +1529,7 @@
+@@ -1483,7 +1532,7 @@
     /* the quads of the threadgroup, four threads a quad as AIR_SV_QUAD_INDEX counts them:
      * the threads rounded up to a whole quad */
     case AIR_SV_QUADS_PER_TG: {
@@ -6478,7 +7000,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        nir_def *threads = nir_imul(&c->b, nir_imul(&c->b, nir_channel(&c->b, size, 0),
                                                    nir_channel(&c->b, size, 1)),
                                    nir_channel(&c->b, size, 2));
-@@ -1494,6 +1540,7 @@
+@@ -1494,6 +1543,7 @@
      * through one viewport (metal_driver.m -setViewports:count: takes the first), so both are
      * 0 -- RealityKit's shaders take them behind constants that turn stereo and layered
      * rendering on, and read them all the same when those are off. */
@@ -6486,7 +7008,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     case AIR_SV_AMPLIFICATION_ID:
     case AIR_SV_VIEWPORT_INDEX:
        return nir_imm_int(&c->b, 0);
-@@ -1542,7 +1589,7 @@
+@@ -1542,7 +1592,7 @@
   * an argument-buffer member, which carries the Metal (set, id) it came from --
   * can fill the rest in; NULL when the node was refused.
   */
@@ -6495,7 +7017,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  add_resource(struct air_ctx *c, enum air_resource_kind kind, unsigned index, unsigned size,
               bool read, bool write, unsigned param, const struct air_md *node)
  {
-@@ -1592,6 +1639,7 @@
+@@ -1592,6 +1642,7 @@
  
     info->resources[info->num_resources] = (struct air_resource) {
        .kind = kind, .index = index, .size = size, .read = read, .write = write,
@@ -6503,7 +7025,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        .param = param,
        .name = name,
        .type_name = md_key_str(node, "air.arg_type_name"),
-@@ -2315,10 +2363,32 @@
+@@ -2315,10 +2366,32 @@
           return air_error(c, "interface: member %s of the argument buffer %s is itself an "
                               "argument buffer", mname, ab->name ? ab->name : "unnamed");
  
@@ -6538,7 +7060,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
           const char *what = descriptor_kind_key(desc);
           return air_error(c, "interface: member %s of the argument buffer %s is %s, and "
                               "this frontend binds a buffer, a texture or a sampler",
-@@ -2334,15 +2404,7 @@
+@@ -2334,15 +2407,7 @@
           return air_error(c, "interface: member %s of the argument buffer %s has no "
                               "air.location_index", mname,
                            ab->name ? ab->name : "unnamed");
@@ -6555,7 +7077,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  
        /* against the module's own struct type */
        if (n >= st->num_members)
-@@ -2375,6 +2437,20 @@
+@@ -2375,6 +2440,20 @@
           mt = mt->elem;
           tysize = msize;
        }
@@ -6576,7 +7098,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        if (tyoff != off || tysize != msize)
           return air_error(c, "interface: member %s of the argument buffer %s is %u bytes "
                               "at byte %u, and the module's struct type puts %u bytes "
-@@ -2396,6 +2472,8 @@
+@@ -2396,6 +2475,8 @@
            * address space 0" -- which is the better of the two ways to be
            * wrong.
            */
@@ -6585,7 +7107,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
           if (mt->kind != AIR_TYPE_POINTER || (mt->addrspace != 1 && mt->addrspace != 2))
              return air_error(c, "interface: the buffer member %s of the argument buffer "
                                  "%s is not a device or constant pointer in the module's "
-@@ -2418,7 +2496,10 @@
+@@ -2418,7 +2499,10 @@
                                  "module's struct type", is_sampler ? "sampler" : "texture",
                               mname, ab->name ? ab->name : "unnamed");
           addrspace = mt->members[0]->addrspace;
@@ -6597,7 +7119,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
                           : write ? AIR_RESOURCE_IMAGE : AIR_RESOURCE_TEXTURE;
        }
  
-@@ -2601,12 +2682,10 @@
+@@ -2601,12 +2685,10 @@
   * resource keep the Metal name the application uses -- the runtime binds by
   * the first and the application names by the second.
   *
@@ -6614,7 +7136,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
   *
   * Called after every input is translated, so that the direct arguments are all
   * known, and before plan_globals, so that a shader's own `constexpr sampler`
-@@ -2616,12 +2695,15 @@
+@@ -2616,12 +2698,15 @@
  allocate_argbuf_indices(struct air_ctx *c)
  {
     unsigned next_buffer = 0, next_texture = 0, next_sampler = 0;
@@ -6631,7 +7153,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
           break;
        case AIR_RESOURCE_TEXTURE:
        case AIR_RESOURCE_IMAGE:
-@@ -2644,6 +2726,8 @@
+@@ -2644,6 +2729,8 @@
           switch (m->kind) {
           case AIR_RESOURCE_CONSTANT_BUFFER:
           case AIR_RESOURCE_DEVICE_BUFFER:
@@ -6640,7 +7162,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
              m->index = next_buffer++;
              break;
           case AIR_RESOURCE_TEXTURE:
-@@ -2660,6 +2744,8 @@
+@@ -2660,6 +2747,8 @@
              return;   /* add_resource has said why */
           r->argbuf_set = ab->metal_index;
           r->argbuf_id = m->metal_id;
@@ -6649,7 +7171,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        }
     }
  }
-@@ -2687,6 +2773,42 @@
+@@ -2687,6 +2776,42 @@
     return true;
  }
  
@@ -6692,7 +7214,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  static struct air_val *
  argbuf_load(struct air_ctx *c, struct air_ptr ptr, const struct air_type *type,
              unsigned align)
-@@ -2727,9 +2849,19 @@
+@@ -2727,9 +2852,19 @@
            * is, which a read in bounds never needs. A texture of another shape among them is
            * refused where it is sampled, as any choice between two textures of two shapes. */
           struct air_val *chosen = NULL;
@@ -6714,7 +7236,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
              const struct air_argbuf_member *m = &ab->members[i];
              if (m->value || m->addrspace != type->addrspace || n == 32)
                 continue;
-@@ -2759,6 +2891,16 @@
+@@ -2759,6 +2894,16 @@
                     "declares no member there", (unsigned)off, abname);
        return NULL;
     }
@@ -6731,7 +7253,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     if (m->value) {
        air_error(c, "instruction: a pointer loaded from the value member %s of the argument "
                     "buffer %s", m->name ? m->name : "unnamed", abname);
-@@ -3536,9 +3678,18 @@
+@@ -3536,9 +3681,18 @@
        return true;
     }
  
@@ -6751,7 +7273,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        md_key_int(node, "air.address_space", &as);
        md_key_int(node, "air.location_index", &index);
        md_key_int(node, "air.buffer_size", &size);
-@@ -3570,6 +3721,24 @@
+@@ -3570,6 +3724,24 @@
        return true;
     }
  
@@ -6776,7 +7298,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     /* A VISIBLE FUNCTION TABLE (CoreImage's ubershader): a buffer of the pipeline's function handles,
      * eight bytes each, the low word one more than the function's place among the functions the
      * pipeline links (nir_air.h, air_shader_info.function_tables) -- read where the shader takes a
-@@ -3633,6 +3802,11 @@
+@@ -3633,6 +3805,11 @@
      * tree of nulls and what matters is the size of a pixel's data. An implicit one (a tile
      * function's, the render pass's attachments) has no threadgroup memory to stand for it. */
     if (md_key(node, "air.imageblock") >= 0) {
@@ -6788,7 +7310,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        const char *layout = md_str(node, md_key(node, "air.imageblock") + 1);
        uint64_t bytes = 0;
        if (c->nir->info.stage != MESA_SHADER_COMPUTE || !layout || strcmp(layout, "explicit") ||
-@@ -3889,6 +4063,8 @@
+@@ -3889,6 +4066,8 @@
           var->data.interpolation = INTERP_MODE_SMOOTH;
        var->data.centroid = md_key(node, "air.centroid") >= 0;
        var->data.sample = md_key(node, "air.sample") >= 0;
@@ -6797,7 +7319,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        /* by the name that links it to the vertex output (the string after air.fragment_input,
         * which is what air.vertex_output carries), not by the argument's own name */
        if (c->nir->info.stage == MESA_SHADER_FRAGMENT) {
-@@ -4700,6 +4876,58 @@
+@@ -4700,6 +4879,58 @@
     return n;
  }
  
@@ -6856,7 +7378,15 @@ Why: programs other than WindowServer draw with this library too (../../programs
  /* What a value turned out to be, for a message that has to be read without the
   * module in hand. A refusal that only says "not constant" sends the reader to
   * llvm-dis to find out which of six things it was, and the three kernels that
-@@ -5065,6 +5293,13 @@
+@@ -4730,6 +4961,7 @@
+    case AIR_CONST_AGGREGATE: return "an aggregate of constants";
+    case AIR_CONST_DATA:      return "a vector of plain integers";
+    case AIR_CONST_EXPR:      return "a constant expression";
++   case AIR_CONST_ASM:       return "inline assembly";
+    }
+    return "a constant of an unknown kind";
+ }
+@@ -5065,6 +5297,13 @@
           air_set(c, &in->base, air_val_ptr(c, h));
           return true;
        }
@@ -6870,7 +7400,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        nir_def *res = air_load_ptr(c, p->ptr, in->base.type, in->align);
        if (!res)
           return false;
-@@ -5088,6 +5323,8 @@
+@@ -5088,6 +5327,8 @@
        struct air_val *sv = air_get(c, in->operands[0]);
        if (!sv)
           return false;
@@ -6879,7 +7409,20 @@ Why: programs other than WindowServer draw with this library too (../../programs
        if (val_is_pointerish(sv) && c->num && c->num->on &&
            ((p->kind == AIR_VAL_PTR && p->ptr.class == AIR_PTR_SCRATCH) ||
             p->kind == AIR_VAL_PTR_SELECT)) {
-@@ -6252,7 +6489,7 @@
+@@ -5188,6 +5429,12 @@
+          }
+          return true;
+       }
++      const struct air_constant *text = air_value_as_constant(callee);
++      if (text && text->ckind == AIR_CONST_ASM) {
++         if (in->base.type->kind != AIR_TYPE_VOID)
++            return air_error(c, "instruction: inline assembly with a result");
++         return true;
++      }
+       if (callee->kind != AIR_VALUE_FUNCTION || !callee->name)
+          return air_error(c, "instruction: a call through a pointer");
+       return air_translate_call(c, in, callee->name);
+@@ -6252,7 +6499,7 @@
     return true;
  }
  
@@ -6888,7 +7431,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
                                const struct air_function *f, const char *name);
  
  bool
-@@ -6293,6 +6530,60 @@
+@@ -6293,6 +6540,60 @@
  }
  
  static bool
@@ -6949,7 +7492,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  air_call_function(struct air_ctx *c, const struct air_inst *in, const struct air_function *f,
                    const char *name)
  {
-@@ -6311,6 +6602,8 @@
+@@ -6311,6 +6612,8 @@
     }
  
     const struct air_type *rt = f->fn_type->elem;   /* FUNCTION: the return type */
@@ -6958,7 +7501,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     bool has_ret = rt && rt->kind != AIR_TYPE_VOID;
     bool ret_struct = has_ret && (rt->kind == AIR_TYPE_STRUCT || ret_array_of_numbers(rt));
  
-@@ -8041,6 +8334,19 @@
+@@ -8041,6 +8344,19 @@
        if (num.want)
           num.on = true;
     }
@@ -6978,7 +7521,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     return nir;
  }
  
-@@ -8194,6 +8500,14 @@
+@@ -8194,6 +8510,14 @@
        }
     }
  
@@ -6993,7 +7536,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     /* the inputs */
     const struct air_md *in_node = (!wrap && entry->num_ops > 2) ? entry->ops[2] : NULL;
     for (unsigned i = 0; i < (in_node ? in_node->num_ops : 0) && !c.error[0]; i++)
-@@ -8285,7 +8599,8 @@
+@@ -8285,7 +8609,8 @@
        const struct air_resource *r = &c.info->resources[i];
        switch (r->kind) {
        case AIR_RESOURCE_CONSTANT_BUFFER:
@@ -7003,7 +7546,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
           break;
        case AIR_RESOURCE_DEVICE_BUFFER:
           c.nir->info.num_ssbos = MAX2(c.nir->info.num_ssbos, r->index + 1);
-@@ -8336,7 +8651,7 @@
+@@ -8336,7 +8661,7 @@
      * a pointer parameter leaves behind, then delete everything but the entry
      * point, which every consumer of this NIR assumes.
      */
@@ -7012,7 +7555,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        /* A callee that returns from inside a loop or an if comes out of nir_lower_goto_ifs with
         * a return jump there, which nir_inline_function_impl asserts on: RenderBox's uber_fragment,
         * primitive_color_fragment and five more of its library (glass16's MercuryPoster, SwiftUI) */
-@@ -8517,6 +8832,8 @@
+@@ -8517,6 +8842,8 @@
           for (unsigned i = 0; i < info->num_notes; i++)
              info->notes[i] = ralloc_strdup(mem_ctx, info->notes[i]);
        }

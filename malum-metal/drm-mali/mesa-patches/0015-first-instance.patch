@@ -1,0 +1,207 @@
+Patch to Mesa dba445e0f6bb2e3c8b271dbe20f0bb782d1b920c (MIT) for ../../rwa/build_rwa_software.sh with MALI_TOOLS. Apply with
+`patch -p1` in the Mesa source, after 0014.
+
+Why: on this GPU generation (Valhall) panfrost gave every draw the instance offset 0, and the attributes did not know of the draw's
+first instance: they came from the beginning of the buffer. Chrome and Steam keep the shapes of a window in one buffer, and their icons
+were drawn from the data of others. As in panvk, the offset now goes into the descriptors of the attributes that go on with the
+instances. And load_first_vertex, which Metal's [[base_vertex]] is, was unknown to the compiler, which ended the program.
+../../programs/tests/starts.m shows both.
+
+--- a/src/gallium/drivers/panfrost/pan_cmdstream.c
++++ b/src/gallium/drivers/panfrost/pan_cmdstream.c
+@@ -974,15 +974,75 @@
+    return T.gpu;
+ }
+ 
++/*
++ * Given a pipe_vertex_element, pack the corresponding Valhall attribute
++ * descriptor. This function is called at CSO create time.
++ */
++static void
++panfrost_pack_attribute(const struct pipe_vertex_element el,
++                        unsigned instances_offset,
++                        struct mali_attribute_packed *out)
++{
++   pan_pack(out, ATTRIBUTE, cfg) {
++      cfg.table = PAN_TABLE_ATTRIBUTE_BUFFER;
++      cfg.frequency = (el.instance_divisor > 0)
++                         ? MALI_ATTRIBUTE_FREQUENCY_INSTANCE
++                         : MALI_ATTRIBUTE_FREQUENCY_VERTEX;
++      cfg.format = GENX(pan_format_from_pipe_format)(el.src_format)->hw;
++      cfg.offset = el.src_offset + instances_offset;
++      cfg.buffer_index = el.vertex_buffer_index;
++      cfg.stride = el.src_stride;
++
++      if (el.instance_divisor == 0) {
++         /* Per-vertex */
++         cfg.attribute_type = MALI_ATTRIBUTE_TYPE_1D;
++         cfg.frequency = MALI_ATTRIBUTE_FREQUENCY_VERTEX;
++         cfg.offset_enable = true;
++      } else if (util_is_power_of_two_or_zero(el.instance_divisor)) {
++         /* Per-instance, POT divisor */
++         cfg.attribute_type = MALI_ATTRIBUTE_TYPE_1D_POT_DIVISOR;
++         cfg.frequency = MALI_ATTRIBUTE_FREQUENCY_INSTANCE;
++         cfg.divisor_r = __builtin_ctz(el.instance_divisor);
++      } else {
++         /* Per-instance, NPOT divisor */
++         cfg.attribute_type = MALI_ATTRIBUTE_TYPE_1D_NPOT_DIVISOR;
++         cfg.frequency = MALI_ATTRIBUTE_FREQUENCY_INSTANCE;
++
++         cfg.divisor_d = pan_compute_npot_divisor(
++            el.instance_divisor, &cfg.divisor_r, &cfg.divisor_e);
++      }
++   }
++}
++
+ static uint64_t
+ panfrost_emit_vertex_data(struct panfrost_batch *batch)
+ {
+    struct panfrost_context *ctx = batch->ctx;
+    struct panfrost_vertex_state *vtx = ctx->vertex;
+ 
+-   return pan_pool_upload_aligned(&batch->pool.base, vtx->attributes,
+-                                  vtx->num_elements * pan_size(ATTRIBUTE),
+-                                  pan_alignment(ATTRIBUTE));
++   if (!ctx->base_instance)
++      return pan_pool_upload_aligned(&batch->pool.base, vtx->attributes,
++                                     vtx->num_elements * pan_size(ATTRIBUTE),
++                                     pan_alignment(ATTRIBUTE));
++
++   /* The hardware counts instances from zero, so an attribute that goes on
++    * with the instances begins at the draw's first one, as in panvk.
++    */
++   struct pan_ptr T = pan_pool_alloc_desc_array(
++      &batch->pool.base, vtx->num_elements, ATTRIBUTE);
++   struct mali_attribute_packed *attributes = T.cpu;
++
++   for (unsigned i = 0; i < vtx->num_elements; ++i) {
++      struct pipe_vertex_element el = vtx->pipe[i];
++
++      if (el.instance_divisor)
++         panfrost_pack_attribute(el, ctx->base_instance * el.src_stride,
++                                 &attributes[i]);
++      else
++         attributes[i] = vtx->attributes[i];
++   }
++
++   return T.gpu;
+ }
+ 
+ static void panfrost_update_sampler_view(struct panfrost_sampler_view *view,
+@@ -1421,6 +1481,7 @@
+          uniforms[i].u[0] = batch->ctx->offset_start;
+          uniforms[i].u[1] = batch->ctx->base_vertex;
+          uniforms[i].u[2] = batch->ctx->base_instance;
++         uniforms[i].u[3] = batch->ctx->first_vertex;
+          break;
+       case PAN_SYSVAL_DRAWID:
+          uniforms[i].u[0] = batch->ctx->drawid;
+@@ -3471,6 +3532,12 @@
+       draw->count + (info->index_size ? abs(draw->index_bias) : 0);
+    ctx->instance_count = info->instance_count;
+    ctx->base_vertex = info->index_size ? draw->index_bias : 0;
++   ctx->first_vertex = info->index_size ? draw->index_bias : draw->start;
++#if PAN_ARCH >= 9
++   /* the attributes' descriptors have it in them */
++   if (ctx->base_instance != info->start_instance)
++      ctx->dirty |= PAN_DIRTY_VERTEX;
++#endif
+    ctx->base_instance = info->start_instance;
+    ctx->drawid = drawid_offset;
+ 
+@@ -3637,6 +3704,13 @@
+       batch->indices = index_buffer->plane.base;
+    }
+ 
++#if PAN_ARCH >= 9
++   /* what the buffer says of it, the attributes do not see */
++   if (ctx->base_instance)
++      ctx->dirty |= PAN_DIRTY_VERTEX;
++#endif
++   ctx->base_instance = 0;
++
+    panfrost_update_state_3d(batch);
+    batch->in_order = true;
+    panfrost_update_shader_state(batch, MESA_SHADER_VERTEX);
+@@ -4379,48 +4453,6 @@
+    return so;
+ }
+ 
+-#if PAN_ARCH >= 9
+-/*
+- * Given a pipe_vertex_element, pack the corresponding Valhall attribute
+- * descriptor. This function is called at CSO create time.
+- */
+-static void
+-panfrost_pack_attribute(struct panfrost_device *dev,
+-                        const struct pipe_vertex_element el,
+-                        struct mali_attribute_packed *out)
+-{
+-   pan_pack(out, ATTRIBUTE, cfg) {
+-      cfg.table = PAN_TABLE_ATTRIBUTE_BUFFER;
+-      cfg.frequency = (el.instance_divisor > 0)
+-                         ? MALI_ATTRIBUTE_FREQUENCY_INSTANCE
+-                         : MALI_ATTRIBUTE_FREQUENCY_VERTEX;
+-      cfg.format = GENX(pan_format_from_pipe_format)(el.src_format)->hw;
+-      cfg.offset = el.src_offset;
+-      cfg.buffer_index = el.vertex_buffer_index;
+-      cfg.stride = el.src_stride;
+-
+-      if (el.instance_divisor == 0) {
+-         /* Per-vertex */
+-         cfg.attribute_type = MALI_ATTRIBUTE_TYPE_1D;
+-         cfg.frequency = MALI_ATTRIBUTE_FREQUENCY_VERTEX;
+-         cfg.offset_enable = true;
+-      } else if (util_is_power_of_two_or_zero(el.instance_divisor)) {
+-         /* Per-instance, POT divisor */
+-         cfg.attribute_type = MALI_ATTRIBUTE_TYPE_1D_POT_DIVISOR;
+-         cfg.frequency = MALI_ATTRIBUTE_FREQUENCY_INSTANCE;
+-         cfg.divisor_r = __builtin_ctz(el.instance_divisor);
+-      } else {
+-         /* Per-instance, NPOT divisor */
+-         cfg.attribute_type = MALI_ATTRIBUTE_TYPE_1D_NPOT_DIVISOR;
+-         cfg.frequency = MALI_ATTRIBUTE_FREQUENCY_INSTANCE;
+-
+-         cfg.divisor_d = pan_compute_npot_divisor(
+-            el.instance_divisor, &cfg.divisor_r, &cfg.divisor_e);
+-      }
+-   }
+-}
+-#endif
+-
+ static void *
+ panfrost_create_vertex_elements_state(struct pipe_context *pctx,
+                                       unsigned num_elements,
+@@ -4438,7 +4470,7 @@
+       so->strides[elements[i].vertex_buffer_index] = elements[i].src_stride;
+ #if PAN_ARCH >= 9
+    for (unsigned i = 0; i < num_elements; ++i)
+-      panfrost_pack_attribute(dev, elements[i], &so->attributes[i]);
++      panfrost_pack_attribute(elements[i], 0, &so->attributes[i]);
+ #else
+    /* Assign attribute buffers corresponding to the vertex buffers, keyed
+     * for a particular divisor since that's how instancing works on Mali */
+--- a/src/gallium/drivers/panfrost/pan_context.h
++++ b/src/gallium/drivers/panfrost/pan_context.h
+@@ -174,6 +174,8 @@
+    unsigned offset_start;
+    unsigned base_vertex;
+    unsigned base_instance;
++   /* the first vertex of a draw without indices, base_vertex with them */
++   unsigned first_vertex;
+    enum mesa_prim active_prim;
+ 
+    /* If instancing is enabled, vertex count padded for instance; if
+--- a/src/gallium/drivers/panfrost/pan_nir_lower_sysvals.c
++++ b/src/gallium/drivers/panfrost/pan_nir_lower_sysvals.c
+@@ -76,6 +76,10 @@
+       *offset = 8;
+       return PAN_SYSVAL_VERTEX_INSTANCE_OFFSETS;
+ 
++   case nir_intrinsic_load_first_vertex:
++      *offset = 12;
++      return PAN_SYSVAL_VERTEX_INSTANCE_OFFSETS;
++
+    case nir_intrinsic_load_draw_id:
+       if (arch >= 10)
+          return ~0;
