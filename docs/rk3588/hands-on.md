@@ -35,3 +35,8 @@ the result into [bringup-log.md](bringup-log.md).
 - [ ] The microphone on the board: QuickTime Player, New Audio Recording, "Allow" at macOS's question, speak from half a metre,
       play it back. A headset's microphone needs a kernel with `malum_mic=2`.
 - [ ] Start with the SSD's kernel image gone (rename `malum-gpu.img` in its FAT partition): the SD card's takes over.
+
+**Without the SD card**
+
+- [ ] The first write of U-Boot into the SPI flash. The chip looks there before it looks at the SD card, so with a faulty one the board
+      does not start, and only the MaskROM button helps: hold it while switching on, with a computer at the USB-C port.
