@@ -38,5 +38,6 @@ the result into [bringup-log.md](bringup-log.md).
 
 **Without the SD card**
 
-- [ ] The first write of U-Boot into the SPI flash. The chip looks there before it looks at the SD card, so with a faulty one the board
-      does not start, and only the MaskROM button helps: hold it while switching on, with a computer at the USB-C port.
+- [ ] Switch off, **pull the SD card out**, switch on. The UEFI in this board's SPI flash should wait about 10 s, perhaps with a picture
+      of its own on the monitor, and then start macOS from the SSD. If nothing has come after two minutes: switch off, card in again,
+      switch on, and all is as before. Nothing is written for it. The serial console says how far it came.

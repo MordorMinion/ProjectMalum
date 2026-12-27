@@ -29,7 +29,7 @@ Tools on the PC (Debian 13):
 ```bash
 sudo apt install git curl build-essential gcc-aarch64-linux-gnu bison flex swig device-tree-compiler u-boot-tools gdisk \
     dosfstools fdisk python3-venv python3-dev python3-setuptools python3-pyelftools libssl-dev libgnutls28-dev libzstd-dev liblzfse1 \
-    qemu-system-arm clang lld llvm clang-19 lld-19 llvm-19-dev libclang-19-dev libclang-cpp19-dev libclc-19-dev \
+    qemu-system-arm qemu-efi-aarch64 mtools clang lld llvm clang-19 lld-19 llvm-19-dev libclang-19-dev libclang-cpp19-dev libclc-19-dev \
     libllvmspirvlib-19-dev spirv-tools ninja-build pkg-config
 git clone https://github.com/MordorMinion/ProjectMalum.git malum && cd malum     # all commands below run here
 python3 -m venv ../venv && . ../venv/bin/activate
@@ -44,7 +44,7 @@ which gives `u-boot-rockchip.bin`. Then the second, from a second, clean checkou
 
 ```bash
 git clone --depth 1 -b v2026.10 https://source.denx.de/u-boot/u-boot.git ../u-boot-malum
-boards/rk3588-common/u-boot/build.sh ../u-boot-malum ../out        # ../out/malum-uboot2.img
+boards/rk3588-common/u-boot/build.sh ../u-boot-malum ../out        # ../out/malum-uboot2.img and BOOTAA64.EFI
 ```
 
 It takes the four fast cores to 2.4 GHz at 1000 mV, the GPU to 1000 MHz at 850 mV and the L3 cache to 1.8 GHz at 950 mV, the
@@ -124,6 +124,21 @@ sudo umount /mnt
 
 The second U-Boot looks for `malum-gpu.img` and `mali_csffw.bin` on the first partition of the SSD, and then on the card. From the SSD
 the start is some seconds faster. A `boot-logo.bmp` there (1920x1080 or smaller, 24 bits) is shown while macOS starts.
+
+### Without a card
+
+**Not tried yet without a card in the slot** ([what has been](bringup-log.md)). The RK3588 cannot start from the SSD by itself: its
+first program comes from the SPI flash or a card. A UEFI in the SPI flash, such as
+[edk2-rk3588](https://github.com/edk2-porting/edk2-rk3588), starts `EFI/BOOT/BOOTAA64.EFI` from the SSD's first partition, and that
+starts the second U-Boot. In macOS:
+
+```bash
+diskutil mount disk0s1 && mkdir -p /Volumes/MALUM/EFI/BOOT
+cp BOOTAA64.EFI /Volumes/MALUM/EFI/BOOT/ && cp malum-uboot2.img mali_csffw.bin malum-gpu.img /Volumes/MALUM/
+diskutil unmount disk0s1
+```
+
+With a card in the slot it goes on as before.
 
 ## 7. The first start
 

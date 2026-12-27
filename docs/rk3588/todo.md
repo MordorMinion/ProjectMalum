@@ -17,7 +17,9 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
   - [ ] How many GPU cycles a picture takes in macOS, for the game and for WindowServer's drawing
   - [ ] What WindowServer and `malum_gpud` read and write for each picture: beside a game they slow memory by 20 % more than Weston
   - [ ] SuperTuxKart with OpenGL: half of the main thread is `dynamic_cast` of Apple's C++ library. Of the game's own making, so last.
-- [ ] **No SD card:** the whole system on the M.2 drive. The RK3588 cannot start from NVMe, so U-Boot has to go into the SPI flash.
+- [ ] **No SD card:** all that is needed lies on the SSD, and a UEFI in the SPI flash can start it ([HOWTO](HOWTO.md#without-a-card)). To do: the
+      first start with the card pulled out ([hands-on.md](hands-on.md)), and then this project's own U-Boot in the SPI flash, which
+      saves the UEFI's 10 s and is the way for boards that have nothing there.
 - [ ] **Radxa Rock 5B+**: addresses, supplies, HDMI port
 
 - [ ] **A check of what the desktop looks like** after each change of the GPU driver: login window, Dock and widgets against a picture that

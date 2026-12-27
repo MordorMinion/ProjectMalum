@@ -5,6 +5,7 @@
 #
 # OUT/malum-uboot2.img goes on the SD card, where an unchanged U-Boot starts it with booti (docs/rk3588/HOWTO.md). It sets the
 # clocks and voltages, draws the first picture and loads the kernel image from the SSD.
+# OUT/BOOTAA64.EFI starts it from the SSD on a board with a UEFI in its SPI flash (efi_start.c, efi_start.sh).
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 SRC=${1:?U-Boot source} OUT=${2:?output directory}
@@ -28,4 +29,5 @@ cd "$OUT"
 "${CROSS_COMPILE}ld" -Ttext=0 -e 0 image.o -o image.elf
 "${CROSS_COMPILE}objcopy" -O binary image.elf malum-uboot2.img
 rm image.S image.o image.elf u-boot.bin
-ls -l malum-uboot2.img
+"$HERE/efi_start.sh" "$OUT"
+ls -l malum-uboot2.img BOOTAA64.EFI
