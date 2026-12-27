@@ -28,11 +28,31 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
       the 16-bit floats that WindowServer draws in, so either WindowServer has to draw in 8 bits (above) and the controller reads its
       surfaces through its IOMMU, or a pass of the GPU converts the picture; and the pointer needs a layer of its own in the
       controller. Doing the copy twice costs Doom 3 4 % and vkQuake 1 %, so games gain little; the desktop saves the core's time
-- [ ] **Radxa Rock 5B+**: addresses, supplies, HDMI port. Another port of this project, [0x6e3078's](https://github.com/0x6e3078/ProjectMalum/tree/%2Bfeat/rk3588-bringup),
-      runs on the Rock 5B: its addresses, reset lines and USB ports are the place to start
-
 - [ ] **A check of what the desktop looks like** after each change of the GPU driver: login window, Dock and widgets against a picture that
       was right. The clock and the widgets' text were missing for three commits while all tests passed.
+
+## Radxa ROCK 5B+
+
+The second board. Nothing of it has been tried; what follows is from the boards' device trees in U-Boot v2026.10 (`rk3588-rock-5b-plus.dts`
+against `rk3588-orangepi-5-plus.dts`). First steps at the board: [hands-on.md](hands-on.md).
+
+The same as on the Orange Pi 5 Plus, so it should work as it is: serial console, network port (the controller of the Orange Pi's first
+one), clock chip, SD slot, first HDMI output, power chip RK806 with the GPU's supply, video decoder.
+
+- [ ] U-Boot: `rock5b-rk3588_defconfig`, which knows the 5B+ by its LPDDR5 and takes its device tree. This project's patches change
+      `rk3588-orangepi-5-plus-u-boot.dtsi`: the same for this board. Then the addresses that U-Boot gives the NVMe drive and the network
+- [ ] `boards/rk3588-common/rock_5b_plus.sh` beside `orangepi_5_plus.sh`, and the board's name in `rk3588_boot_data.py`
+- [ ] Two M.2 slots for SSDs with two lanes each (`pcie3x4`, `pcie3x2`), where the Orange Pi has one with four: macOS needs the address of
+      the one that is used
+- [ ] Clocks and voltages of processor, L3 cache and GPU (`rkcpu`): start with U-Boot's, raise them only after a look at this board's supplies
+- [ ] Fan at PWM 1: `malum_fan_pwm=0xfd8b0010`
+- [ ] Sound chip ES8316 at the jack, not ES8388: `malum_jack` and `malum_mic` stay off until it has a driver
+- [ ] USB: which controller is at which port, the switches for their 5 V (GPIO 1 A1 for the ports), and USB-C with the FUSB302
+- [ ] Wi-Fi at `pcie2x1l0`: no driver, as on the Orange Pi
+- [ ] The memory's size, for the layout below and above 4 GiB
+- [ ] [0x6e3078's port](https://github.com/0x6e3078/ProjectMalum/tree/%2Bfeat/rk3588-bringup) runs on the ROCK 5B without the plus, which shares
+      most of this: compare before measuring anything anew
+- [ ] If the original project reorganizes its boards first ([#57](https://github.com/Cam396/ProjectMalum/pull/57)), do this in its new layout
 
 ## Known faults
 
@@ -57,7 +77,7 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
 - [ ] The SD card: writing (`malum_sd_rw=1`, not tried), cards put in or pulled out while macOS runs, DMA (reading keeps one core busy), UHS speeds
 - [ ] eMMC, Wi-Fi in the M.2 slot for it, the 40-pin header, speaker, infrared, power button, LED
 - [ ] The NPU, and the chip's decoder for AV1
-- [ ] Video: 10 bits without the processor, wait for the decoder's interrupt, use its second core ([limits](../../malum-video/README.md#limits))
+- [ ] Video: 10 bits without the processor, use its second core ([limits](../../malum-video/README.md#limits))
 - [ ] More than 340 MHz of pixel clock: 4K at 60 Hz
 - [ ] `install.sh` leaves out [malum_usb2d](../../malum-usb2/README.md), which the USB 2 ports need
 

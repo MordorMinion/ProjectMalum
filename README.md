@@ -63,7 +63,7 @@ measured](docs/rk3588/performance.md)):
 
 - Find out why games are slower in macOS than in Linux
 - Start without an SD card, with the whole system on the M.2 drive
-- The Radxa Rock 5B+, the second HDMI output and the NPU
+- The Radxa ROCK 5B+, the second HDMI output and the NPU
 
 [The whole list](docs/rk3588/todo.md), with known faults · [What needs somebody at the board](docs/rk3588/hands-on.md)
 
