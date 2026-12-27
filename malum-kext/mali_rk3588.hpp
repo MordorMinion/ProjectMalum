@@ -11,9 +11,14 @@ namespace malum::mali {
 /* Clock and power for the GPU's registers (mali_supply_rk3588.cpp); part of start(). The supply voltage is the
  * bootloader's: up to 594 MHz need 675 mV, 702 and 750 MHz need 750 mV. */
 bool supply_on(uint32_t mhz) noexcept;
-/* Start the GPU with the firmware that the bootloader put at `memory`, 64 MiB of RAM below 0xe0000000 that nothing else
- * uses. Buffers come from `pool`, which macOS must know as RAM but not manage (pack_rk3588.py --gpu-memory). */
-bool start(uint64_t memory, uint64_t pool, uint64_t pool_size, uint32_t mhz) noexcept;
+/* RAM for buffers, which macOS must know as RAM but not manage (pack_rk3588.py --gpu-memory): `size` bytes from `base` on but
+ * for `gap_size` bytes at `gap`, and when that is used up as much as `borrow` bytes of macOS's own. */
+struct Memory {
+    uint64_t base, size, gap, gap_size, borrow;
+};
+/* Start the GPU with the firmware that the bootloader put at `firmware`, 64 MiB of RAM below 0xe0000000 that nothing else
+ * uses. */
+bool start(uint64_t firmware, const Memory &memory, uint32_t mhz) noexcept;
 /* Publish the service "MalumMali" (mali_service.cpp). */
 bool register_service() noexcept;
 /* Its client, for `newUserClient` of any service; kIOReturnUnsupported while the GPU does not run. */

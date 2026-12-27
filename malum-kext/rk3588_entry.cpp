@@ -61,8 +61,9 @@ void start_drivers() noexcept {
     if (const uint64_t memory = arg("malum_mali_mem")) {
         uint32_t mhz = 198u;
         (void)kpi_PE_parse_boot_argn("malum_mali_mhz", &mhz, sizeof(mhz));
-        gpu = mali::start(memory, arg("malum_mali_pool"), arg("malum_mali_pool_size"), mhz) &&
-              mali::register_service();
+        const mali::Memory buffers{arg("malum_mali_pool"), arg("malum_mali_pool_size"), arg("malum_mali_gap"),
+                                   arg("malum_mali_gap_size"), arg("malum_mali_borrow")};
+        gpu = mali::start(memory, buffers, mhz) && mali::register_service();
     }
     if (arg("malum_cpu_gfx") == 1u) (void)accel::register_accelerator(gpu);
 

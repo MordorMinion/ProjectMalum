@@ -53,6 +53,7 @@ struct mali_dev_info {
     uint32_t texture_features[4];
     uint32_t as_present, core_features;
     uint64_t shader_present, l2_present, tiler_present;
+    uint64_t memory; /* bytes that buffers can have together, macOS's that may be borrowed included */
     uint32_t csg_slot_count, cs_slot_count, cs_reg_count, scoreboard_slot_count, unpreserved_cs_reg_count,
         fw_version;
 };
@@ -62,8 +63,9 @@ struct mali_vm {
     uint64_t user_va_range; /* the client maps below this address, the driver above */
 };
 
+enum { MALI_BO_CACHED = 1 }; /* the program will map it cached and look after the caches */
 struct mali_bo {
-    uint32_t handle, pad;
+    uint32_t handle, flags;
     uint64_t size;
 };
 

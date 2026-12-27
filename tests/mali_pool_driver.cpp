@@ -88,6 +88,28 @@ int as_many_as_asked() {
     return pool_take(pool, kPage, kPage, 0u) == last ? 0 : fail("the place of one that was given back");
 }
 
+/* What was reserved is never handed out, does not count, and the largest piece fits in the larger part. */
+int around_a_gap() {
+    constexpr uint64_t kGap = kBase + (128u << 20), kGapSize = 64u << 20;
+    Pool pool;
+    if (!pool_init(pool, kBase, kEnd, kPieces)) return fail("init");
+    if (pool_reserve(pool, kEnd, kPage, 7u) || pool_reserve(pool, kGap, kEnd - kGap + 1u, 7u))
+        return fail("a gap outside of the pool");
+    if (!pool_reserve(pool, kGap, kGapSize, 7u) || pool_reserve(pool, kBase, kPage, 7u))
+        return fail("reserve");
+    if (pool_size(pool) != kEnd - kBase - kGapSize || pool_free(pool) != pool_size(pool)) return fail("size");
+    if (pool_take(pool, 384u << 20, kPage, 1u) != 0u) return fail("a piece over the gap");
+    if (pool_take(pool, 320u << 20, kPage, 1u) != kGap + kGapSize) return fail("the larger part");
+    uint64_t taken = 0u;
+    while (const uint64_t at = pool_take(pool, 1u << 20, 1u << 20, 2u)) {
+        if (at + (1u << 20) > kGap && at < kGap + kGapSize) return fail("a piece in the gap");
+        taken += 1u << 20;
+    }
+    const Extent *gap = pool_find(pool, kGap + kPage);
+    return taken == 128u << 20 && pool_free(pool) == 0u && gap && gap->tag == 7u ? 0
+                                                                                 : fail("the smaller part");
+}
+
 } // namespace
 
 int main() {
@@ -97,5 +119,5 @@ int main() {
         return fail("impossible sizes");
     if (pool_take(pool, kEnd - kBase, kPage, 0u) != kBase || pool_take(pool, kPage, kPage, 0u) != 0u)
         return fail("all of it");
-    return random_steps() + small_ones_do_not_divide() + as_many_as_asked();
+    return random_steps() + small_ones_do_not_divide() + as_many_as_asked() + around_a_gap();
 }

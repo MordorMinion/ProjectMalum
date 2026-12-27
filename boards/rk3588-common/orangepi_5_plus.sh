@@ -34,5 +34,5 @@ else
     RAMLOG+=(--wdt-deadline 0 --no-monitor)
 fi
 python3 boards/rk3588-common/pack_rk3588.py --kernel "$KERNEL" --apple-usb "$KEXT/apple_usb.json" --a76 --a55 3 \
-    --high-memory --gpu-memory 0x80000000 --system-root build/macos27-rootfs "${RAMLOG[@]}" "${TRUST[@]}" \
+    --high-memory --gpu-memory 0xc6000000 --gpu-borrow 0x180000000 --system-root build/macos27-rootfs "${RAMLOG[@]}" "${TRUST[@]}" \
     --extra-args "${ARGS[*]} ${EXTRA_ARGS:-}" --out "$OUT" "$@"

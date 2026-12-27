@@ -948,6 +948,10 @@ static int group_state(struct drm_panthor_group_get_state *state) {
     return g ? 0 : -EINVAL;
 }
 
+/* How much all programs' buffers can have together, 0 before malum_drm_open() */
+uint64_t malum_drm_memory(void) {
+    return g_info.memory;
+}
 uint64_t malum_drm_allocated(void) {
     return atomic_load(&g_allocated);
 }
@@ -984,14 +988,15 @@ static int ioctl_panthor(unsigned long request, void *arg) {
         return 0;
     case DRM_IOCTL_PANTHOR_BO_CREATE: {
         struct drm_panthor_bo_create *a = arg;
-        struct mali_bo bo = {0, 0, a->size};
+        const int cached = (a->flags & DRM_PANTHOR_BO_WB_MMAP) != 0;
+        struct mali_bo bo = {0, cached ? MALI_BO_CACHED : 0, a->size};
         if (over_limit(a->size)) return -ENOMEM;
         const int ret = call(MALI_BO_CREATE, &bo, sizeof bo, &bo, sizeof bo);
         if (ret) return ret;
         a->handle = handle_new(bo.handle);
         a->size = bo.size;
         if (!a->handle) return -ENOMEM;
-        atomic_store(&g_cached[a->handle], (a->flags & DRM_PANTHOR_BO_WB_MMAP) != 0);
+        atomic_store(&g_cached[a->handle], (uint8_t)cached);
         g_bytes[a->handle] = a->size;
         atomic_fetch_add(&g_allocated, a->size);
         return 0;

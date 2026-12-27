@@ -1,0 +1,84 @@
+Patch to Mesa dba445e0f6bb2e3c8b271dbe20f0bb782d1b920c (MIT) for ../../rwa/build_rwa_software.sh with MALI_TOOLS. Apply with
+`patch -p1` in the Mesa source, after 0013.
+
+Why: Mesa keeps freed buffers for the next ones, and drops old ones only when another is freed. A program that frees much and then
+draws nothing kept all of it, up to gigabytes, which the GPU may have borrowed from macOS. Now a buffer of 16 MiB or more goes back
+at once if the GPU is done with it, and the oldest go when there are more than 256 MiB. ../../programs/tests/borrow.m shows it.
+
+--- a/src/gallium/drivers/panfrost/pan_bo.c
++++ b/src/gallium/drivers/panfrost/pan_bo.c
+@@ -177,6 +177,11 @@
+    return (bucket_index - MIN_BO_CACHE_BUCKET);
+ }
+ 
++/* Project Malum: from this size on a buffer that the GPU is done with is not
++ * kept, and all that are kept should not be more than this together. */
++#define PAN_BO_CACHE_LARGE (16u << 20)
++#define PAN_BO_CACHE_MOST  (256u << 20)
++
+ static struct list_head *
+ pan_bucket(struct panfrost_device *dev, unsigned size, uint32_t flags)
+ {
+@@ -208,6 +213,7 @@
+          break;
+ 
+       /* This one works, splice it out of the cache */
++      dev->bo_cache.bytes -= panfrost_bo_size(entry);
+       list_del(&entry->bucket_link);
+       list_del(&entry->lru_link);
+ 
+@@ -240,9 +246,12 @@
+        * seconds old, but we don't really care, as long as unused BOs
+        * are dropped at some point.
+        */
+-      if (time.tv_sec - entry->last_used <= 2)
++      if (time.tv_sec - entry->last_used <= 2 &&
++          (dev->bo_cache.bytes <= PAN_BO_CACHE_MOST ||
++           !panfrost_bo_wait(entry, 0, true)))
+          break;
+ 
++      dev->bo_cache.bytes -= panfrost_bo_size(entry);
+       list_del(&entry->bucket_link);
+       list_del(&entry->lru_link);
+       panfrost_bo_free(entry);
+@@ -260,6 +269,12 @@
+    if (bo->flags & PAN_BO_SHARED || dev->debug & PAN_DBG_NO_CACHE)
+       return false;
+ 
++   /* Project Malum: old ones only leave when others come. A program that has
++    * freed a lot and then draws nothing would keep it for ever. */
++   if (panfrost_bo_size(bo) >= PAN_BO_CACHE_LARGE &&
++       panfrost_bo_wait(bo, 0, true))
++      return false;
++
+    /* Must be first */
+    pthread_mutex_lock(&dev->bo_cache.lock);
+ 
+@@ -274,6 +289,7 @@
+ 
+    /* Add us to the LRU list and update the last_used field. */
+    list_addtail(&bo->lru_link, &dev->bo_cache.lru);
++   dev->bo_cache.bytes += panfrost_bo_size(bo);
+    clock_gettime(CLOCK_MONOTONIC, &time);
+    bo->last_used = time.tv_sec;
+ 
+@@ -304,6 +320,7 @@
+       struct list_head *bucket = &dev->bo_cache.buckets[i];
+ 
+       list_for_each_entry_safe(struct panfrost_bo, entry, bucket, bucket_link) {
++         dev->bo_cache.bytes -= panfrost_bo_size(entry);
+          list_del(&entry->bucket_link);
+          list_del(&entry->lru_link);
+          panfrost_bo_free(entry);
+--- a/src/gallium/drivers/panfrost/pan_device.h
++++ b/src/gallium/drivers/panfrost/pan_device.h
+@@ -135,6 +135,9 @@
+        * Each bucket is a linked list of free panfrost_bo objects. */
+ 
+       struct list_head buckets[NR_BO_CACHE_BUCKETS * NR_BO_CACHE_KINDS];
++
++      /* The size of all in it */
++      uint64_t bytes;
+    } bo_cache;
+ 
+    struct pan_fb_preload_cache fb_preload_cache;

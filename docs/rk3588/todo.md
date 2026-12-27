@@ -8,8 +8,8 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
 - [ ] **Games are slower than in Linux** (46 to 99 %, [performance.md](performance.md)). vkQuake is the game to measure Metal with: it is the
       same source on both systems and works the GPU. To find out, in this order:
   - [ ] The OpenGL games: Doom 3 95 of 138, OpenArena 142 of 173, Luanti 142 of 202. The thread that translates OpenGL to Metal sets
-        the pace; 28 % of it are this port's driver, and 7 % a question of AppKit's to WindowServer for each picture
-        (`SLSGetSurfaceOpacity`)
+        the pace in Doom 3: 91 % busy, half of it Apple's own code. This port's driver is 26 %, spread thinly: recording a draw 9,
+        `-commit` 6, buffers over the program's memory 3 (an import into the GPU for each)
   - [ ] vkQuake without ambient occlusion: 273 of 391
   - [ ] The kernel copies each picture of the screen for the display, 3 to 4 ms of a core. The display could read WindowServer's
         surface itself, through its IOMMU
@@ -17,8 +17,6 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
   - [ ] How many GPU cycles a picture takes in macOS, for the game and for WindowServer's drawing
   - [ ] What WindowServer and `malum_gpud` read and write for each picture: beside a game they slow memory by 20 % more than Weston
   - [ ] SuperTuxKart with OpenGL: half of the main thread is `dynamic_cast` of Apple's C++ library. Of the game's own making, so last.
-- [ ] **Memory shared between processor and GPU as they need it.** The split is fixed when the kernel image is made: 11.9 GB and up to
-      2 GB. About 1.5 GB below 4 GiB are not used at all, because the kernel takes one piece of memory only.
 - [ ] **No SD card:** the whole system on the M.2 drive. The RK3588 cannot start from NVMe, so U-Boot has to go into the SPI flash.
 - [ ] **Radxa Rock 5B+**: addresses, supplies, HDMI port
 
@@ -42,6 +40,8 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
 
 ## Not there yet
 
+- [ ] The other way round, memory below 4 GiB that the GPU does not need for macOS: the kernel takes one piece of memory only
+- [ ] What the GPU has borrowed does not count for the program that uses it, in Activity Monitor for example
 - [ ] Metal: arrays of more than 32 textures in an argument buffer, as engines with "bindless" textures have them
 - [ ] The second HDMI output, the HDMI input, DisplayPort over USB-C
 - [ ] The SD card and eMMC in macOS, Wi-Fi in the M.2 slot for it, the 40-pin header, speaker, infrared, power button, LED

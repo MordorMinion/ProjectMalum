@@ -27,7 +27,8 @@ uint8_t *kernel_va(uint64_t pa) noexcept {
 
 /* How much of a buffer page tables point at. `size` wraps around when an entry goes away. */
 void count_mapping(uint64_t pa, uint64_t size) noexcept {
-    if (const Extent *extent = pool_find(g_bo_pool, pa)) g->bo[extent->tag].mapped += size;
+    const Extent *extent = pool_find(g_bo_pool, pa);
+    if (extent && extent->tag < kBos) g->bo[extent->tag].mapped += size;
 }
 
 bool as_command(uint32_t as, uint32_t command) noexcept {
@@ -90,6 +91,7 @@ bool client_maps(const Bo &bo) noexcept {
 /* The caller has made sure that no address space maps it any more. */
 void bo_free(Bo &bo) noexcept {
     if (bo.import != 0u) {
+        if (g->import[bo.import - 1u].surface.borrowed) g->borrowed -= bo.size;
         surface_close(g->import[bo.import - 1u].surface);
         g->import[bo.import - 1u] = {};
     } else {
@@ -112,7 +114,7 @@ uint32_t bo_free_entry() noexcept {
 
 /* Cleared, except for `first_word`. Returns the handle, 0 when there is no memory. */
 uint32_t bo_alloc(uintptr_t owner, uint64_t size, uint64_t first_word) noexcept {
-    if (size == 0u || size > g_bo_pool.end - g_bo_pool.base) return 0u;
+    if (size == 0u || size > pool_size(g_bo_pool)) return 0u;
     size = round_up(size, kUserPage);
     const uint32_t i = bo_free_entry();
     if (i == kBos) return 0u;
@@ -315,9 +317,11 @@ void report_memory(uint64_t asked) noexcept {
     static uint64_t told;
     if (told != 0u && now_usec() - told < 5000000u) return;
     told = now_usec();
-    klog("[MALUM-MALI] no memory for %llu KiB: %llu of %llu MiB free in %u pieces, %u closed buffers\n",
-         asked >> 10, pool_free(g_bo_pool) >> 20, (g_bo_pool.end - g_bo_pool.base) >> 20, g_bo_pool.count,
-         g->closed);
+    klog("[MALUM-MALI] no memory for %llu KiB: %llu of %llu MiB free in %u pieces, %u closed buffers; %llu "
+         "of %llu "
+         "MiB borrowed from macOS\n",
+         asked >> 10, pool_free(g_bo_pool) >> 20, pool_size(g_bo_pool) >> 20, g_bo_pool.count, g->closed,
+         g->borrowed >> 20, g->borrow_most >> 20);
     for (const Vm &vm : g->vm) {
         uint64_t buffers = 0u, closed = 0u, heaps = 0u;
         uint32_t count = 0u;
@@ -344,7 +348,7 @@ bool may_have(uintptr_t owner, uint64_t size) noexcept {
     uint64_t has = 0u;
     for (const Bo &bo : g->bo)
         if (bo.owner == owner && bo.import == 0u) has += bo.size;
-    return has < (g_bo_pool.end - g_bo_pool.base) / 4u;
+    return has < pool_size(g_bo_pool) / 4u;
 }
 
 } // namespace malum::mali

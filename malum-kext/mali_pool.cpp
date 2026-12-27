@@ -4,7 +4,7 @@
 namespace malum::mali {
 
 bool pool_init(Pool &pool, uint64_t base, uint64_t end, uint32_t pieces) noexcept {
-    pool = {base, end, static_cast<Extent *>(kpi_IOMallocData(pieces * sizeof(Extent))), 0u, pieces};
+    pool = {base, end, 0u, static_cast<Extent *>(kpi_IOMallocData(pieces * sizeof(Extent))), 0u, pieces};
     return pool.used != nullptr;
 }
 
@@ -24,6 +24,15 @@ uint64_t pool_take(Pool &pool, uint64_t size, uint64_t align, uint32_t tag) noex
         return at;
     }
     return 0u;
+}
+
+bool pool_reserve(Pool &pool, uint64_t pa, uint64_t size, uint32_t tag) noexcept {
+    if (pool.count != 0u || pool.capacity == 0u || size == 0u || pa < pool.base || pa >= pool.end ||
+        size > pool.end - pa)
+        return false;
+    pool.used[pool.count++] = {pa, size, tag};
+    pool.reserved = size;
+    return true;
 }
 
 Extent *pool_find(Pool &pool, uint64_t pa) noexcept {

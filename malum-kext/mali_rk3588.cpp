@@ -473,7 +473,8 @@ template <typename T, uint32_t N> T *entry_for(T (&table)[N], uintptr_t owner, u
 bool forget_imports(uint32_t vm, uint64_t va, uint64_t size) noexcept {
     constexpr bool kCheckThenDo[] = {true, false};
     for (bool check : kCheckThenDo)
-        for (const Import &import : g->import) {
+        for (uint32_t i = 0u; i < g->imports; ++i) {
+            const Import &import = g->import[i];
             if (import.bo == 0u || import.vm != vm) continue;
             Bo &bo = g->bo[import.bo - 1u];
             if (bo.mapped == 0u || import.va >= va + size || import.va + bo.size <= va) continue;
@@ -536,6 +537,7 @@ IOReturn import_memory(uintptr_t owner, Surface &surface, mali_bo &out) noexcept
         surface_close(surface);
         return kIOReturnNoMemory;
     }
+    if (import >= g->imports) g->imports = import + 1u;
     g->import[import] = {surface, i + 1u, 0u, 0u};
     g->bo[i] = {owner, 0u, surface.size, 0u, surface.memory, false, import + 1u};
     out = {i + 1u, 0u, surface.size};
@@ -572,6 +574,7 @@ IOReturn dev_query(mali_dev_info &info) noexcept {
     info.shader_present = pair(kShaderPresent);
     info.l2_present = pair(kL2Present);
     info.tiler_present = pair(kTilerPresent);
+    info.memory = pool_size(g_bo_pool) + g->borrow_most;
     info.csg_slot_count = control->groups;
     info.cs_slot_count = slot.control->streams;
     info.cs_reg_count = (stream.control->features & 0xffu) + 1u;
@@ -618,18 +621,34 @@ IOReturn vm_destroy(uintptr_t owner, uint32_t handle) noexcept {
 }
 
 IOReturn bo_create(uintptr_t owner, mali_bo &args) noexcept {
-    const platform::ScopedIoLock lock(g_lock);
-    args.handle = may_have(owner, args.size) ? bo_alloc(owner, args.size, 0u) : 0u;
-    if (args.handle == 0u) {
-        sweep();
-        args.handle = may_have(owner, args.size) ? bo_alloc(owner, args.size, 0u) : 0u;
+    const uint64_t size = round_up(args.size, kUserPage);
+    if (args.size == 0u || size < args.size) return kIOReturnBadArgument;
+    {
+        const platform::ScopedIoLock lock(g_lock);
+        args.handle = may_have(owner, size) ? bo_alloc(owner, size, 0u) : 0u;
+        if (args.handle == 0u) {
+            sweep();
+            args.handle = may_have(owner, size) ? bo_alloc(owner, size, 0u) : 0u;
+        }
+        args.size = size;
+        if (args.handle != 0u) return kIOReturnSuccess;
+        if (size > g->borrow_most || g->borrowed > g->borrow_most - size) {
+            report_memory(size);
+            return kIOReturnNoMemory;
+        }
+        g->borrowed += size;
     }
-    if (args.handle == 0u) {
-        if (args.size - 1u < g_bo_pool.end - g_bo_pool.base) report_memory(args.size);
-        return kIOReturnNoMemory;
+    /* without the lock: macOS may have to page something out first */
+    Surface surface{};
+    const IOReturn result = memory_borrow(size, (args.flags & MALI_BO_CACHED) != 0u, surface)
+                                ? import_memory(owner, surface, args)
+                                : kIOReturnNoMemory;
+    if (result != kIOReturnSuccess) {
+        const platform::ScopedIoLock lock(g_lock);
+        g->borrowed -= size;
+        report_memory(size);
     }
-    args.size = g->bo[args.handle - 1u].size;
-    return kIOReturnSuccess;
+    return result;
 }
 
 IOReturn bo_import(uintptr_t owner, const mali_bo_import &args, mali_bo &out) noexcept {
@@ -730,8 +749,8 @@ IOReturn group_create(uintptr_t owner, const mali_group_create &args, bool privi
         for (const Bo &bo : g->bo)
             if (bo.owner != 0u && bo.import == 0u) used += bo.size;
         klog("[MALUM-MALI] %u of %u groups, %llu of %llu MiB for buffers; %u + %u KiB to put a group aside\n",
-             handle, kGroups, used >> 20, (g_bo_pool.end - g_bo_pool.base) >> 20,
-             view.control->suspend_size >> 10, view.control->protected_suspend_size >> 10);
+             handle, kGroups, used >> 20, pool_size(g_bo_pool) >> 20, view.control->suspend_size >> 10,
+             view.control->protected_suspend_size >> 10);
     }
     return kIOReturnSuccess;
 }
@@ -963,12 +982,12 @@ void release_owner(uintptr_t owner) noexcept {
         if (bo.owner == owner) bo_close(bo);
 }
 
-bool start(uint64_t memory, uint64_t pool, uint64_t pool_size, uint32_t mhz) noexcept {
-    if (memory % kBlock != 0u || memory + kMemorySize > 0xe0000000ULL || pool % kBlock != 0u ||
-        pool_size < kBlock || pool_size > 1ULL << 36 || pool >= 1ULL << 40 ||
-        !g_kernel.map(memory, kMemorySize)) {
-        klog("[MALUM-MALI] malum_mali_mem=0x%llx, malum_mali_pool=0x%llx + 0x%llx: not usable\n", memory,
-             pool, pool_size);
+bool start(uint64_t firmware, const Memory &memory, uint32_t mhz) noexcept {
+    if (firmware % kBlock != 0u || firmware + kMemorySize > 0xe0000000ULL || memory.base % kBlock != 0u ||
+        memory.size < kBlock || memory.size > 1ULL << 36 || memory.base >= 1ULL << 40 ||
+        !g_kernel.map(firmware, kMemorySize)) {
+        klog("[MALUM-MALI] malum_mali_mem=0x%llx, malum_mali_pool=0x%llx + 0x%llx: not usable\n", firmware,
+             memory.base, memory.size);
         return false;
     }
     /* The bootloader wrote here through its caches. */
@@ -977,11 +996,15 @@ bool start(uint64_t memory, uint64_t pool, uint64_t pool_size, uint32_t mhz) noe
     g = static_cast<State *>(kpi_IOMallocData(sizeof(State)));
     /* neither list is full before its memory or the table of buffers is */
     if (!g_lock || !g ||
-        !pool_init(g_kernel_pool, memory + kFirmwareMax, memory + kMemorySize,
+        !pool_init(g_kernel_pool, firmware + kFirmwareMax, firmware + kMemorySize,
                    static_cast<uint32_t>((kMemorySize - kFirmwareMax) / kPage)) ||
-        !pool_init(g_bo_pool, pool, pool + pool_size, kBos))
+        !pool_init(g_bo_pool, memory.base, memory.base + memory.size, kBos + 1u) ||
+        (memory.gap_size != 0u && !pool_reserve(g_bo_pool, memory.gap, memory.gap_size, kBos)))
         return false;
     kpi_bzero(g, sizeof(State));
+    g->borrow_most = memory.borrow;
+    klog("[MALUM-MALI] %llu MiB for buffers, and as much as %llu MiB of macOS's\n",
+         pool_size(g_bo_pool) >> 20, memory.borrow >> 20);
     if (!power_on(mhz)) {
         klog("[MALUM-MALI] the GPU did not come on\n");
         return false;

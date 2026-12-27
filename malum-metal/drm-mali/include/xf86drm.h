@@ -20,6 +20,7 @@ void malum_drm_surface_owner(uint32_t pid);
 uint64_t malum_drm_surface_size(uint32_t handle);
 /* The bytes of all buffers this process has now, without imported ones */
 uint64_t malum_drm_allocated(void);
+uint64_t malum_drm_memory(void);
 
 /* `call` is called before each piece of work goes to the GPU, on the thread that submits it. */
 void malum_drm_before_submit(void (*call)(void));

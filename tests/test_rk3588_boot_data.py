@@ -36,15 +36,25 @@ class Layout(unittest.TestCase):
                 rk.check_layout(size, 0, [], shift)
 
     def test_gpu_pool_is_outside_the_kernels_memory(self):
-        for want in (0x4000_0000, 0x7000_1234, 0x8000_0000):
-            args = dict(a.split("=") for a in rk.gpu_pool_args(want).split())
-            base, size = int(args["malum_mali_pool"], 0), int(args["malum_mali_pool_size"], 0)
-            self.assertEqual((base % rk.GPU_BLOCK, size), (0, want // rk.GPU_BLOCK * rk.GPU_BLOCK))
-            self.assertLessEqual(base + size, min(rk.DRAM_LOW_END, rk.MALUM_LOW + rk.HIGH_SHIFT))
-            self.assertGreaterEqual(base, 0x6100_0000 + (64 << 20))
-        for bad in (0, rk.GPU_BLOCK - 1, 0x8000_0000 + rk.GPU_BLOCK):
-            with self.assertRaises(rk.LayoutError):
-                rk.gpu_pool_args(bad)
+        block = rk.GPU_BLOCK
+        for want in (0x4000_0000, 0x7000_1234, 0x8000_0000, 0x8000_0000 + block, 0xA000_0000, rk.GPU_MEMORY):
+            with self.subTest(want=hex(want)):
+                args = {k: int(v, 0) for k, v in (a.split("=") for a in rk.gpu_pool_args(want, 0x4000_0000).split())}
+                base, size = args["malum_mali_pool"], args["malum_mali_pool_size"]
+                gap, gap_size = args.get("malum_mali_gap", 0), args.get("malum_mali_gap_size", 0)
+                self.assertEqual((base % block, size - gap_size), (0, want // block * block))
+                self.assertLessEqual(base + size, min(rk.DRAM_LOW_END, rk.MALUM_LOW + rk.HIGH_SHIFT))
+                self.assertGreaterEqual(base, 0x0940_0000)  # what Rockchip's firmware may keep
+                self.assertEqual(args["malum_mali_borrow"], 0x4000_0000)
+                if gap_size:  # the memory of the other drivers (orangepi_5_plus.sh)
+                    self.assertLess(base, gap)
+                    self.assertLessEqual(gap, 0x5040_0000)
+                    self.assertGreaterEqual(gap + gap_size, 0x6500_0000 + (48 << 20))
+                else:
+                    self.assertGreaterEqual(base, 0x6500_0000 + (48 << 20))
+        for bad in ((0,), (block - 1,), (rk.GPU_MEMORY + block,), (block, -1), (block, rk.HIGH_MEM_SIZE)):
+            with self.subTest(bad=bad), self.assertRaises(rk.LayoutError):
+                rk.gpu_pool_args(*bad)
 
     def test_high_memory_moves_every_physical_address(self):
         low, high = (rk.build_boot_args(1000, rk.MEM_SIZE, RD_LEN, "", s) for s in (0, rk.HIGH_SHIFT))

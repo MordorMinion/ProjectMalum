@@ -78,7 +78,7 @@ struct Place {
 
 /* The hardware has 8 address spaces, of which the MCU has one, and the firmware 8 slots for groups. Programs may have more:
  * who needs one takes that of a group that is idle, whose state the firmware saves. */
-constexpr uint32_t kBos = 32768u, kVms = 136u, kGroups = 128u, kHeaps = 136u, kImports = 2048u;
+constexpr uint32_t kBos = 32768u, kVms = 136u, kGroups = 128u, kHeaps = 136u, kImports = 16384u;
 constexpr uint32_t kSpaces = 8u, kSlots = 8u;
 constexpr uint64_t kSpare =
     256u << 20; /* of the memory for buffers: not for heaps that grow, see may_have() */
@@ -89,12 +89,14 @@ struct State {
     Vm vm[kVms]; /* 0 is the MCU's */
     Heap heap[kHeaps];
     Group group[kGroups];
-    Place place[kGroups];    /* by the group's index */
-    uint32_t space[kSpaces]; /* the Vm that has it, 0: free */
-    uint32_t slot[kSlots];   /* 1 + the Group that has it, 0: free */
-    uint32_t stuck_slots;    /* the firmware did not give these back */
-    uint32_t closed;         /* how many buffers wait for sweep() */
-    uint32_t next_bo;        /* where to look for a free entry first */
+    Place place[kGroups];           /* by the group's index */
+    uint32_t space[kSpaces];        /* the Vm that has it, 0: free */
+    uint32_t slot[kSlots];          /* 1 + the Group that has it, 0: free */
+    uint32_t stuck_slots;           /* the firmware did not give these back */
+    uint32_t closed;                /* how many buffers wait for sweep() */
+    uint32_t next_bo;               /* where to look for a free entry first */
+    uint32_t imports;               /* after the last entry of `import` that was ever used */
+    uint64_t borrowed, borrow_most; /* bytes of macOS's memory in buffers, and how many there may be */
     uint64_t clock;
 };
 

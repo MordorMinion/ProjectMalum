@@ -312,7 +312,9 @@ def main(argv: list[str] | None = None) -> int:
                     help=f"16 GB boards: run the kernel from the DRAM above 4 GiB, with "
                          f"{rk.HIGH_MEM_SIZE / 2**30:.1f} instead of {rk.MEM_SIZE / 2**30:.1f} GiB of memory")
     ap.add_argument("--gpu-memory", type=lambda s: int(s, 0), default=0, metavar="BYTES",
-                    help="with --high-memory: this much of the DRAM below 4 GiB for the Mali's buffers")
+                    help=f"with --high-memory: this much of the DRAM below 4 GiB for the Mali's buffers, at most {rk.GPU_MEMORY:#x}")
+    ap.add_argument("--gpu-borrow", type=lambda s: int(s, 0), default=0, metavar="BYTES",
+                    help="with --gpu-memory: when that is used up, the Mali's buffers can take this much of macOS's memory")
     ap.add_argument("--apple-usb", type=Path, metavar="FILE",
                     help="apple_usb.json of build_malum_kext.py --apple-usb: the USB 3 controllers of malum_xhci_bar and "
                          "malum_xhci_bar2 go to Apple's USB stack (sets malum_usb=apple; needs malum_usb_dma)")
@@ -361,7 +363,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.gpu_memory:
             if not args.high_memory:
                 raise rk.LayoutError("--gpu-memory needs --high-memory")
-            args.extra_args += " " + rk.gpu_pool_args(args.gpu_memory)
+            args.extra_args += " " + rk.gpu_pool_args(args.gpu_memory, args.gpu_borrow)
         if args.apple_usb:
             args.extra_args += " malum_usb=apple"
         tc_blob = (system_root.build_trustcache(args.system_root, args.trust_tool) if args.system_root

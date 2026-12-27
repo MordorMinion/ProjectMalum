@@ -48,8 +48,12 @@ HIGH_SHIFT, HIGH_END = 0xC000_0000, 0x3_FC00_0000
 HIGH_MEM_SIZE = 0x2_F800_0000  # PHYS_BASE + HIGH_SHIFT .. 0x3faf04000
 PAGE_BYTES = 0x4000
 GPU_BLOCK = 0x20_0000
-# Between the GPU's firmware (malum_mali_mem=0x61000000, 64 MiB) and what the bootloader keeps at the end of bank 0
-GPU_POOL, GPU_POOL_END = 0x6800_0000, 0xE800_0000
+# What is left for the GPU's buffers of the DRAM below 4 GiB: from after the memory that Rockchip's firmware may have closed
+# (its OP-TEE lies at 0x08400000 to 0x09400000) to what the bootloader keeps at the end of bank 0, but for the gap where other
+# drivers have theirs (malum_audio_dma to the end of malum_vop_fb, orangepi_5_plus.sh).
+GPU_POOL, GPU_POOL_END = 0x0A00_0000, 0xE800_0000
+GPU_GAP, GPU_GAP_END = 0x5000_0000, 0x6800_0000
+GPU_MEMORY = GPU_POOL_END - GPU_POOL - (GPU_GAP_END - GPU_GAP)
 DROP_ARM_IO = ("pcie", "aes", "avp-ctrr", "avp-rtc", "avp-sealed-registers", "gfx", "pl061-buttons", "pvpanic",
                "iosurface-mapper", "pl031-rtc")  # malum_pack.py's list
 # The RK3588 has no PL031. Without an RTC the kernel boots, but waits about 60 s for one and starts its
@@ -90,13 +94,21 @@ def check_layout(mem_size: int, rd_len: int, reserved: list[tuple[int, int]], pa
                               f"{MALUM_LOW + pa_shift:#x}..{mem_end:#x}")
 
 
-def gpu_pool_args(gpu_size: int) -> str:
+def gpu_pool_args(gpu_size: int, borrow: int = 0) -> str:
     """Boot-args for the memory of the GPU's buffers (mali_rk3588.cpp), with --high-memory: DRAM below 4 GiB, which macOS does
-    not have. low_memory.py lets macOS map it write-combined."""
+    not have, and as much as `borrow` bytes of macOS's when that is used up. low_memory.py lets macOS map the former
+    write-combined."""
     size = gpu_size // GPU_BLOCK * GPU_BLOCK
-    if not 0 < size <= GPU_POOL_END - GPU_POOL:
+    if not 0 < size <= GPU_MEMORY:
         raise LayoutError(f"{gpu_size:#x} bytes for the GPU do not fit in {GPU_POOL:#x}..{GPU_POOL_END:#x}")
-    return f"malum_mali_pool={GPU_POOL:#x} malum_mali_pool_size={size:#x}"
+    if not 0 <= borrow <= HIGH_MEM_SIZE * 3 // 4:
+        raise LayoutError(f"the GPU cannot borrow {borrow:#x} bytes of {HIGH_MEM_SIZE:#x}")
+    above = min(size, GPU_POOL_END - GPU_GAP_END)
+    base = GPU_GAP_END if above == size else GPU_GAP - (size - above)
+    args = f"malum_mali_pool={base:#x} malum_mali_pool_size={GPU_GAP_END + above - base:#x} malum_mali_borrow={borrow:#x}"
+    if base < GPU_GAP:
+        args += f" malum_mali_gap={GPU_GAP:#x} malum_mali_gap_size={GPU_GAP_END - GPU_GAP:#x}"
+    return args
 
 
 def _drop(dt: DeviceTree, path: str) -> None:

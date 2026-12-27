@@ -29,7 +29,7 @@ macOS 27.2.1 starts from an NVMe SSD to the desktop on an Orange Pi 5 Plus with 
 **Works**
 
 - The desktop, drawn by the Mali-G610 through a Metal driver of this project's; Metal and OpenGL for programs and games
-- 7 of the 8 processor cores, 11.9 GB of memory for macOS and up to 2 GB for the GPU
+- 7 of the 8 processor cores, 11.9 GB of memory for macOS and 3.1 GB for the GPU, which borrows up to 6 GB more from macOS when it needs them
 - NVMe SSD, network at 1 Gbit/s, keyboard, mouse and storage on the USB 3 ports, one HDMI output with sound
 - 1080p video at 60 pictures a second, decoded by the processor
 
@@ -61,7 +61,6 @@ measured](docs/rk3588/performance.md)):
 ### To do
 
 - Find out why games are slower in macOS than in Linux
-- Share the memory between processor and GPU as they need it
 - Start without an SD card, with the whole system on the M.2 drive
 - The Radxa Rock 5B+, the second HDMI output, video decoding in hardware and the NPU
 

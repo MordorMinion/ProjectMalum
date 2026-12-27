@@ -6,7 +6,8 @@ namespace malum::mali {
 
 namespace {
 
-constexpr uint64_t kPage = 0x1000u, kMaxSize = 256ULL << 20;
+constexpr uint64_t kPage = 0x1000u, kMaxSize = 256ULL << 20, kMaxBorrowed = 1ULL << 30;
+constexpr size_t kBorrowedPage = 0x4000u;
 
 IOSurfaceRoot *surface_root() noexcept {
     static IOSurfaceRoot *root = nullptr; /* two callers at once find the same one */
@@ -37,6 +38,25 @@ bool surface_piece(const Surface &surface, uint64_t offset, uint64_t &pa, uint64
     return pa != 0u && size != 0u && (pa | size) % kPage == 0u;
 }
 
+namespace {
+
+/* Keep the pages in place; false, and all is given back, unless they can all be mapped. */
+bool wire(Surface &memory, IODirection direction) noexcept {
+    if (kpi_IOGeneralMemoryDescriptor_prepare(memory.memory, direction) != kIOReturnSuccess) {
+        kpi_OSObject_release(reinterpret_cast<const OSObject *>(memory.memory));
+        memory = {};
+        return false;
+    }
+    uint64_t offset = 0u, pa = 0u, piece = 0u;
+    while (offset < memory.size && surface_piece(memory, offset, pa, piece))
+        offset += piece;
+    if (offset == memory.size) return true;
+    surface_close(memory);
+    return false;
+}
+
+} // namespace
+
 bool surface_open(uint32_t id, uint32_t pid, Surface &out) noexcept {
     IOSurfaceRoot *root = surface_root();
     void *process = root ? kpi_proc_find(static_cast<int32_t>(pid)) : nullptr;
@@ -44,7 +64,7 @@ bool surface_open(uint32_t id, uint32_t pid, Surface &out) noexcept {
     IOSurface *surface = kpi_IOSurfaceRoot_lookupSurface(root, id, kpi_proc_task(process));
     (void)kpi_proc_rele(process);
     if (!surface) return false;
-    out = {surface, kpi_IOSurface_getMemoryDescriptor(surface), 0u, false};
+    out = {surface, kpi_IOSurface_getMemoryDescriptor(surface), 0u, false, false};
     if (out.memory) out.size = kpi_IOMemoryDescriptor_getLength(out.memory);
     if (out.size == 0u || out.size % kPage != 0u || out.size > kMaxSize ||
         kpi_IOGeneralMemoryDescriptor_prepare(out.memory, kIODirectionInOut) != kIOReturnSuccess) {
@@ -65,16 +85,23 @@ bool memory_open(uint64_t address, uint64_t size, bool read_only, Surface &out) 
     if (size == 0u || size > kMaxSize || (address | size) % kProgramPage != 0u || address + size < address)
         return false;
     out = {nullptr, kpi_IOMemoryDescriptor_withAddressRange(address, size, direction, kpi_current_task()),
-           size, read_only};
+           size, read_only, false};
     if (!out.memory) return false;
-    if (kpi_IOGeneralMemoryDescriptor_prepare(out.memory, direction) != kIOReturnSuccess) {
-        kpi_OSObject_release(reinterpret_cast<const OSObject *>(out.memory));
-        return false;
-    }
-    uint64_t offset = 0u, pa = 0u, piece = 0u;
-    while (offset < size && surface_piece(out, offset, pa, piece))
-        offset += piece;
-    if (offset == size) return true;
+    return wire(out, direction);
+}
+
+bool memory_borrow(uint64_t size, bool cached, Surface &out) noexcept {
+    /* IOBufferMemoryDescriptor.h: kIOMemoryPageable, kIOMemoryKernelUserShared. Pageable memory is not the kernel's own, of
+     * which there is little, and prepare() keeps it in place. Without a task it is not mapped anywhere yet. */
+    constexpr IOOptionBits kPageable = 0x20u, kShared = 0x10000u, kWriteCombined = 0x400u;
+    if (size == 0u || size > kMaxBorrowed) return false;
+    out = {nullptr,
+           reinterpret_cast<IOMemoryDescriptor *>(kpi_IOBufferMemoryDescriptor_inTaskWithOptions(
+               nullptr, kIODirectionInOut | kPageable | kShared | (cached ? 0u : kWriteCombined), size,
+               kBorrowedPage)),
+           size, false, true};
+    if (!out.memory || !wire(out, kIODirectionInOut)) return false;
+    if (!cached || clean_caches(out)) return true;
     surface_close(out);
     return false;
 }
