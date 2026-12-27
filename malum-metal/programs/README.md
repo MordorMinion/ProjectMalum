@@ -83,6 +83,7 @@ They run on the board, after the driver was installed or with `MALUM_PROGRAM_DRI
 | `series` | Dispatches that read what the one before has written, any number of threads in a group, and what 2000 small ones cost |
 | `fault` | What comes after a fault of the GPU, also when there is no memory just then: with `MALUM_GPU_LIMIT=67108864` |
 | `depthonly` | Pipelines without a fragment function write depth and stencil, as for shadows; the stencil of a texture that has both, read through a view |
+| `unstored` | A colour attachment that is not stored holds sums above 1 and below 0 until the pass ends, as SwiftUI's text needs it |
 | `samples` | `get_sample_position` against what edges cover, and a fragment function that runs for each sample |
 | `arrays` | Arrays of textures, samplers and buffers in an argument buffer, where each thread takes another one |
 | `nomem` | Everything is made and used without memory, and has to work when there is some again: with `MALUM_GPU_LIMIT=100663296` |

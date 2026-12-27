@@ -1,0 +1,23 @@
+Patch to Mesa dba445e0f6bb2e3c8b271dbe20f0bb782d1b920c (MIT) for ../../rwa/build_rwa_software.sh with MALI_TOOLS. Apply with
+`patch -p1` in the Mesa source, after 0012.
+
+Why: Mesa described a colour attachment that is not stored as R8G8B8A8, whatever its format. But the pass still draws into it and may
+read it, so the tile buffer has to hold what the format holds. SwiftUI adds up in an RG16Float attachment how much of a pixel a
+letter covers, and text was missing. ../../programs/tests/unstored.m shows it.
+
+--- a/src/panfrost/lib/pan_desc.c
++++ b/src/panfrost/lib/pan_desc.c
+@@ -1111,6 +1111,13 @@
+          cfg.clear = rt_clear(&fb->rts[idx]);
+          cfg.dithering_enable = true;
+          cfg.internal_format = MALI_COLOR_BUFFER_INTERNAL_FORMAT_R8G8B8A8;
++         /* It is still drawn into and may be read within the pass, so the
++          * tile buffer has to hold what its format holds. */
++         if (rt && !pan_format_is_yuv(rt->format)) {
++            uint32_t writeback, swizzle;
++            get_rt_formats(rt->format, &writeback, &cfg.internal_format,
++                           &swizzle);
++         }
+ #if PAN_ARCH >= 7
+          cfg.writeback_block_format = MALI_BLOCK_FORMAT_TILED_U_INTERLEAVED;
+ #endif
