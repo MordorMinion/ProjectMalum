@@ -20,6 +20,11 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
   - [ ] How many GPU cycles a picture takes in macOS, for the game and for WindowServer's drawing
   - [ ] What WindowServer and `malum_gpud` read and write for each picture: beside a game they slow memory by 20 % more than Weston
   - [ ] SuperTuxKart with OpenGL, 55 of 91: waits for the thread that translates OpenGL, as Doom 3 does
+- [ ] **Steam and games made for Apple silicon:** install Steam for macOS, sign in, and run some games that have an arm64 version. ⚑ The
+      owner has to sign in. To find out on the way: whether Steam itself starts (parts of it may still be for Intel processors, and
+      nothing for those runs here), and what each game asks of Metal.
+- [ ] **App Store:** sign in to an Apple Account and install programs from it, Pages and Numbers among them, which Apple offers nowhere
+      else. ⚑ The owner has to sign in. The App Store opens and shows its pages; whether Apple's servers accept this machine is not known.
 - [ ] **No SD card:** all that is needed lies on the SSD, and a UEFI in the SPI flash can start it ([HOWTO](HOWTO.md#without-a-card)). To do: the
       first start with the card pulled out ([hands-on.md](hands-on.md)), and then this project's own U-Boot in the SPI flash, which
       saves the UEFI's 10 s and is the way for boards that have nothing there.
@@ -61,12 +66,16 @@ one), clock chip, SD slot, first HDMI output, power chip RK806 with the GPU's su
       times a second. There is no setting for it (`BTAudioRoutingRequest isSupported` is a constant).
 - [ ] The first minute and a half after logging in is slow while macOS starts its services: Doom 3 has 49 pictures a second in the first
       half minute, 57 in the second, and its full 94 after that.
-- [ ] `fairplayd` and `nsattributedstringagent` crashed once each in 90 minutes with several restarts. Nothing visible came of it, and
-      the reason is not known.
+- [ ] **Music and TV do not open:** their icon jumps in the Dock and no window comes. They wait for `fairplayd`, Apple's copy protection,
+      which crashes at each request (193 times in half an hour). ProjectMalum leaves out its part in the kernel, which is the likely
+      reason. Copy protection is not planned, and nobody should work around it here.
+- [ ] LibreOffice Calc is slow to finish a cell, 0.2 s. It loads the pictures of its sidebar again each time and asks macOS about
+      every folder on the way there, 24 us for each question whether the user may read, write and open it.
 - [ ] Two programs that both need more than the GPU's largest tiler heap can lose jobs after 5 s ([drm-mali](../../malum-metal/drm-mali/README.md)).
 - [ ] The driver knows AppKit's finished OpenGL picture by an offset in macOS 26B131. In another version OpenGL programs wait for each
       picture again ([programs](../../malum-metal/programs/README.md)).
-- [ ] `test_install_cli` and `test_nvme_irq`, both from the original project, fail on a busy computer and pass on a quiet one.
+- [ ] `test_install_cli`, `test_nvme_irq` and `test_nvme_qemu`, all from the original project, can fail on a busy computer and pass on a
+      quiet one.
 
 ## Not there yet
 
