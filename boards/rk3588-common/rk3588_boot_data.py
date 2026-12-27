@@ -120,8 +120,9 @@ def _drop(dt: DeviceTree, path: str) -> None:
 
 
 # Interrupts (INTIDs, level-high) that the kext takes by the name of a node: lines of the PCIe controllers at 0xfe190000
-# and 0xfe180000 (INTx), and EHCI and OHCI of each USB 2 port. From Linux's rk3588-base.dtsi.
-INTERRUPTS = {"malum-eth0": (282,), "malum-eth1": (277,), "malum-usb2": (247, 248, 250, 251)}
+# and 0xfe180000 (INTx), EHCI and OHCI of each USB 2 port, and the video decoder's first core. From Linux's rk3588-base.dtsi.
+INTERRUPTS = {"malum-eth0": (282,), "malum-eth1": (277,), "malum-usb2": (247, 248, 250, 251),
+              "malum-vdec": (127,)}
 
 
 def add_interrupts(dt: DeviceTree) -> None:

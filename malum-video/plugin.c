@@ -29,6 +29,7 @@ struct waiting {
 struct surface {
     IOSurfaceID id;
     int handle;               /* 0: free */
+    uint32_t seed;            /* counts who has locked it for writing; as it was when the caches were clean */
     CVPixelBufferRef picture; /* while MPP may write to it or refer to it */
     uint64_t used;
 };
@@ -274,8 +275,9 @@ static void given_up(void *arg) {
 /* `picture` as a buffer of the decoder; takes over the caller's reference if it succeeds. */
 static bool lend(struct decoder *d, CVPixelBufferRef picture) {
     const int64_t place = place_of(d, picture);
-    if (place < 0 || !clean_caches(d, picture)) return false;
-    const IOSurfaceID id = IOSurfaceGetID(CVPixelBufferGetIOSurface(picture));
+    if (place < 0) return false;
+    IOSurfaceRef surface = CVPixelBufferGetIOSurface(picture);
+    const IOSurfaceID id = IOSurfaceGetID(surface);
     struct surface *s = NULL;
     for (int i = 0; i < SURFACES; i++) {
         struct surface *const it = &d->surface[i];
@@ -290,10 +292,13 @@ static bool lend(struct decoder *d, CVPixelBufferRef picture) {
     if (!s->handle || s->id != id) {
         if (s->handle) malum_video_release(s->handle);
         const int handle = malum_video_import(id, (uint32_t)place, d->stride * d->rows * 3 / 2, given_up, s);
-        s->handle = handle > 0 ? handle : 0;
+        s->handle = handle > 0 ? handle : 0; /* the kernel has cleaned the caches */
         s->id = id;
         if (!s->handle) return false;
+    } else if (IOSurfaceGetSeed(surface) != s->seed && !clean_caches(d, picture)) {
+        return false; /* A program has written to it: that must not land on the next picture. */
     }
+    s->seed = IOSurfaceGetSeed(surface);
     s->used = ++d->supplied;
     __atomic_store_n(&s->picture, picture, __ATOMIC_RELEASE);
     /* MPP wants more than 4:2:0 takes, for formats that do not come here. If the decoder used it, its IOMMU would say so. */
@@ -335,19 +340,21 @@ static void choose_layout(struct decoder *d, MppFrame frame) {
            d->direct ? "straight into macOS's pictures" : "copied");
 }
 
-/* The pixel buffer that the decoder wrote `buffer` to, still MPP's; NULL if it is one of MPP's own. */
-static CVPixelBufferRef lent(const struct decoder *d, MppBuffer buffer) {
+/* Where the decoder wrote `buffer` to, if that is not one of MPP's own; its picture is still MPP's. */
+static struct surface *lent(struct decoder *d, MppBuffer buffer) {
     const int handle = d->direct ? mpp_buffer_get_fd(buffer) : 0;
     for (int i = 0; handle > 0 && i < SURFACES; i++)
-        if (d->surface[i].handle == handle) return d->surface[i].picture;
+        if (d->surface[i].handle == handle) return d->surface[i].picture ? &d->surface[i] : NULL;
     return NULL;
 }
 
 /* The picture for the program, with a reference */
 static OSStatus finish(struct decoder *d, MppFrame frame, CVPixelBufferRef *out) {
     MppBuffer buffer = mpp_frame_get_buffer(frame);
-    CVPixelBufferRef there = lent(d, buffer);
+    struct surface *const s = lent(d, buffer);
+    CVPixelBufferRef there = s ? s->picture : NULL;
     if (there && !clean_caches(d, there)) return kVTVideoDecoderMalfunctionErr;
+    if (there) s->seed = IOSurfaceGetSeed(CVPixelBufferGetIOSurface(there));
     if (there && mpp_frame_get_offset_x(frame) == 0 && mpp_frame_get_offset_y(frame) == 0) {
         mpp_buffer_set_discard(buffer); /* the program has it from now on: not for MPP's next picture */
         *out = (CVPixelBufferRef)CFRetain(there);

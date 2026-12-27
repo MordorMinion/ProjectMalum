@@ -45,9 +45,12 @@ Processor time of the decoder's process per picture, with copying and without:
 
 | Film | Copied | Straight |
 |---|---|---|
-| H.264, 1920x1080 | 1.56 ms | 1.18 ms |
-| HEVC, 3840x2160 | 4.42 ms | 2.83 ms |
+| H.264, 1920x1080 | 1.56 ms | 0.94 ms |
+| HEVC, 3840x2160 | 4.42 ms | 2.20 ms |
 | HEVC with 10 bits, 3840x2160 | 5.9 ms | (copied) |
+
+A quarter of what is left goes into the caches: they are cleaned after each picture, since the decoder does not see them, and before it
+only if a program wrote to the surface in between, which its seed tells. `vttest -w` paints over each picture to try that.
 
 ## Limits
 
@@ -56,5 +59,5 @@ Processor time of the decoder's process per picture, with copying and without:
 - `kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder` is not answered for a session, `VTIsHardwareDecodeSupported()` is right.
 - With 8 bits the decoder writes straight into macOS's pictures. Copied are 10 bits, which have to be put into 16, films that are cropped
   at the left or the top, rows whose length CoreVideo does not have (854 pixels), and all after a change of size within a stream.
-- The driver asks the decoder every 150 us whether it is done, in place of its interrupt, and uses one of the chip's two cores.
+- The driver uses one of the chip's two cores.
 - Not tried: streams that change their size without a new format description, films above 3840x2160, sleep.

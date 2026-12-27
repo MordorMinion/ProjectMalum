@@ -3,6 +3,7 @@
 the stock 26B131 DeviceTree.vma2macosap.bin (skipped when that Apple input is absent)."""
 from __future__ import annotations
 
+import re
 import struct
 import sys
 import unittest
@@ -114,6 +115,15 @@ class DeviceTreeContents(unittest.TestCase):
         for prop in ("timebase-frequency", "fixed-frequency"):
             self.assertEqual(self.u64s(cpu0, prop), [24_000_000])
         self.assertEqual(self.dt.get("/device-tree", "clock-frequency"), struct.pack("<I", 24_000_000))
+
+    def test_interrupts_the_kext_asks_for(self):
+        """Each node that a driver names is there, with level-triggered lines of the GIC's shared interrupts."""
+        kext = Path(rk.__file__).resolve().parents[2] / "malum-kext"
+        named = set(re.findall(r'"/arm-io/(malum-[a-z0-9]+)"', "".join(f.read_text() for f in kext.glob("*rk3588.cpp"))))
+        self.assertIn("malum-vdec", named)
+        for name in named:
+            lines = struct.iter_unpack("<II", self.dt.get(f"/device-tree/arm-io/{name}", "interrupts"))
+            self.assertTrue(all(32 <= line < 512 and level == 1 for line, level in lines), name)
 
     def test_a76_cpus(self):
         dt = DeviceTree(rk.build_device_tree(self.stock, rk.ORANGEPI_5_PLUS, rk.MEM_SIZE, TC_LEN, RD_LEN, bytes(256),

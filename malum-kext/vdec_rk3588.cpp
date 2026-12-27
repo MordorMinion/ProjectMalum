@@ -5,6 +5,7 @@
  * Addresses, clocks and bits: RK3588 TRM, and the device tree and register names of Linux and of Rockchip's kernel. */
 
 #include "vdec_rk3588.hpp"
+#include "irq_kernel.hpp"
 #include "malum_platform.hpp"
 #include "mali_surface.hpp"
 #include "vdec_mmu.hpp"
@@ -47,6 +48,7 @@ constexpr uint32_t kEnablePaging = 0u, kEnableStall = 2u, kZap = 4u, kMmuReset =
 constexpr uint32_t kPaging = 1u << 0, kStalled = 1u << 2;
 constexpr uint32_t kRaw = 1u << 1, kReady = 1u << 2, kErrors = 0xf8u;
 constexpr uint32_t kLongestJobUs = 500000u;
+constexpr uint32_t kControl = 11u, kNoInterrupt = 1u << 4; /* a register of the job: "dec_irq_dis" */
 
 constexpr uint32_t kClients = 32u, kBuffers = 2048u;
 constexpr uint32_t kFirstAddress = 0x00100000u, kAddressEnd = 0xf0000000u, kAddressStep = 0x10000u;
@@ -73,6 +75,35 @@ MmioRegion g_core{}, g_pmu{}, g_cru{};
 platform::UncachedDmaRegion g_table_memory{};
 IOLock *g_lock = nullptr, *g_nap = nullptr;
 State *g = nullptr;
+
+DeviceInterrupt g_interrupt{};
+IOService *g_line = nullptr; /* there is an interrupt */
+bool g_alive = false;        /* the core has power: the handler may touch it */
+uint32_t g_ended = 0u;       /* the status of the job that ended, from the handler */
+uint32_t g_missed = 0u;
+
+/* While one of these is there, the handler does not run: disableInterrupt() waits for one that does. */
+class ScopedMask {
+  public:
+    ScopedMask() noexcept {
+        if (g_line) (void)kpi_IOService_disableInterrupt(g_line, 0);
+    }
+    ~ScopedMask() noexcept {
+        if (g_line) (void)kpi_IOService_enableInterrupt(g_line, 0);
+    }
+    ScopedMask(const ScopedMask &) = delete;
+    ScopedMask &operator=(const ScopedMask &) = delete;
+};
+
+/* In interrupt context. The line is high until the status is written, which also takes the status away. */
+void on_interrupt(OSObject *, void *, IOService *, int) noexcept {
+    if (!__atomic_load_n(&g_alive, __ATOMIC_ACQUIRE)) return;
+    const uint32_t status = g_core.rd32(kStatus);
+    g_core.wr32(kStatus, 0u);
+    dsb_sy();
+    if ((status & kRaw) != 0u) __atomic_store_n(&g_ended, status, __ATOMIC_RELEASE);
+    g_interrupt.signal();
+}
 
 bool domain_on(const Domain &domain) noexcept {
     const auto is_on = [&] {
@@ -106,7 +137,13 @@ bool power_on() noexcept {
     for (const Domain &domain : kDomains)
         if (!domain_on(domain)) return false;
     g->powered = true;
-    klog("[MALUM-VDEC] on, hardware 0x%x\n", g_core.rd32(kRegs));
+    g_core.wr32(kStatus, 0u);
+    __atomic_store_n(&g_alive, true, __ATOMIC_RELEASE);
+    /* Only now: before, a line that is high by chance could not be silenced. */
+    if (!g_line && g_interrupt.enable())
+        g_line = take_interrupt("/arm-io/malum-vdec", 0, on_interrupt, nullptr);
+    klog("[MALUM-VDEC] on, hardware 0x%x, %s\n", g_core.rd32(kRegs),
+         g_line ? "with an interrupt" : "without an interrupt");
     return true;
 }
 
@@ -114,6 +151,8 @@ bool power_on() noexcept {
  * and all of it in reset, and on again. A reset alone left the core without an answer to any job. */
 void reset() noexcept {
     const Domain &core = kDomains[2];
+    const ScopedMask mask;
+    __atomic_store_n(&g_alive, false, __ATOMIC_RELEASE);
     g_pmu.wr32(kPmuIdleReq, core.idle << 16 | core.idle);
     if (!wait_us_until(10000u, 10u,
                        [&] { return (g_pmu.rd32(kPmuIdleAck) & g_pmu.rd32(kPmuIdle) & core.idle) != 0u; }))
@@ -128,6 +167,8 @@ void reset() noexcept {
     udelay(10u);
     g->directory = 0u;
     g->powered = domain_on(core);
+    if (g->powered) g_core.wr32(kStatus, 0u);
+    __atomic_store_n(&g_alive, g->powered, __ATOMIC_RELEASE);
 }
 
 bool mmu_use(uint32_t directory) noexcept {
@@ -240,17 +281,39 @@ void client_gone(const void *owner) noexcept {
     *client = {};
 }
 
-/* A job takes some milliseconds. There is no interrupt yet: look, sleep a little, look again. */
+void short_nap() noexcept {
+    uint64_t nap = 0u;
+    kpi_nanoseconds_to_absolutetime(150000u, &nap);
+    const platform::ScopedIoLock lock(g_nap);
+    (void)kpi_IOLockSleepDeadline(g_nap, &g_nap, kpi_mach_absolute_time() + nap, 0u);
+}
+
+/* A job takes some milliseconds: sleep until the interrupt. Without one, look and sleep a little in turns; the same for good after
+ * kMissed jobs that ended without telling. */
 bool finished(uint32_t &status) noexcept {
+    constexpr uint32_t kLongNapUs = 20000u, kMissed = 3u;
     const uint64_t began = now_usec();
     for (;;) {
+        const uint32_t ticket = g_interrupt.ticket();
+        if ((status = __atomic_load_n(&g_ended, __ATOMIC_ACQUIRE)) != 0u) return true;
+        const bool late = now_usec() - began > kLongestJobUs;
+        const bool told = g_line && g_missed < kMissed;
+        if (!told) {
+            short_nap();
+        } else if (!late && g_interrupt.sleep(ticket, kLongNapUs)) {
+            g_missed = 0u;
+            continue;
+        }
+        /* Nobody told: look at the decoder, without the handler, which would take the status away. */
+        const ScopedMask mask;
+        if ((status = __atomic_load_n(&g_ended, __ATOMIC_ACQUIRE)) != 0u) return true;
         status = g_core.rd32(kStatus);
-        if ((status & kRaw) != 0u) return true;
-        if (now_usec() - began > kLongestJobUs) return false;
-        uint64_t nap = 0u;
-        kpi_nanoseconds_to_absolutetime(150000u, &nap);
-        const platform::ScopedIoLock lock(g_nap);
-        (void)kpi_IOLockSleepDeadline(g_nap, &g_nap, kpi_mach_absolute_time() + nap, 0u);
+        if ((status & kRaw) != 0u) {
+            g_core.wr32(kStatus, 0u);
+            if (told && ++g_missed == kMissed) klog("[MALUM-VDEC] no interrupts: looking instead\n");
+            return true;
+        }
+        if (late) return false;
     }
 }
 
@@ -271,7 +334,8 @@ IOReturn run(const void *owner, const vdec_job &job, vdec_result &result) noexce
         g_core.wr32(cache, 1u);
     for (uint32_t i = VDEC_FIRST; i < VDEC_REGISTERS; ++i)
         if (i != VDEC_START && (i < VDEC_STATUS || i >= VDEC_STATUS + VDEC_STATUS_COUNT))
-            g_core.wr32(kRegs + i * 4u, job.reg[i]);
+            g_core.wr32(kRegs + i * 4u, i == kControl ? job.reg[i] & ~kNoInterrupt : job.reg[i]);
+    __atomic_store_n(&g_ended, 0u, __ATOMIC_RELEASE);
     dsb_sy();
     const uint64_t began = now_usec();
     g_core.wr32(kRegs + VDEC_START * 4u, 1u);
@@ -279,8 +343,8 @@ IOReturn run(const void *owner, const vdec_job &job, vdec_result &result) noexce
     const bool done = finished(status);
     for (uint32_t i = 0u; i < VDEC_STATUS_COUNT; ++i)
         result.status[i] = g_core.rd32(kStatus + i * 4u);
+    result.status[0] = status; /* the handler has taken it */
     result.microseconds = static_cast<uint32_t>(now_usec() - began);
-    g_core.wr32(kStatus, 0u);
     if (done && (status & kReady) != 0u && (status & kErrors) == 0u) return kIOReturnSuccess;
     static uint32_t told;
     if (told < 40u) {
