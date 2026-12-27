@@ -57,7 +57,7 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
 - [ ] The SD card: writing (`malum_sd_rw=1`, not tried), cards put in or pulled out while macOS runs, DMA (reading keeps one core busy), UHS speeds
 - [ ] eMMC, Wi-Fi in the M.2 slot for it, the 40-pin header, speaker, infrared, power button, LED
 - [ ] The NPU, and the chip's decoder for AV1
-- [ ] Video: decode straight into macOS's pictures, wait for the decoder's interrupt, use its second core ([limits](../../malum-video/README.md#limits))
+- [ ] Video: 10 bits without the processor, wait for the decoder's interrupt, use its second core ([limits](../../malum-video/README.md#limits))
 - [ ] More than 340 MHz of pixel clock: 4K at 60 Hz
 - [ ] `install.sh` leaves out [malum_usb2d](../../malum-usb2/README.md), which the USB 2 ports need
 

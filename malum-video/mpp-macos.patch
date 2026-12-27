@@ -1,3 +1,35 @@
+diff --git a/mpp/codec/dec/h264/h264d_init.c b/mpp/codec/dec/h264/h264d_init.c
+index 7b4c187..52a2a78 100644
+--- a/mpp/codec/dec/h264/h264d_init.c
++++ b/mpp/codec/dec/h264/h264d_init.c
+@@ -463,6 +463,14 @@ static MPP_RET dpb_mark_malloc(H264dVideoCtx_t *p_Vid, H264_StorePic_t *dec_pic)
+             /* After cropped */
+             impl->width = p_Vid->width_after_crop;
+             impl->height = p_Vid->height_after_crop;
++            /* What is cropped at the left and the top, for 4:2:0 */
++            if (p_Vid->active_sps && p_Vid->active_sps->frame_cropping_flag) {
++                impl->offset_x = 2 * p_Vid->active_sps->frame_crop_left_offset;
++                impl->offset_y = 2 * (2 - p_Vid->active_sps->frame_mbs_only_flag) *
++                                 p_Vid->active_sps->frame_crop_top_offset;
++            } else {
++                impl->offset_x = impl->offset_y = 0;
++            }
+             impl->pts = p_Vid->p_Cur->last_pts;
+             impl->dts = p_Vid->p_Cur->last_dts;
+ 
+diff --git a/mpp/codec/dec/h265/h265d_dpb.c b/mpp/codec/dec/h265/h265d_dpb.c
+index ed5405c..1fd09de 100644
+--- a/mpp/codec/dec/h265/h265d_dpb.c
++++ b/mpp/codec/dec/h265/h265d_dpb.c
+@@ -106,6 +106,8 @@ static H265dFrame *h265d_frame_create(H265dPrs *p, RK_S32 poc, RK_U32 ref_only)
+             mpp_frame_set_fbc_hdr_stride(frame->frame, fbc_hdr_stride);
+         } else if (MPP_FRAME_FMT_IS_TILE(p->ctx->pix_fmt)) {
+         } else {
++            mpp_frame_set_offset_x(frame->frame, p->sps->output_window.left_offset);
++            mpp_frame_set_offset_y(frame->frame, p->sps->output_window.top_offset);
+             if ((ctx->cfg->base.enable_vproc & MPP_VPROC_MODE_DETECTION) &&
+                 ctx->width <= 1920 &&  ctx->height <= 1088)
+                 mpp_frame_set_mode(frame->frame, MPP_FRAME_FLAG_DEINTERLACED);
 diff --git a/osal/mpp_singleton.c b/osal/mpp_singleton.c
 index 57956df..57f6411 100644
 --- a/osal/mpp_singleton.c

@@ -33,7 +33,9 @@ enum { HANDLES = 2049 }; /* vdec_rk3588.cpp has 2048 */
 static struct {
     uint32_t address;
     size_t size;
-    void *memory; /* 0: imported */
+    void *memory;         /* 0: imported */
+    void (*free)(void *); /* of an imported one: MPP has no reference to it any more */
+    void *arg;
     bool cached;
 } g_buffer[HANDLES];
 
@@ -83,12 +85,21 @@ static int keep(const struct vdec_buffer *buffer, void *memory) {
     return (int)buffer->handle;
 }
 
-int malum_video_import(uint32_t surface, size_t *size) {
+int malum_video_import(uint32_t surface, uint32_t offset, size_t size, void (*free)(void *), void *arg) {
     const struct vdec_import import = {.surface = surface};
     struct vdec_buffer buffer;
     if (call(VDEC_BUFFER_IMPORT, &import, sizeof import, &buffer, sizeof buffer)) return -1;
-    *size = (size_t)buffer.size;
-    return keep(&buffer, NULL);
+    const int handle = keep(&buffer, NULL);
+    if (offset > buffer.size || size > buffer.size - offset) {
+        malum_video_release(handle);
+        return -1;
+    }
+    if (handle > 0) {
+        g_buffer[handle].address += offset;
+        g_buffer[handle].free = free;
+        g_buffer[handle].arg = arg;
+    }
+    return handle;
 }
 
 void malum_video_release(int handle) {
@@ -131,6 +142,12 @@ static MPP_RET memory_import(void *ctx, MppBufferInfo *info) {
     (void)ctx;
     return info->fd > 0 && info->fd < HANDLES && g_buffer[info->fd].size ? MPP_OK : MPP_ERR_VALUE;
 }
+static MPP_RET memory_release(void *ctx, MppBufferInfo *info) {
+    (void)ctx;
+    if (info->fd > 0 && info->fd < HANDLES && g_buffer[info->fd].free)
+        g_buffer[info->fd].free(g_buffer[info->fd].arg);
+    return MPP_OK;
+}
 static MPP_RET memory_nothing(void *ctx, MppBufferInfo *info) {
     (void)ctx, (void)info;
     return MPP_OK;
@@ -156,7 +173,7 @@ static MPP_RET memory_close(void *ctx) {
      .alloc = memory_alloc,                                                                                  \
      .free = memory_free,                                                                                    \
      .import = memory_import,                                                                                \
-     .release = memory_nothing,                                                                              \
+     .release = memory_release,                                                                              \
      .mmap = memory_nothing,                                                                                 \
      .flags = memory_flags}
 os_allocator allocator_dma_heap = MEMORY(MPP_BUFFER_TYPE_DMA_HEAP, "malum");

@@ -36,6 +36,13 @@ class VideoPlugin(unittest.TestCase):
         self.assertIn("dispatch_semaphore_create(0)", shim)
         self.assertIn('-I "$HERE/shim"', (VIDEO / "build_mpp.sh").read_text())
 
+    def test_mpp_tells_what_is_cropped_at_the_left_and_the_top(self) -> None:
+        """Without it such films are shown shifted. The board's tests decode one; this keeps the patch from losing it."""
+        patch = (VIDEO / "mpp-macos.patch").read_text()
+        for line in ("+                impl->offset_x = 2 * p_Vid->active_sps->frame_crop_left_offset;",
+                     "+            mpp_frame_set_offset_x(frame->frame, p->sps->output_window.left_offset);"):
+            self.assertIn(line, patch)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -28,7 +28,8 @@ signed.
 ## What was tested
 
 On the Orange Pi 5 Plus, each picture against ffmpeg's: H.264 with B pictures, interlaced, 640x360 to 1920x1080, sizes that are cropped;
-HEVC with 8 and 10 bits up to 3840x2160; VP9. All were the same bit for bit, also with four films at once. Damaged films (40 and 2000 wrong
+HEVC with 8 and 10 bits up to 3840x2160; VP9. All were the same bit for bit, also with four films at once. Films cropped at the left and the top are right, too. In Safari 246
+pictures that were shown again looked as the first time. Damaged films (40 and 2000 wrong
 bits) end without a crash and leave the decoder working. Pictures per second, the best of three runs of `vttest -q`:
 
 | Film | This decoder | macOS's software |
@@ -40,12 +41,20 @@ bits) end without a crash and leave the decoder working. Pictures per second, th
 | HEVC with 10 bits, 3840x2160, 25 Mbit/s | 143 | 69 |
 | VP9, 1280x720, 3 Mbit/s | 392 | has none |
 
+Processor time of the decoder's process per picture, with copying and without:
+
+| Film | Copied | Straight |
+|---|---|---|
+| H.264, 1920x1080 | 1.56 ms | 1.18 ms |
+| HEVC, 3840x2160 | 4.42 ms | 2.83 ms |
+| HEVC with 10 bits, 3840x2160 | 5.9 ms | (copied) |
+
 ## Limits
 
 - HEVC with 4:2:2 or 4:4:4 goes to macOS's software. H.264 with 10 bits, 4:2:2 or 4:4:4 does not play, with or without this. VP9 with 10
   bits does not play. AV1 is another decoder on the chip, which has no driver.
 - `kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder` is not answered for a session, `VTIsHardwareDecodeSupported()` is right.
-- Pictures are copied from MPP's memory into macOS's, 9 % of a core for 1080p at 60 pictures a second. The driver can decode into an
-  IOSurface (`VDEC_BUFFER_IMPORT`), but nothing uses that yet.
+- With 8 bits the decoder writes straight into macOS's pictures. Copied are 10 bits, which have to be put into 16, films that are cropped
+  at the left or the top, rows whose length CoreVideo does not have (854 pixels), and all after a change of size within a stream.
 - The driver asks the decoder every 150 us whether it is done, in place of its interrupt, and uses one of the chip's two cores.
 - Not tried: streams that change their size without a new format description, films above 3840x2160, sleep.
