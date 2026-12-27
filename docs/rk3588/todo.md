@@ -23,6 +23,9 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
 - [ ] **No SD card:** the whole system on the M.2 drive. The RK3588 cannot start from NVMe, so U-Boot has to go into the SPI flash.
 - [ ] **Radxa Rock 5B+**: addresses, supplies, HDMI port
 
+- [ ] **A check of what the desktop looks like** after each change of the GPU driver: login window, Dock and widgets against a picture that
+      was right. The clock and the widgets' text were missing for three commits while all tests passed.
+
 ## Known faults
 
 - [ ] **The video screen saver** starts after 20 minutes and keeps two to three cores busy, since there is no video decoder in
