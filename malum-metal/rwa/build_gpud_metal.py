@@ -381,6 +381,8 @@ size_t strlen(const char *s);
     subprocess.run([
         "clang", "-target", "arm64-apple-macos15.0", "-x", "objective-c",
         "-nostdinc", "-I", str(INC), "-I", str(SRC_M.parent), "-I", str(SRC_M.parents[1]), "-isystem", res_inc,
+        # For macOS clang means an M1, whose LDAPUR and STLUR the kernel would have to emulate on a Cortex-A76.
+        "-mcpu=cortex-a76",
         "-O2", "-Wunused-function", "-Wunused-variable", "-fno-stack-protector", "-fno-builtin",
         "-fobjc-runtime=macosx-15.0", "-fno-objc-arc",
         "-c", str(SRC_M), "-o", str(obj),

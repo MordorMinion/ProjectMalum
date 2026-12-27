@@ -58,7 +58,7 @@ LIBS=("${PAN[@]}" src/util/libmesa_util_simd.a src/compiler/air/libair.a src/gal
       src/compiler/libcompiler.a src/util/libmesa_util.a src/util/libxmlconfig.a src/util/blake3/libblake3.a
       src/c11/impl/libmesa_util_c11.a)
 # what Core Image asks the device's compiler
-"$CLANG" "${T[@]}" -O2 -std=gnu11 -Wall -I"$HERE" -I"$MESA_SRC/src/compiler/air" -I"$MESA_SRC/src" -I"$MESA_SRC/include" \
+"$CLANG" "${T[@]}" -O2 -mcpu=cortex-a76 -std=gnu11 -Wall -I"$HERE" -I"$MESA_SRC/src/compiler/air" -I"$MESA_SRC/src" -I"$MESA_SRC/include" \
     -c "$HERE/stitching.c" -o "$OUT/obj/stitching.o"
 {
     grep -o '\brwa_[a-z_0-9]*(' "$SRC/air_metal.h" | tr -d '('

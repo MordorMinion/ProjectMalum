@@ -31,20 +31,22 @@ index ed5405c..1fd09de 100644
                  ctx->width <= 1920 &&  ctx->height <= 1088)
                  mpp_frame_set_mode(frame->frame, MPP_FRAME_FLAG_DEINTERLACED);
 diff --git a/osal/mpp_singleton.c b/osal/mpp_singleton.c
-index 57956df..57f6411 100644
+index 57956df..32f1d83 100644
 --- a/osal/mpp_singleton.c
 +++ b/osal/mpp_singleton.c
-@@ -40,8 +40,8 @@ static void mpp_singleton_deinit(void)
+@@ -40,9 +40,9 @@ static void mpp_singleton_deinit(void)
      mpp_sgln_base_deinit(&mpp_sgln_base);
  }
  
 -__attribute__((constructor(65535)))
 -static void mpp_singleton_init(void)
-+/* macOS runs constructors in the order of the files, not of their numbers: malum_video_start() calls this after them. */
++/* macOS runs constructors in the order of the files, not of their numbers: malum_video_start() calls this after them. Nothing is
++ * tidied up at exit(): VTDecoderXPCService exits with decoders at work, whose threads then crashed. */
 +void mpp_singleton_init(void)
  {
-     atexit(mpp_singleton_deinit);
+-    atexit(mpp_singleton_deinit);
      mpp_sgln_base_run_init(&mpp_sgln_base);
+ }
 diff --git a/osal/mpp_soc.c b/osal/mpp_soc.c
 index c146e55..e8e6723 100644
 --- a/osal/mpp_soc.c

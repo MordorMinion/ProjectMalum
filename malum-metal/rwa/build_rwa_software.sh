@@ -44,7 +44,7 @@ WORK=$(cd "$WORK" && pwd)
 PY=$(command -v python3)
 for tool in cc c++ ar ranlib; do
     target=
-    case $tool in cc | c++) target='-target aarch64-macos.15.0' ;; esac
+    case $tool in cc | c++) target='-target aarch64-macos.15.0 -mcpu=cortex_a76' ;; esac # for macOS zig means an M1: STLUR would trap
     printf '#!/bin/sh\nexec %q -m ziglang %s %s "$@"\n' "$PY" "$tool" "$target" > "$WORK/bin/z$tool"
     chmod +x "$WORK/bin/z$tool"
 done

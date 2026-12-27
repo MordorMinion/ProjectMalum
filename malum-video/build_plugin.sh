@@ -15,7 +15,7 @@ BUNDLE=$WORK/MalumVideoDecoder.bundle TRUST=$WORK/trust
 rm -rf "$BUNDLE" "$TRUST"
 mkdir -p "$BUNDLE/Contents/MacOS" "$TRUST"
 cp "$HERE/Info.plist" "$BUNDLE/Contents/"
-"${CLANG:-clang}" -target arm64-apple-macos15.0 -isysroot "$MACOS_SDK" -fuse-ld=lld -Wl,-dead_strip -bundle -O2 -Wall -Wextra \
+"${CLANG:-clang}" -target arm64-apple-macos15.0 -isysroot "$MACOS_SDK" -fuse-ld=lld -Wl,-dead_strip -bundle -O2 -mcpu=cortex-a76 -Wall -Wextra \
     -Wno-unknown-attributes -fvisibility=hidden -I "$WORK/mpp/inc" -I "$WORK/mpp/osal/inc" -I "$HERE" "$HERE/plugin.c" \
     -Wl,-force_load,"$WORK/libmpp.a" -framework IOKit -framework CoreFoundation -framework CoreMedia -framework CoreVideo \
     -framework VideoToolbox -framework IOSurface -o "$TRUST/MalumVideoDecoder.arm64"

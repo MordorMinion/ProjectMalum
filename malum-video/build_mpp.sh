@@ -35,7 +35,7 @@ CLANG=${CLANG:-clang}
 compile() {
     local extra=()
     case $1 in osal/linux/*) extra=(-Dlinux) ;; esac
-    "$CLANG" -target arm64-apple-macos15.0 -isysroot "$MACOS_SDK" -O2 -fPIC -fvisibility=hidden -w -std=gnu11 -DHAVE_H264D=1 -DHAVE_H265D=1 -DHAVE_VP9D=1 \
+    "$CLANG" -target arm64-apple-macos15.0 -isysroot "$MACOS_SDK" -O2 -mcpu=cortex-a76 -fPIC -fvisibility=hidden -w -std=gnu11 -DHAVE_H264D=1 -DHAVE_H265D=1 -DHAVE_VP9D=1 \
         -I "$HERE/shim" -include "$HERE/shim/shim.h" -I "$HERE" \
         -Wno-incompatible-function-pointer-types -Wno-int-conversion "${INC[@]}" "${extra[@]}" -I "$HERE/../malum-kext" -c "$1" -o "$2"
 }
