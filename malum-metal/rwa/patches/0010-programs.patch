@@ -2977,7 +2977,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
 +      surface->first_layer = surface->last_layer = t->base_layer + (draw->color_layer ? draw->color_layer[i] : 0) + layer;
 +      fb.width = MIN2(fb.width, u_minify(t->shape.width, level));
 +      fb.height = MIN2(fb.height, u_minify(MAX2(t->shape.height, 1), level));
-+   }
+    }
 +   if (draw->depth) {
 +      const struct rwa_texture *t = draw->depth;
 +      fb.zsbuf.texture = t->res;
@@ -2986,7 +2986,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
 +      fb.zsbuf.first_layer = fb.zsbuf.last_layer = t->base_layer + draw->depth_layer + layer;
 +      fb.width = MIN2(fb.width, u_minify(t->shape.width, draw->depth_level));
 +      fb.height = MIN2(fb.height, u_minify(MAX2(t->shape.height, 1), draw->depth_level));
-    }
++   }
 +   return fb;
 +}
 +
@@ -3414,11 +3414,11 @@ Why: programs other than WindowServer draw with this library too (../../programs
 +   /* in no series then: panfrost cannot know what it depends on */
 +   const bool apart = compute->info.uses_addresses && is_panfrost(device->screen);
 +   const bool series = apart && panfrost_compute_series(pipe, false);
-    pipe->launch_grid(pipe, &grid);
++   pipe->launch_grid(pipe, &grid);
 +   if (series)
 +      panfrost_compute_series(pipe, true);
 +#else
-+   pipe->launch_grid(pipe, &grid);
+    pipe->launch_grid(pipe, &grid);
 +#endif
     /* (softpipe: a later draw sampling what this wrote reads its texture tile cache, flushed
      * here as after a draw) */
@@ -4194,17 +4194,18 @@ Why: programs other than WindowServer draw with this library too (../../programs
     memcpy(e->key, key, sizeof(key));
     info_copy(mem, &e->info, info);
     simple_mtx_unlock(&translation_lock);
-@@ -7364,6 +8893,9 @@
+@@ -7363,6 +8892,10 @@
+    bool generated_vertex;
  
     struct rwa_render_shape shape;
- 
++   bool reads_blend_color;
++
 +   /* where the vertex and the fragment stage are given the layer a draw is for (air_lower_layer), or -1 */
 +   int layer_ubo[2];
-+
+ 
     /* the fragment and (real) vertex texture slots and the samplers each stage declares
      * for itself, kept with the pipeline like rwa_compute's
-     */
-@@ -7399,6 +8931,12 @@
+@@ -7399,6 +8932,12 @@
        void *cso;
     } rast_cache[8];
     unsigned rast_cached;
@@ -4217,7 +4218,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     bool rast_halfz, rast_multisample;   /* what the pipeline's own two were made with */
     struct pipe_resource *vbuf;        /* the full-screen quad, for the generated stage */
  
-@@ -8024,11 +9562,12 @@
+@@ -8024,11 +9563,12 @@
   * nothing above it moved) and rwa_render_info from 108 to 116 (8 bytes at offset 108).
   */
  static_assert(sizeof(struct rwa_color_blend) == 32 &&
@@ -4232,10 +4233,23 @@ Why: programs other than WindowServer draw with this library too (../../programs
                "struct rwa_render_shape is not the shape metal_driver.m asserts: a field "
                "was added in the middle, or only one of the two copies was rebuilt");
  static_assert(sizeof(struct rwa_render_info) == 116 &&
-@@ -8081,17 +9620,6 @@
-              "the blend would be against the zero a Gallium context starts with -- the "
-              "layer would vanish rather than fail. Serving it is one float[4] in "
-              "rwa_draw and one set_blend_color, on the day something asks";
+@@ -8068,33 +9608,6 @@
+    return op < ARRAY_SIZE(names) ? names[op] : NULL;
+ }
+ 
+-/* The factors this library cannot serve, and WHY each one -- the reason differs, and
+- * "unsupported" would hide which of the two it is. Returns NULL for a factor that is
+- * served. */
+-static const char *
+-blend_factor_refusal(unsigned f)
+-{
+-   if (f >= 11 && f <= 14)
+-      return "one of Metal's BLEND COLOUR factors, whose colour is ENCODER state "
+-             "(-setBlendColorRed:green:blue:alpha:) and not pipeline state: this "
+-             "contract has nowhere to carry it and the driver's own setter drops it, so "
+-             "the blend would be against the zero a Gallium context starts with -- the "
+-             "layer would vanish rather than fail. Serving it is one float[4] in "
+-             "rwa_draw and one set_blend_color, on the day something asks";
 -   if (f >= 15 && f <= 18)
 -      /* Deliberately short: `why` is 512 bytes here and in the driver, and the prefix
 -       * naming the field takes some of it, so a longer sentence would arrive truncated
@@ -4247,17 +4261,28 @@ Why: programs other than WindowServer draw with this library too (../../programs
 -             "this frontend carries one -- air_shader_info has one colour per target and "
 -             "names no index. The gap is this library's, not a6xx's: freedreno reports "
 -             "one dual-source target";
-    return NULL;
- }
- 
-@@ -8119,10 +9647,10 @@
-       PIPE_BLENDFACTOR_INV_CONST_COLOR,    /* ...OneMinusBlendColor    12  REFUSED */
-       PIPE_BLENDFACTOR_CONST_ALPHA,        /* ...BlendAlpha            13  REFUSED */
-       PIPE_BLENDFACTOR_INV_CONST_ALPHA,    /* ...OneMinusBlendAlpha    14  REFUSED */
+-   return NULL;
+-}
+-
+ /*
+  * MTLBlendFactor as pipe_blendfactor. The table above says what a cast would have done
+  * with each row.
+@@ -8115,25 +9628,20 @@
+       PIPE_BLENDFACTOR_DST_ALPHA,          /* ...DestinationAlpha                    8 */
+       PIPE_BLENDFACTOR_INV_DST_ALPHA,      /* ...OneMinusDestinationAlpha            9 */
+       PIPE_BLENDFACTOR_SRC_ALPHA_SATURATE, /* ...SourceAlphaSaturated               10 */
+-      PIPE_BLENDFACTOR_CONST_COLOR,        /* ...BlendColor            11  REFUSED, above */
+-      PIPE_BLENDFACTOR_INV_CONST_COLOR,    /* ...OneMinusBlendColor    12  REFUSED */
+-      PIPE_BLENDFACTOR_CONST_ALPHA,        /* ...BlendAlpha            13  REFUSED */
+-      PIPE_BLENDFACTOR_INV_CONST_ALPHA,    /* ...OneMinusBlendAlpha    14  REFUSED */
 -      PIPE_BLENDFACTOR_SRC1_COLOR,         /* ...Source1Color          15  REFUSED */
 -      PIPE_BLENDFACTOR_INV_SRC1_COLOR,     /* ...OneMinusSource1Color  16  REFUSED */
 -      PIPE_BLENDFACTOR_SRC1_ALPHA,         /* ...Source1Alpha          17  REFUSED */
 -      PIPE_BLENDFACTOR_INV_SRC1_ALPHA,     /* ...OneMinusSource1Alpha  18  REFUSED */
++      PIPE_BLENDFACTOR_CONST_COLOR,        /* ...BlendColor            11 */
++      PIPE_BLENDFACTOR_INV_CONST_COLOR,    /* ...OneMinusBlendColor    12 */
++      PIPE_BLENDFACTOR_CONST_ALPHA,        /* ...BlendAlpha            13 */
++      PIPE_BLENDFACTOR_INV_CONST_ALPHA,    /* ...OneMinusBlendAlpha    14 */
 +      PIPE_BLENDFACTOR_SRC1_COLOR,         /* ...Source1Color          15 */
 +      PIPE_BLENDFACTOR_INV_SRC1_COLOR,     /* ...OneMinusSource1Color  16 */
 +      PIPE_BLENDFACTOR_SRC1_ALPHA,         /* ...Source1Alpha          17 */
@@ -4265,7 +4290,116 @@ Why: programs other than WindowServer draw with this library too (../../programs
     };
     if (f >= ARRAY_SIZE(factor)) {
        say(why, why_size, "%s is %u, which is not one of MTLBlendFactor's nineteen values",
-@@ -8573,13 +10101,19 @@
+           what, f);
+       return false;
+    }
+-   const char *no = blend_factor_refusal(f);
+-   if (no) {
+-      say(why, why_size, "%s is %s, %s", what, blend_factor_name(f), no);
+-      return false;
+-   }
+    /*
+     * MTLBlendFactorSourceAlphaSaturated AS AN ALPHA FACTOR, and this is a narrow refusal
+     * over a narrow disagreement: for the three colour channels the factor is
+@@ -8318,6 +9826,18 @@
+           a->alpha_dst_factor == b->alpha_dst_factor && a->colormask == b->colormask;
+ }
+ 
++/* whether one of the factors is of -setBlendColorRed:green:blue:alpha: (MTLBlendFactorBlendColor to OneMinusBlendAlpha) */
++static bool
++blend_reads_color(const struct rwa_color_blend *b)
++{
++   const unsigned f[4] = { b->source_rgb_blend_factor, b->destination_rgb_blend_factor,
++                           b->source_alpha_blend_factor, b->destination_alpha_blend_factor };
++   for (unsigned i = 0; i < 4; i++)
++      if (b->blending_enabled && f[i] >= 11 && f[i] <= 14)
++         return true;
++   return false;
++}
++
+ /*
+  * THE WHOLE BLEND STATE, from the shape's `color_blend[]` to one pipe_blend_state.
+  *
+@@ -8417,6 +9937,12 @@
+       rt->blend_enable = 1;
+       *enabled_mask |= 1u << i;
+ 
++      if (!shape->blend_color_with_draws && blend_reads_color(b)) {
++         say(why, why_size, "colour attachment %u blends with the encoder's blend colour, "
++                            "which this caller does not hand on", i);
++         return false;
++      }
++
+       snprintf(what, sizeof(what), "colour attachment %u's rgbBlendOperation", i);
+       if (!blend_operation_from_metal(b->rgb_blend_operation, &v, what, why, why_size))
+          return false;
+@@ -8448,57 +9974,14 @@
+          return false;
+       rt->alpha_dst_factor = v;
+ 
+-      /*
+-       * MIN AND MAX WITH A FACTOR OTHER THAN ONE, refused by name, and this is the one
+-       * refusal here that is about a disagreement between the two SPECIFICATIONS rather
+-       * than about something missing.
+-       *
+-       * Metal writes one equation for every operation -- source times its factor OP
+-       * destination times its factor -- so under Metal's own reading
+-       * MTLBlendOperationMin with a source factor of SourceAlpha takes the minimum of
+-       * the SCALED terms. GL does not: it defines MIN and MAX as min(Cs, Cd) and
+-       * max(Cs, Cd) with the factors IGNORED.
+-       *
+-       * Gallium's own convention is GL's, and it is enforced NOWHERE BELOW THE STATE
+-       * TRACKER: st_atom_blend.c rewrites both factors to PIPE_BLENDFACTOR_ONE when the
+-       * equation is GL_MIN or GL_MAX ("Min/max are special"), and that is the only place
+-       * it happens. Below it the two back ends behind this library do different things
+-       * with a factor that survives -- softpipe multiplies into source[] and
+-       * blend_dest[] and THEN takes the minimum (sp_quad_blend.c), while fd6_blend.cc
+-       * writes the factors into A6XX_RB_MRT_BLEND_CONTROL beside the MIN opcode without
+-       * inspecting them, so what the Adreno's blender does with a scaled minimum is not
+-       * readable from here at all.
+-       *
+-       * One is the identity under both readings, so every Min or Max that asks for One
+-       * and One is served and is the only form anything real uses (it is how a
+-       * maximum-blend is written). Anything else is refused with the field named,
+-       * because the alternative is a picture that is right on one back end and wrong on
+-       * the other, with no way to tell from the picture which.
+-       */
+-      for (unsigned half = 0; half < 2; half++) {
+-         unsigned op = half ? rt->alpha_func : rt->rgb_func;
+-         unsigned sf = half ? rt->alpha_src_factor : rt->rgb_src_factor;
+-         unsigned df = half ? rt->alpha_dst_factor : rt->rgb_dst_factor;
+-         unsigned msf = half ? b->source_alpha_blend_factor : b->source_rgb_blend_factor;
+-         unsigned mdf = half ? b->destination_alpha_blend_factor
+-                             : b->destination_rgb_blend_factor;
+-
+-         if ((op != PIPE_BLEND_MIN && op != PIPE_BLEND_MAX) ||
+-             (sf == PIPE_BLENDFACTOR_ONE && df == PIPE_BLENDFACTOR_ONE))
+-            continue;
+-         say(why, why_size, "colour attachment %u's %sBlendOperation is %s and its "
+-                            "factors are %s and %s: Metal's equation multiplies by the "
+-                            "factors and then takes the minimum or maximum, GL ignores "
+-                            "the factors for these two operations entirely, and the two "
+-                            "readings differ unless both factors are "
+-                            "MTLBlendFactorOne -- which is served, and is the only form "
+-                            "a maximum-blend is written in", i,
+-             half ? "alpha" : "rgb",
+-             blend_operation_name(half ? b->alpha_blend_operation
+-                                       : b->rgb_blend_operation),
+-             blend_factor_name(msf), blend_factor_name(mdf));
+-         return false;
+-      }
++      /* Minimum and maximum are of the colours themselves, whatever the factors are: Metal's documentation gives them as
++       * max(Source.rgb, Dest.rgb), and GL has them so. Gallium's drivers do not all ignore the factors, so One it is, as
++       * in st_atom_blend.c. Unity's shaders write `Blend SrcAlpha One` beside `BlendOp Max`.
++       */
++      if (rt->rgb_func == PIPE_BLEND_MIN || rt->rgb_func == PIPE_BLEND_MAX)
++         rt->rgb_src_factor = rt->rgb_dst_factor = PIPE_BLENDFACTOR_ONE;
++      if (rt->alpha_func == PIPE_BLEND_MIN || rt->alpha_func == PIPE_BLEND_MAX)
++         rt->alpha_src_factor = rt->alpha_dst_factor = PIPE_BLENDFACTOR_ONE;
+ 
+       /*
+        * A format with no alpha channel, and this is a FIX-UP rather than a refusal
+@@ -8573,13 +10056,19 @@
        .cull_face = draw->cull_mode == 1 ? PIPE_FACE_FRONT
                   : draw->cull_mode == 2 ? PIPE_FACE_BACK : PIPE_FACE_NONE,
        .front_ccw = draw->winding == 1,
@@ -4288,7 +4422,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     if (draw->depth_bias != 0.0f || draw->depth_slope_scale != 0.0f) {
        /* Metal's bias is in the depth buffer's smallest steps, as Gallium's offset_units is
         * for a fixed-point depth buffer and twice it for a float one: freedreno and softpipe
-@@ -8611,6 +10145,96 @@
+@@ -8611,6 +10100,96 @@
     return cso;
  }
  
@@ -4385,7 +4519,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  unsigned
  rwa_render_patch_vertices(const struct rwa_render *render)
  {
-@@ -8619,6 +10243,26 @@
+@@ -8619,6 +10198,26 @@
     return air_tess_vertices(render->vinfo.tess_domain, tess_level());
  }
  
@@ -4412,7 +4546,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  struct rwa_render *
  rwa_render_create(struct rwa_device *device,
                    const void *vertex_bitcode, size_t vertex_size,
-@@ -8783,6 +10427,7 @@
+@@ -8783,6 +10382,7 @@
     render->device = device;
     render->mem_ctx = ralloc_context(NULL);
     render->shape = *shape;
@@ -4420,7 +4554,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  
     struct rwa_render_info out = { 0 };
  
-@@ -8799,12 +10444,13 @@
+@@ -8799,12 +10399,13 @@
     /* (softpipe draws a multisampled attachment with one sample: fake_sw_msaa) */
     const struct air_to_nir_options fopts = { .constants = ffc, .num_constants = num_ffc,
                                               .linked = flinked, .num_linked = num_flinked,
@@ -4438,7 +4572,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     render->times_ms[0] = cost_now_ms() - t_fs;
     if (!fs) {
        say(why, why_size, "%s", error ? error : "the fragment module could not be translated");
-@@ -8823,7 +10469,7 @@
+@@ -8823,7 +10424,7 @@
     count_resources(&render->finfo, render->frag_slots, &out.fragment_buffers,
                     &out.fragment_textures, &out.fragment_samplers);
     out.fragment_writes_depth = fragment_writes_depth(fs) ? 1 : 0;
@@ -4447,7 +4581,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  
     /* A shader that stores to [[depth]] with nowhere to store it is refused here, by name.
      *
-@@ -8879,8 +10525,8 @@
+@@ -8879,8 +10480,8 @@
                                                  .linked = vlinked, .num_linked = num_vlinked,
                                                  .stage_in = vsi };
        double t_vs = cost_now_ms();
@@ -4458,7 +4592,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        render->times_ms[1] = cost_now_ms() - t_vs;
        if (!vs) {
           say(why, why_size, "%s", error ? error : "the vertex module could not be translated");
-@@ -8932,7 +10578,19 @@
+@@ -8932,7 +10533,19 @@
        slot_shapes(vs, render->vert_slots, render->vert_compare_sampler);
        unsigned vtex = 0, vsamp = 0;
        count_resources(&render->vinfo, render->vert_slots, &out.vertex_buffers, &vtex, &vsamp);
@@ -4479,7 +4613,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        render->generated_vertex = false;
        out.generated_vertex_stage = 0;
     } else {
-@@ -8967,6 +10625,10 @@
+@@ -8967,6 +10580,10 @@
        out.generated_vertex_stage = 1;
     }
  
@@ -4490,7 +4624,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     double t_link = cost_now_ms();
     if (!render->generated_vertex &&
         !link_varyings(vs, &render->vinfo, fs, &render->finfo, why, why_size))
-@@ -9030,6 +10692,22 @@
+@@ -9030,7 +10647,25 @@
     if (!blend_state_from_metal(shape, device->screen, &blend, &out.blend_enabled_mask,
                                 &out.color_write_masks, why, why_size))
        goto fail;
@@ -4511,9 +4645,12 @@ Why: programs other than WindowServer draw with this library too (../../programs
 +         blend.rt[i].blend_enable = 0;
 +   }
     render->blend = device->pipe->create_blend_state(device->pipe, &blend);
++   for (unsigned i = 0; i < shape->color_blend_count && i < 8; i++)
++      render->reads_blend_color |= blend_reads_color(&shape->color_blend[i]);
     /* The pipeline's own depth/stencil state, and it is the ZEROED one on purpose: it is
      * what a draw gets when the caller passes no rwa_depth_stencil, which is Metal's
-@@ -9071,20 +10749,31 @@
+     * state before an application has set one. depth_enabled 0 is "no test", not
+@@ -9071,20 +10706,31 @@
      * util_framebuffer_get_num_samples) and emits with emit_msaa. So this bit is the
      * honest state for a multisample pass and not the thing that turns multisampling on.
      */
@@ -4550,7 +4687,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     if (!render->blend || !render->dsa || !render->rast) {
        say(why, why_size, "%s would not make the fixed render state", rwa_device_name(device));
        goto fail;
-@@ -9252,6 +10941,8 @@
+@@ -9252,6 +10898,8 @@
        pipe->bind_vertex_elements_state(pipe, NULL);
        pipe->set_vertex_buffers(pipe, 0, NULL);
        pipe->delete_vertex_elements_state(pipe, render->velem);
@@ -4559,7 +4696,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     }
     if (render->vbuf)
        pipe_resource_reference(&render->vbuf, NULL);
-@@ -9284,8 +10975,12 @@
+@@ -9284,8 +10932,12 @@
  attachment_shape_fits(const struct rwa_texture *t, unsigned samples, const char *what,
                        char *why, size_t why_size)
  {
@@ -4573,7 +4710,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        say(why, why_size, "%s is a %s and a pass of %u sample%s per pixel renders into a %s",
            what, texture_type_name(t->shape.type), samples, samples == 1 ? "" : "s",
            texture_type_name(want_type));
-@@ -9301,6 +10996,18 @@
+@@ -9301,6 +10953,18 @@
     return true;
  }
  
@@ -4592,7 +4729,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  /* Probes for a GPU whose draws leave their target as it was (the Pi 5, 2026-12-08: the logo's
   * quad placed, the pixel under it 00000000). RWA_PROBE, read once: bit 0 counts the samples
   * each of the first 256 draws passes (rwa_probe_last_samples: none, the draw made no
-@@ -9353,9 +11060,9 @@
+@@ -9353,9 +11017,9 @@
     return probe_white_cso;
  }
  
@@ -4605,7 +4742,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  {
     struct rwa_device *device = render->device;
     struct pipe_context *pipe = device->pipe;
-@@ -9415,8 +11122,12 @@
+@@ -9415,8 +11079,12 @@
      * the draw at the bottom reads one field and not a flag plus a field.
      */
     unsigned index_size = 0, index_start = 0;
@@ -4618,7 +4755,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     if (!draw->index_buffer) {
        /* Metal's non-indexed forms have no baseVertex and no index type or offset to
         * give. A caller that filled one in asked for something -drawPrimitives: cannot
-@@ -9472,9 +11183,14 @@
+@@ -9472,9 +11140,14 @@
           return -1;
        }
        index_start = (unsigned)(draw->index_buffer_offset / index_size);
@@ -4636,7 +4773,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        /* The generated vertex stage's own quad has four corners and this library owns the
         * buffer they are in, so an index past it is not the application's mistake to make
         * -- it is a fetch outside a resource of ours, and both back ends answer one with
-@@ -9534,27 +11250,36 @@
+@@ -9534,27 +11207,36 @@
         * reads is the hardware's arithmetic over the base instance and the divisor, and a
         * bound computed from the wrong formula would refuse legal draws (air_metal.h).
         */
@@ -4679,7 +4816,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     /* Each colour attachment: a 2D texture, made as a render target, of the format the
      * pipeline was compiled for, and all the same size -- one render pass has one size.
      */
-@@ -9562,17 +11287,19 @@
+@@ -9562,17 +11244,19 @@
     unsigned w = 0, h = 0;
     for (unsigned i = 0; i < draw->color_count; i++) {
        struct rwa_texture *t = draw->color ? draw->color[i] : NULL;
@@ -4702,7 +4839,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
           return -1;
        }
        if (t->shape.pixel_format != render->shape.color_format[i]) {
-@@ -9584,12 +11311,8 @@
+@@ -9584,12 +11268,8 @@
        /* (the level's size: a pass into level n of a pyramid is that level's pixels) */
        unsigned level = draw->color_level ? draw->color_level[i] : 0;
        unsigned layer = draw->color_layer ? draw->color_layer[i] : 0;
@@ -4716,7 +4853,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        /* Attachments of different sizes are a pass over the smallest (Metal's render area, and
         * Gallium's framebuffer as GL's intersection): QuartzCore's variable_blur_downsample_frag
         * draws level n of the blur pyramid with a full-size second attachment beside it, and
-@@ -9625,8 +11348,10 @@
+@@ -9625,8 +11305,10 @@
                              "could be drawn into", t->format_name);
           return -1;
        }
@@ -4729,7 +4866,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        /* a depth-only pass is the depth attachment's size; otherwise the smallest, as above */
        w = draw->color_count == 0 ? tw : MIN2(w, tw);
        h = draw->color_count == 0 ? th : MIN2(h, th);
-@@ -9657,19 +11382,7 @@
+@@ -9657,19 +11339,7 @@
      * field left at zero that happens to mean "one sample" is a thing to be found out by
      * the next driver rather than by this comment.
      */
@@ -4750,8 +4887,16 @@ Why: programs other than WindowServer draw with this library too (../../programs
     pipe->set_framebuffer_state(pipe, &fb);
  
     /* The viewport, and now its z as well. Gallium's window depth is
-@@ -9722,12 +11435,15 @@
+@@ -9720,14 +11390,23 @@
+    pipe->set_stencil_ref(pipe, (struct pipe_stencil_ref){
+       .ref_value = { (uint8_t)(draw->stencil_reference[0] & 0xff),
                       (uint8_t)(draw->stencil_reference[1] & 0xff) } });
++   if (render->reads_blend_color) {
++      struct pipe_blend_color color = { 0 };
++      if (draw->blend_color)
++         memcpy(color.color, draw->blend_color, sizeof(color.color));
++      pipe->set_blend_color(pipe, &color);
++   }
     void *rast = draw->scissor && render->rast_scissor ? render->rast_scissor : render->rast;
     if (draw->cull_mode || draw->winding || draw->fill_mode || draw->depth_clamp ||
 +       draw->last_vertex_provokes || (draw->line_width > 0.0f && draw->line_width != 1.0f) ||
@@ -4766,7 +4911,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     pipe->bind_vs_state(pipe, render->vs_cso);
     void *probe_fs = (probe_flags() & 2) ? probe_white_fs(device) : NULL;
     pipe->bind_fs_state(pipe, probe_fs ? probe_fs : render->fs_cso);
-@@ -9755,18 +11471,9 @@
+@@ -9755,18 +11434,9 @@
      * emits fetches for the inputs the shader has -- which is the ordinary case of a GL
      * program with more arrays enabled than it reads.
      *
@@ -4788,7 +4933,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
      */
     /*
      * The streams, when the stage fetches attributes: one pipe_vertex_buffer per slot
-@@ -9783,17 +11490,17 @@
+@@ -9783,17 +11453,17 @@
        nvb = MIN2(vst->stream_count, (unsigned)PIPE_MAX_ATTRIBS);
        for (unsigned k = 0; k < nvb; k++) {
           if (k == RWA_MAX_VERTEX_BUFFERS) {
@@ -4810,7 +4955,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     }
     /* Elements first, buffers second, which is the order p_context.h requires of a
      * frontend: "Frontends MUST call set_vertex_buffers after bind_vertex_elements_state
-@@ -9801,7 +11508,7 @@
+@@ -9801,7 +11471,7 @@
      * set_vertex_buffers rather than in draw_vbo. Neither driver here does, so the
      * other order worked; it worked by permission and not by contract.
      */
@@ -4819,7 +4964,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     pipe->set_vertex_buffers(pipe, nvb, vbs);
  
     struct rwa_bound fbound = { 0 }, vbound = { 0 };
-@@ -9814,8 +11521,8 @@
+@@ -9814,8 +11484,8 @@
        if (!(render->sw_fbfetch & (1u << i)) || !draw->color[i])
           continue;
        struct pipe_resource *src = draw->color[i]->res;
@@ -4830,7 +4975,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        struct pipe_resource tmpl = {
           .target = PIPE_TEXTURE_2D, .format = src->format,
           .width0 = u_minify(src->width0, level), .height0 = u_minify(src->height0, level),
-@@ -9906,11 +11613,18 @@
+@@ -9906,11 +11576,18 @@
     for (unsigned i = 0; i < 8 && i < draw->color_count; i++) {
        if (!fetch_views[i] || !((draw->clear_colors ? draw->clear_mask : draw->clear_color ? ~0u : 0) & (1u << i)))
           continue;
@@ -4850,7 +4995,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     {
        /*
         * The one call both forms go through, which is Gallium's shape and not two of
-@@ -9919,27 +11633,45 @@
+@@ -9919,27 +11596,45 @@
         * buffer's base), and `index_bias` is the base vertex. Nothing below is
         * conditional except what the index buffer itself provides.
         *
@@ -4902,7 +5047,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        bool probing = (probe_flags() & 1) && probe_draws < 256;
        struct pipe_query *probe_q = probing
           ? pipe->create_query(pipe, PIPE_QUERY_OCCLUSION_COUNTER, 0) : NULL;
-@@ -9949,7 +11681,13 @@
+@@ -9949,7 +11644,13 @@
           pipe->begin_query(pipe, probe_q);
        if (probe_p)
           pipe->begin_query(pipe, probe_p);
@@ -4917,7 +5062,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
        if (probe_p) {
           union pipe_query_result r;
           pipe->end_query(pipe, probe_p);
-@@ -9974,6 +11712,10 @@
+@@ -9974,6 +11675,10 @@
           pipe->flush(pipe, NULL, 0);
     }
  
@@ -4928,7 +5073,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
     /* Waited for here, on the same grounds as a dispatch: a picture that was never drawn
      * must not read as a result, and this is the call that can say which draw did not
      * come back (docs/air.md section 5). A link error between the stages, which ir3 only
-@@ -9996,6 +11738,29 @@
+@@ -9996,6 +11701,29 @@
     return rc;
  }
  
@@ -4958,7 +5103,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  
  /* -- rwa_ir3_cost: the phone's compiler, run here (air_metal.h) ------------------------------ */
  
-@@ -10115,7 +11880,7 @@
+@@ -10115,7 +11843,7 @@
      * 15, so that what ir3 makes of the guard is measured too */
     const char *partial = getenv("RWA_COST_PARTIAL");
     if (partial && *partial == '1' && clone->info.stage == MESA_SHADER_COMPUTE) {
@@ -5149,7 +5294,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  struct rwa_vertex_layout {
  	unsigned stride;         /* bytes between one vertex's element and the next */
  	unsigned step_function;  /* MTLVertexStepFunction: Constant 0, PerVertex 1,
-@@ -963,9 +1083,42 @@
+@@ -963,9 +1083,43 @@
  	 */
  	struct rwa_color_blend color_blend[8];
  	unsigned color_blend_count;
@@ -5163,6 +5308,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
 +	unsigned point_coord_lower_left; /* [[point_coord]] begins at the bottom of a point */
 +	unsigned opengl_depth;           /* what is drawn has a z of -w to w, as in OpenGL, and not of 0 to w */
 +	unsigned masks_samples, sample_mask; /* only these samples are written to, if the first is set */
++	unsigned blend_color_with_draws; /* rwa_draw.blend_color is the encoder's: the four factors that read it are served */
  };
  
  /*
@@ -5192,7 +5338,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
   * ONE THING ABOUT THE FOUR COUNTS BELOW, now that an argument buffer's members are
   * bindings of their own: they count the Gallium slots the stage READS, members included,
   * because that is what they have always meant and what a mismatch would be refused
-@@ -1133,10 +1286,6 @@
+@@ -1133,10 +1287,6 @@
   *     this is the refusal that matters most because the alternative is silent:
   *     A6XX_VFD_DECODE_INSTR_OFFSET__MASK is 0x0001ffe0 at shift 5, twelve bits, and the
   *     setter ANDs rather than asserts, so offset 4096 would fetch offset 0.
@@ -5203,20 +5349,42 @@ Why: programs other than WindowServer draw with this library too (../../programs
   *   - a vertex descriptor on a pipeline whose vertex stage this library GENERATED. That
   *     stage draws the library's own quad out of the library's own buffer; a descriptor
   *     for it would describe memory the caller does not own.
-@@ -1155,12 +1304,6 @@
-  *     "multiply by nothing": the layer would vanish instead of failing. Serving them is
-  *     one float[4] in rwa_draw and one call to set_blend_color, on the day something
-  *     asks.
+@@ -1147,32 +1297,14 @@
+  * it:
+  *
+  *   - MTLBlendFactorBlendColor, OneMinusBlendColor, BlendAlpha and OneMinusBlendAlpha
+- *     (11-14). Gallium has all four (PIPE_BLENDFACTOR_CONST_COLOR and friends) and so
+- *     does the hardware; what nothing here has is the COLOUR. Metal keeps it on the
+- *     encoder, -setBlendColorRed:green:blue:alpha:, so it is not pipeline state and not
+- *     in this shape -- and the driver's own setter is a stub that drops it. Honouring
+- *     them would blend against the zero a Gallium context starts with, which is
+- *     "multiply by nothing": the layer would vanish instead of failing. Serving them is
+- *     one float[4] in rwa_draw and one call to set_blend_color, on the day something
+- *     asks.
 - *   - MTLBlendFactorSource1Color, OneMinusSource1Color, Source1Alpha and
 - *     OneMinusSource1Alpha (15-18): dual-source blending, where the second factor comes
 - *     from a SECOND fragment output at [[color(0), index(1)]]. Neither this contract nor
 - *     this frontend carries a second output -- air_shader_info has one colour per target
 - *     and nothing names an index -- so the factor would read whatever register happened
 - *     to be there.
++ *     (11-14), from a caller that does not say that it hands on the encoder's colour with
++ *     each draw (blend_color_with_draws): the blend would be against a colour nobody set.
   *   - MTLBlendFactorSourceAlphaSaturated as the sourceAlphaBlendFactor or the
   *     destinationAlphaBlendFactor -- and only there. For the three colour channels the
   *     factor is min(As, 1 - Ad) in Metal and in GL alike and it is served; for the ALPHA
-@@ -1333,6 +1476,7 @@
+  *     channel GL defines it as 1 and Metal's one equation does not, and softpipe
+  *     implements GL's ("multiply alpha by 1.0", sp_quad_blend.c). Serving the alpha half
+  *     would mean choosing one of two readings of a number the NEXT composite reads.
+- *   - MTLBlendOperationMin or Max with any factor other than MTLBlendFactorOne. Metal's
+- *     equation multiplies by the factors and then takes the minimum; GL ignores the
+- *     factors for these two operations entirely. One is the identity under both readings
+- *     and is served, and it is the only form a maximum-blend is ever written in --
+- *     anything else draws correctly on one back end and wrongly on the other, with
+- *     nothing in the picture to say which.
+  *   - a factor above 18 or an operation above 4: not a value of Metal's enumeration at
+  *     all, and the number is printed, because that is what a half-rebuilt pair of
+  *     structs looks like from this side.
+@@ -1333,6 +1465,7 @@
  struct rwa_vertex_stream {
  	struct rwa_buffer *buffer;   /* NULL: nothing bound at this index */
  	size_t offset;               /* bytes, Metal's own `offset:` argument */
@@ -5224,7 +5392,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  };
  
  struct rwa_draw {
-@@ -1418,8 +1562,8 @@
+@@ -1418,8 +1551,8 @@
  	 * A driver fills these from the same table it fills `vertex.buffers` and
  	 * `fragment.buffers` from -- the one Metal has -- and this library takes from
  	 * each side what that side owns. A stream's offset is NOT here: a vertex stream
@@ -5235,7 +5403,7 @@ Why: programs other than WindowServer draw with this library too (../../programs
  	 *
  	 * APPENDED, and that is the whole reason they are four fields here instead of
  	 * two in rwa_bindings: `vertex` and `fragment` are embedded by value above, so a
-@@ -1481,10 +1625,32 @@
+@@ -1481,10 +1614,34 @@
  	unsigned fill_mode;
  	unsigned depth_clamp;
  	float depth_bias, depth_slope_scale, depth_bias_clamp;
@@ -5255,6 +5423,8 @@ Why: programs other than WindowServer draw with this library too (../../programs
 +	 * drawn into, the first one if the vertex stage does not say.
 +	 */
 +	unsigned depth_level, depth_layer, layers;
++
++	const float *blend_color;        /* Project Malum: -setBlendColorRed:green:blue:alpha:, NULL: zeros */
  };
  
  int rwa_render_draw(struct rwa_render *render, const struct rwa_draw *draw,
