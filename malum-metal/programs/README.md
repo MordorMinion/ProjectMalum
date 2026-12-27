@@ -77,6 +77,7 @@ They run on the board, after the driver was installed or with `MALUM_PROGRAM_DRI
 | `surfaces` | The texture of an IOSurface made again and again, with views, and that its memory is given back |
 | `between` | Buffers that a copy or a kernel changes between two draws into the same picture |
 | `pace` | How many pictures a second a window takes with and without vsync, and that the last one stays, in the session of the logged in user |
+| `presented` | When each picture of a window was on screen, as `presentedTime` tells the program, in the session of the logged in user |
 | `shown` | The kernel's sign that the GPU still writes to a surface: who waits, for how long, and what a killed program leaves |
 | `primitives` | All ten kinds of primitive of OpenGL, flat and smooth, from arrays and indices, against the same shapes taken apart; depth ranges; polygon modes |
 | `glorder` | An OpenGL window whose pictures show their number as three columns of colour, 6 bits each: to check in a recording of the screen that none is mixed or comes after a newer one. `glorder WORK SECONDS`; a heavier picture with more WORK |

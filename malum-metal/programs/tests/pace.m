@@ -50,6 +50,10 @@ static int shown(CAMetalLayer *layer) {
 static int check(CAMetalLayer *layer) {
     const double refresh = NSScreen.mainScreen.maximumFramesPerSecond;
     int bad = 0;
+    /* The window server passes over some ten pictures of a window that is just coming up, whatever its vsync. */
+    layer.displaySyncEnabled = YES;
+    for (const double start = CACurrentMediaTime(); CACurrentMediaTime() - start < 0.5;)
+        picture(layer, 0);
     for (unsigned drawables = 2; drawables <= 3; drawables++) {
         const double with = rate(layer, true, drawables);
         if (with > refresh * 1.1) {
