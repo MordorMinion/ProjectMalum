@@ -28,7 +28,8 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
       the 16-bit floats that WindowServer draws in, so either WindowServer has to draw in 8 bits (above) and the controller reads its
       surfaces through its IOMMU, or a pass of the GPU converts the picture; and the pointer needs a layer of its own in the
       controller. Doing the copy twice costs Doom 3 4 % and vkQuake 1 %, so games gain little; the desktop saves the core's time
-- [ ] **Radxa Rock 5B+**: addresses, supplies, HDMI port
+- [ ] **Radxa Rock 5B+**: addresses, supplies, HDMI port. Another port of this project, [0x6e3078's](https://github.com/0x6e3078/ProjectMalum/tree/%2Bfeat/rk3588-bringup),
+      runs on the Rock 5B: its addresses, reset lines and USB ports are the place to start
 
 - [ ] **A check of what the desktop looks like** after each change of the GPU driver: login window, Dock and widgets against a picture that
       was right. The clock and the widgets' text were missing for three commits while all tests passed.
@@ -54,10 +55,11 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
 - [ ] What the GPU has borrowed does not count for the program that uses it, in Activity Monitor for example
 - [ ] Metal: arrays of more than 32 textures in an argument buffer, as engines with "bindless" textures have them
 - [ ] The second HDMI output, the HDMI input, DisplayPort over USB-C
-- [ ] The SD card and eMMC in macOS, Wi-Fi in the M.2 slot for it, the 40-pin header, speaker, infrared, power button, LED
+- [ ] The SD card in macOS: 0x6e3078's port (above) has a driver, `rk3588_dwmmc.cpp`, that its macOS starts from
+- [ ] eMMC, Wi-Fi in the M.2 slot for it, the 40-pin header, speaker, infrared, power button, LED
 - [ ] Video decoding in hardware, and the NPU
 - [ ] More than 340 MHz of pixel clock: 4K at 60 Hz
-- [ ] The eighth processor core, which only starts the others
+- [ ] The eighth processor core, which only starts the others. 0x6e3078's port (above) stays on that core and has all eight
 - [ ] `install.sh` leaves out [malum_usb2d](../../malum-usb2/README.md), which the USB 2 ports need
 
 ## Not tested
