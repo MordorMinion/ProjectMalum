@@ -30,6 +30,7 @@ both, measured with a loop of additions; Linux calls it 2.4.
 What was not:
 
 - Linux had all eight cores, macOS the four Cortex-A76 and three Cortex-A55, which only help when those have no time left.
+  It has the fourth since; Doom 3 and vkQuake are as fast with it.
 - Linux is Debian sid of that day: Linux 7.3.11, Mesa 26.3.3, Weston 16.0.2, with the games in memory. macOS is 27.2.1 (26B131)
   with this port's driver on Mesa dba445e, and has its whole desktop beside the game.
 - Luanti is 5.18.1 in macOS and 5.15.2 in Debian. OpenArena's engine is ioquake3 2d3151f, compiled on the board, and Debian's

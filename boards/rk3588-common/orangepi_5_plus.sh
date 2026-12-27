@@ -29,12 +29,7 @@ TRUST=()
 for tool in build/work/apfs_grow build/work/apfs_grow_xart; do # of bringup/nvme-image/build_image.py
     [ ! -f "$tool" ] || TRUST+=(--trust-tool "$tool")
 done
-RAMLOG=(--ramlog --heartbeat 0)
-if [ -n "${WATCHDOG:-}" ]; then
-    RAMLOG+=(--wdt-deadline "$WATCHDOG")
-else
-    RAMLOG+=(--wdt-deadline 0 --no-monitor)
-fi
-python3 boards/rk3588-common/pack_rk3588.py --kernel "$KERNEL" --apple-usb "$KEXT/apple_usb.json" --a76 --a55 3 \
+RAMLOG=(--ramlog --heartbeat 0 --no-monitor --wdt-deadline "${WATCHDOG:-0}")
+python3 boards/rk3588-common/pack_rk3588.py --kernel "$KERNEL" --apple-usb "$KEXT/apple_usb.json" --a76 --a55 4 \
     --high-memory --gpu-memory 0xc6000000 --gpu-borrow 0x180000000 --system-root build/macos27-rootfs "${RAMLOG[@]}" "${TRUST[@]}" \
     --extra-args "${ARGS[*]} ${EXTRA_ARGS:-}" --out "$OUT" "$@"

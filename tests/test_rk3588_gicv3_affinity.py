@@ -89,6 +89,8 @@ class OnTheKernel(unittest.TestCase):
 
 
 class A76Targets(unittest.TestCase):
+    CPU_OFF = r"movk\t[xw]0, #0x8400, lsl #16"  # the upper half of PSCI's number for it, 0x84000002
+
     def test_rk3588(self):
         t = pack.a76(pack.RK3588)
         self.assertEqual((t.boot_cpu, t.gicr_base), (4, 0xFE70_0000))
@@ -108,6 +110,15 @@ class A76Targets(unittest.TestCase):
         self.assertIn("mov\tx1, #0x400", text)
         self.assertIn(b"[EL2] kernel boot CPU ", strings)
         self.assertNotIn(b"[EL2] monitor core mpidr=", strings)  # the bootloader's core is the monitor
+        self.assertNotRegex(text, self.CPU_OFF)  # and stays on
+
+    @unittest.skipUnless(shutil.which("aarch64-linux-gnu-gcc") and HAVE_OBJDUMP, "needs the aarch64 toolchain")
+    def test_core_that_hands_off_goes_off_without_a_monitor(self):
+        with tempfile.TemporaryDirectory() as td:
+            pack.build_el2_stub(pack.a76(pack.RK3588), Path(td), ramlog=True, wdt_deadline_s=240, monitor=False)
+            text = subprocess.run(["aarch64-linux-gnu-objdump", "-d", str(Path(td) / "el2-rk3588.elf")],
+                                  check=True, capture_output=True, text=True).stdout
+        self.assertRegex(text, self.CPU_OFF)  # so that the kernel can start it
 
 
 @unittest.skipUnless(SLOW and KC_IMG.is_file() and shutil.which("qemu-system-aarch64"),

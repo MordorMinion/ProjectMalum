@@ -337,13 +337,16 @@ def main(argv: list[str] | None = None) -> int:
                     help="with --ramlog: do not start the monitor core (PC samples of the boot core)")
     ap.add_argument("--a76", action="store_true",
                     help="M5: run the kernel on the four A76 cores (the A55 hands off and runs the monitor)")
-    ap.add_argument("--a55", type=int, choices=range(4), default=0, metavar="N",
-                    help="with --a76: give the kernel N of the A55 cores as well (0 to 3; the fourth is the one that hands off)")
+    ap.add_argument("--a55", type=int, choices=range(5), default=0, metavar="N",
+                    help="with --a76: give the kernel N of the A55 cores as well (0 to 4; the fourth is the one that hands off and "
+                         "would run the monitor)")
     args = ap.parse_args(argv)
     if args.system_root and args.with_ramdisk:
         ap.error("--system-root and --with-ramdisk exclude each other")
     if args.a55 and not args.a76:
         ap.error("--a55 needs --a76")
+    if args.a55 == 4 and args.ramlog and not args.no_monitor:
+        ap.error("--a55 4 needs --no-monitor: both want the core that hands off")
     shift = rk.HIGH_SHIFT if args.high_memory else 0
     if args.mem_size is None:
         args.mem_size = rk.HIGH_MEM_SIZE if args.high_memory else rk.MEM_SIZE
@@ -376,7 +379,7 @@ def main(argv: list[str] | None = None) -> int:
         kernel = (console_16550.patch_image_ring(el1_fatal_report.patch_image(kernel), kernel_va(RAMLOG_TEXT_PA))
                   if args.ramlog else console_16550.patch_image(kernel))
         dt_blob = rk.build_device_tree(rk.DT_IN.read_bytes(), rk.ORANGEPI_5_PLUS, args.mem_size, len(tc_blob), rd_len,
-                                       cpus=rk.A76_CORES + tuple(range(1, 1 + args.a55)) if args.a76 else rk.A55_CORES,
+                                       cpus=rk.A76_CORES + (1, 2, 3, 0)[:args.a55] if args.a76 else rk.A55_CORES,
                                        root_matching=system_root.ROOT_MATCH_SYSTEM if args.system_root else None,
                                        pa_shift=shift, boot_uuid=args.boot_uuid, dram_vendor=args.dram_vendor,
                                        display=any(a.startswith("malum_vop=") for a in args.extra_args.split()))

@@ -59,7 +59,6 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
 - [ ] The NPU, and the chip's decoder for AV1
 - [ ] Video: decode straight into macOS's pictures, wait for the decoder's interrupt, use its second core ([limits](../../malum-video/README.md#limits))
 - [ ] More than 340 MHz of pixel clock: 4K at 60 Hz
-- [ ] The eighth processor core, which only starts the others. 0x6e3078's port (above) stays on that core and has all eight
 - [ ] `install.sh` leaves out [malum_usb2d](../../malum-usb2/README.md), which the USB 2 ports need
 
 ## Not tested

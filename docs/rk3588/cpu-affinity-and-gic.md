@@ -74,3 +74,5 @@ about 105 s (`tests/test_rk3588_gicv3_affinity.py`, slow test).
   and checks the original bytes.
 - The patch assumes the RK3588's redistributor frame for core n reports affinity `n << 8`; the monitor
   prints the watched frame's `GICR_TYPER` affinity (`aff=`) so the board run confirms it.
+- Since 2026-12-27 the kernel may have all eight cores (`pack_rk3588.py --a55 4 --no-monitor`): the A55 that hands off goes off (PSCI
+  `CPU_OFF`), and the kernel starts it last, as CPU 0 in the stub's numbering. With the monitor that core is taken, and seven are left.

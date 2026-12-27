@@ -83,6 +83,12 @@
 
 static volatile uint64_t g_cpu_entry[MAX_CPUS];
 static volatile uint64_t g_cpu_ctx[MAX_CPUS];
+/* The core that the bootloader started may become one of the kernel's after a hand-off (el2_hand_off) */
+#if defined(MALUM_BOOT_CPU) && !defined(MALUM_EL2_MONITOR_PA)
+#define CORE0_IS_FREE 1
+#else
+#define CORE0_IS_FREE 0
+#endif
 static volatile uint32_t g_cpu_on_logged[MAX_CPUS]; /* the CPU_ON caller has printed its result */
 static volatile uint64_t g_relay_hcr[MAX_CPUS];
 static volatile uint32_t g_relay_active[MAX_CPUS];
@@ -1118,7 +1124,7 @@ void el2_handle_sync(TrapFrame *tf) {
             uart_puts("[EL2 SMP] PSCI_CPU_ON cpu="); uart_hex(target);
             uart_puts(" entry="); uart_hex(entry);
             uart_puts(" ctx="); uart_hex(ctx); uart_puts("\n");
-            if (target > 0 && target < MAX_CPUS) {
+            if ((CORE0_IS_FREE || target != 0) && target < MAX_CPUS) {
 #ifdef MALUM_RAMLOG_PA
                 g_cpu_reported[target] = 0u;
 #endif
@@ -1339,8 +1345,8 @@ static void el2_start_monitor(void) {
 /* RK3588 M5: the kernel's boot CPU is not the core the bootloader started (an A55) but MALUM_BOOT_CPU, an
  * A76 whose MPIDR is MALUM_BOOT_CPU << 8. It goes through the secondary path (el2_secondary_trampoline,
  * el2_secondary_main: virtual MPIDR 0x80000000 | MALUM_BOOT_CPU) and enters the kernel's cold-boot entry
- * with boot_args. This core then runs the monitor, if built in, or parks; it prints nothing after a
- * successful CPU_ON, so it never writes the console or RAM log together with the kernel. */
+ * with boot_args. This core then runs the monitor, if built in, or goes off, and the kernel may start it as CPU 0. It
+ * prints nothing after a successful CPU_ON, so it never writes the console or RAM log together with the kernel. */
 _Static_assert(MALUM_BOOT_CPU > 0 && MALUM_BOOT_CPU < MAX_CPUS, "MALUM_BOOT_CPU indexes the per-CPU arrays");
 static void el2_hand_off(void) {
     const uint64_t cpu = MALUM_BOOT_CPU;
@@ -1368,9 +1374,13 @@ static void el2_hand_off(void) {
         g_mon_t0 = el2_cntpct();
         el2_monitor_trampoline(); /* does not return */
     }
-#endif
     for (;;)
         __asm__ volatile("wfe");
+#else
+    /* CPU_OFF does not return. If it does, the kernel's CPU_ON hears "already on", and the core waits here for it. */
+    if (rc == 0) psci_smc4(0x84000002ULL, 0ULL, 0ULL, 0ULL);
+    el2_secondary_main(0);
+#endif
 }
 #endif
 
