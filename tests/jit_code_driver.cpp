@@ -1,5 +1,7 @@
+// SPDX-License-Identifier: MIT
 /* jit_code.cpp against a small model of the kernel. */
 #include "jit_code.hpp"
+#include "trap_census.hpp"
 #include "vma2_kpi.hpp"
 
 #include <cstdio>
@@ -18,7 +20,13 @@ int g_failed;
 constexpr uint64_t kCode = 0x119c08000u, kSize = 512u << 20;
 bool g_apples = true, g_interrupts;
 uint32_t g_tag = 64u;
-int g_process, g_asked, g_references, g_locked;
+int g_process, g_asked, g_references, g_locked, g_flushed;
+bool g_writable = true, g_moved, g_gone;
+uint64_t g_kept[malum::trap_census::kFlagmKeptSlots];
+/* fcvtzs w5, d2; frint32z d3, d2; fcmp d2, d3; b.ne */
+constexpr uint32_t kSite[4] = {0x1e780045u, 0x1e684043u, 0x1e632040u, 0x54000081u}, kScvtf = 0x1e6200a3u;
+alignas(4096) uint32_t g_page[2048]; /* and the kernel's next one, which is another page of the program's */
+void (*g_while_asleep)();
 } // namespace
 
 extern "C" {
@@ -41,6 +49,7 @@ void kpi_IOLockLock(malum::IOLock *) {
 }
 void kpi_IOLockUnlock(malum::IOLock *) {
     --g_locked;
+    if (g_while_asleep) g_while_asleep();
 }
 malum::task_t kpi_current_task(void) {
     return reinterpret_cast<malum::task_t>(&g_process);
@@ -73,27 +82,95 @@ int kpi_mach_vm_region(void *, uint64_t *at, uint64_t *size, int flavor, void *i
 }
 }
 
+namespace malum::jit_code {
+uint64_t translate(uint64_t va, bool write) noexcept {
+    CHECK(!g_interrupts); /* nothing may change between this and the exchange */
+    if (write) return g_writable ? 0u : 1u;
+    if (g_gone) return 1u;
+    return ((va - kCode + 0x7000000u) & ~0xfffULL) + (g_moved ? 0x4000u : 0u) + 0x800u; /* with attributes */
+}
+void flush_code() noexcept {
+    ++g_flushed;
+}
+} // namespace malum::jit_code
+
+namespace {
+/* A trap at word `at` of the page that the program has at kCode + where. */
+bool trap(uint64_t where, uint32_t at = 1u) {
+    return replace_frint(kCode + where + at * 4u, 0x7000000u + where + at * 4u,
+                         reinterpret_cast<uint64_t>(&g_page[at]));
+}
+bool kept(uint64_t where, uint32_t at = 1u) {
+    const uint64_t pa = 0x7000000u + where + at * 4u;
+    return g_kept[malum::trap_census::kept_slot(pa)] == (pa | 1u);
+}
+void put(uint32_t at = 0u) {
+    std::memset(g_page, 0, sizeof(g_page));
+    for (uint32_t i = 0; i < 4u; ++i)
+        g_page[at + i] = kSite[i];
+}
+} // namespace
+
 int main() {
-    CHECK(start());
+    CHECK(start(g_kept));
+    /* not one of Apple's programs; not marked as JavaScript; before and after the region: emulated from now on */
+    put();
     g_apples = false;
-    CHECK(!generated(kCode) && g_asked == 0);
+    CHECK(!trap(0u) && kept(0u) && g_asked == 0 && g_page[1] == kSite[1]);
     g_apples = true;
+    CHECK(!trap(0u) && g_asked == 0); /* not looked at again */
     g_tag = 0u;
-    CHECK(!generated(kCode));
+    CHECK(!trap(0x1000u) && kept(0x1000u) && g_asked == 1);
     g_tag = 64u;
-    CHECK(!generated(kCode - 4u) && !generated(kCode + kSize));
-    CHECK(generated(kCode + 0x60bc8u));
-    /* known now, but not to another program with the same map */
+    CHECK(!trap(kSize) && kept(kSize) && g_page[1] == kSite[1] && g_flushed == 0);
+    /* replaced, for every core, and not remembered as kept */
+    CHECK(trap(0x2000u) && g_page[1] == kScvtf && !kept(0x2000u) && g_flushed == 1);
+    CHECK(g_page[0] == kSite[0] && g_page[2] == kSite[2] && g_page[3] == kSite[3]);
+    /* the region is known now, but not for another program with the same map */
     const int asked = g_asked;
-    CHECK(generated(kCode) && generated(kCode + kSize - 4u) && g_asked == asked);
-    CHECK(!generated(kCode - 4u) && !generated(kCode + kSize));
+    put();
+    CHECK(trap(0x3000u) && trap(0x3000u) == false && g_asked == asked);
     g_apples = false;
     g_process = 1;
-    CHECK(!generated(kCode));
-    /* more programs than entries */
+    put();
+    CHECK(!trap(0x4000u) && kept(0x4000u) && g_page[1] == kSite[1]);
     g_apples = true;
-    for (g_process = 2; g_process < 80; ++g_process)
-        CHECK(generated(kCode));
+    /* another use of the instruction, and one whose neighbours are on another page */
+    g_page[3] = 0xd503201fu;
+    CHECK(!trap(0x5000u) && kept(0x5000u) && g_page[1] == kSite[1]);
+    put(1021u);
+    CHECK(!trap(0x6000u, 1022u) && kept(0x6000u, 1022u) && g_page[1022] == kSite[1]);
+    put(1023u);
+    CHECK(!trap(0x6000u, 1024u) && kept(0x6000u, 1024u) && g_page[1024] == kSite[1]);
+    put(1020u);
+    CHECK(trap(0x6000u, 1021u) && g_page[1021] == kScvtf);
+    /* the kernel cannot write there */
+    put();
+    g_writable = false;
+    CHECK(!trap(0x7000u) && kept(0x7000u) && g_page[1] == kSite[1]);
+    g_writable = true;
+    /* the page has moved or gone, or the program has written other code, while this slept: untouched, and it may trap again */
+    g_moved = true;
+    CHECK(!trap(0x8000u) && !kept(0x8000u) && g_page[1] == kSite[1]);
+    g_moved = false;
+    g_gone = true;
+    CHECK(!trap(0x8000u) && !kept(0x8000u) && g_page[1] == kSite[1]);
+    g_gone = false;
+    g_while_asleep = [] { g_page[0] = 0xd503201fu; };
+    CHECK(!trap(0x8000u) && !kept(0x8000u) && g_page[1] == kSite[1]);
+    g_while_asleep = [] { g_page[1] = kScvtf; }; /* another core was faster */
+    put();
+    CHECK(!trap(0x8000u) && !kept(0x8000u) && g_page[1] == kScvtf);
+    g_while_asleep = nullptr;
+    /* a library in the shared cache is left alone, without a place in the table */
+    put();
+    CHECK(!replace_frint(0x180001004u, 0x9001004u, reinterpret_cast<uint64_t>(&g_page[1])));
+    CHECK(g_page[1] == kSite[1] && g_kept[malum::trap_census::kept_slot(0x9001004u)] == 0u);
+    /* more programs than entries */
+    for (g_process = 2; g_process < 80; ++g_process) {
+        put();
+        CHECK(trap(0xa000u));
+    }
     CHECK(g_references == 0 && g_locked == 0 && !g_interrupts);
     if (!g_failed) std::puts("ok");
     return g_failed;

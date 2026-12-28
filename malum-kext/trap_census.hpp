@@ -53,9 +53,17 @@ constexpr uint32_t rosetta_cpu(uint64_t flags) noexcept {
 }
 /* Slots of the flagm_kept table: physical addresses (| 1) of FlagM sites the shim has seen and kept. */
 inline constexpr uint32_t kFlagmKeptSlots = 16384u;
+/* Where pa is in it: flagm_kept_slot() in the shim, KEPT_SLOT_MASK in flagm_fast.S. */
+constexpr uint32_t kept_slot(uint64_t pa) noexcept {
+    return static_cast<uint32_t>((pa >> 2) ^ (pa >> 16)) & (kFlagmKeptSlots - 1u);
+}
+/* The dyld shared cache of arm64 programs (XNU: SHARED_REGION_BASE_ARM64, SHARED_REGION_SIZE_ARM64) */
+constexpr bool in_shared_cache(uint64_t pc) noexcept {
+    return pc - 0x180000000ULL < 0x100000000ULL;
+}
 using RecordFn = void (*)(uint64_t pc, uint32_t insn, uint32_t disp, uint32_t detail);
 using VeneerSlotFn = uint64_t (*)(uint64_t pc, uint32_t insn, uint64_t *code) noexcept;
-using JitCodeFn = bool (*)(uint64_t pc) noexcept;
+using FrintFn = bool (*)(uint64_t pc, uint64_t pa, uint64_t kva) noexcept;
 struct Abi {
     uint64_t magic;
     RecordFn record;          /* nullptr until start() has enabled the census */
@@ -63,7 +71,7 @@ struct Abi {
     uint64_t *flagm_kept;     /* kFlagmKeptSlots words, or nullptr; set before kFlagFlagmNop */
     uint64_t t1_hvc_logs;     /* EL1 gate for MALUM_HVC_EL0_TIER1 (capped at 12 boot logs) */
     VeneerSlotFn veneer_slot; /* flagm_veneers::slot, or nullptr */
-    JitCodeFn jit_code;       /* jit_code::generated, or nullptr */
+    FrintFn frint;            /* jit_code::replace_frint, or nullptr */
     uint64_t reserved[1];
     /* Interrupts. EL2 writes no_relay before XNU starts (and clears it if a later CPU needs the relay), so it
      * has a cache line that nothing in EL1 writes. sleh_irq counts every interrupt entry in irqs, with one
@@ -78,7 +86,7 @@ struct Abi {
  *      SETF16 AXFLAG XAFLAG (Rosetta 2) and FJCVTZS FRINT32Z/32X/64Z/64X (JavaScript JITs)
  *   2  replace each FlagM instruction whose flags are dead by a NOP the first time it traps
  *      (malum-xlate/flagm_sites.h), and each FRINT32Z in what JavaScriptCore generates in Apple's programs by a SCVTF
- *      (malum-xlate/frint_site.h, jit_code.hpp)
+ *      (malum-kext/frint_site.h, jit_code.hpp)
  *   4  replace a CFINV or RMIF that is left in code that a native program can write to by a branch to instructions
  *      that do the same (flagm_veneer.h, flagm_veneers.hpp); needs 2
  * Other bits are ignored. */

@@ -1,4 +1,5 @@
-"""FRINT32Z in generated JavaScript (malum-xlate/frint_site.h) and where that is (malum-kext/jit_code.cpp)."""
+# SPDX-License-Identifier: MIT
+"""FRINT32Z in generated JavaScript (malum-kext/frint_site.h) and where that is (core/kext/jit_code.cpp)."""
 import shutil
 import subprocess
 import sys
@@ -17,7 +18,7 @@ class FrintSite(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             exe = Path(directory) / "diff"
             subprocess.run(["aarch64-linux-gnu-gcc", "-static", "-O2", "-Wall", "-Wextra", "-Werror", "-march=armv8.5-a",
-                            "-I", str(TESTS.parent / "malum-xlate"), str(TESTS / "frint_site_diff.c"), "-o", str(exe)],
+                            "-I", str(KEXT), str(TESTS / "frint_site_diff.c"), "-o", str(exe)],
                            check=True)
             done = subprocess.run(["qemu-aarch64", "-cpu", "max", str(exe)], capture_output=True, text=True, timeout=120)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)

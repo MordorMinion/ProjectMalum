@@ -49,7 +49,7 @@
 .equ ABI_RECORD_OFF, 8
 .equ ABI_FLAGS_OFF, 16
 .equ ABI_KEPT_OFF, 24
-.equ ABI_JIT_CODE_OFF, 48
+.equ ABI_FRINT_OFF, 48
 .equ ABI_FLAG_FLAGM_FAST_BIT, 1
 .equ ABI_FLAG_FLAGM_NOP_BIT, 2
 .equ KEPT_SLOT_MASK, 0x3fff
@@ -299,12 +299,12 @@ flagm_fast_entry:
     ldp     x0, x1, [sp], #64
     b       flagm_xnu_el0_sync
 
-// FRINT32Z Dd, Dn. In code that a program has brought, the C shim gets each site once: it may put a SCVTF there (frint_site.h),
-// or remember the site as kept. x2 = pc, x3 = pa.
+// FRINT32Z Dd, Dn. Each site in a program's own code goes to the C shim and the kext once: they put a SCVTF there
+// (malum-kext/frint_site.h), or remember the site as kept. Those in the shared cache stay as they are. x2 = pc, x3 = pa.
 .Lfrint_site:
     adrp    x0, flagm_trap_abi
     add     x0, x0, #:lo12:flagm_trap_abi
-    ldr     x5, [x0, #ABI_JIT_CODE_OFF]
+    ldr     x5, [x0, #ABI_FRINT_OFF]
     cbz     x5, .Lfp
     lsr     x5, x2, #31                     // in_shared_region(): libraries, which stay as they are
     sub     x5, x5, #3

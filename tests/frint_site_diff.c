@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT
  *
- * malum-xlate/frint_site.h against the processor's own FRINT32Z, on one that has it (qemu-aarch64 -cpu max): the same way at
+ * malum-kext/frint_site.h against the processor's own FRINT32Z, on one that has it (qemu-aarch64 -cpu max): the same way at
  * the branch, the same integer and flags for it, for values around every border. */
 #include <stdint.h>
 #include <stdio.h>

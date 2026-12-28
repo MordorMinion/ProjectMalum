@@ -193,8 +193,10 @@ uint64_t configure_shim() noexcept {
                          flagm_veneers::start();
     __atomic_store_n(&malum_trap_census_abi.veneer_slot, veneers ? &flagm_veneers::slot : nullptr,
                      __ATOMIC_RELEASE);
-    const bool jit = (flagm & kFlagFlagmNop) != 0u && jit_code::start();
-    __atomic_store_n(&malum_trap_census_abi.jit_code, jit ? &jit_code::generated : nullptr, __ATOMIC_RELEASE);
+    /* Without it a FRINT32Z in generated JavaScript is emulated every time (frint_site.h). */
+    const bool frint = (flagm & kFlagFlagmNop) != 0u && jit_code::start(malum_trap_census_abi.flagm_kept);
+    __atomic_store_n(&malum_trap_census_abi.frint, frint ? &jit_code::replace_frint : nullptr,
+                     __ATOMIC_RELEASE);
     uint32_t rosetta_arg = 0u;
     const bool has_rosetta =
         kpi_PE_parse_boot_argn("malum_rosetta_cpu", &rosetta_arg, sizeof(rosetta_arg)) != 0;

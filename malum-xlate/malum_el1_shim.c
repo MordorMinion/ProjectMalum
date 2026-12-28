@@ -186,7 +186,7 @@ static __attribute__((noinline)) int el0_store(arm_saved_state64_t *ss, uint64_t
 #define TRAP_ABI_T1_LOGS 4u /* word index: EL1 gate for MALUM_HVC_EL0_TIER1 (cap 12) */
 #define TRAP_ABI_VENEER_SLOT 5u
 #define TRAP_ABI_VENEER_WORDS 8u
-#define TRAP_ABI_JIT_CODE 6u
+#define TRAP_ABI_FRINT 6u
 #define TRAP_ABI_NO_RELAY 8u /* word index */
 #define TRAP_ABI_IRQS 16u
 #define TRAP_ABI_IRQ_CPUS 4u
@@ -221,6 +221,7 @@ struct shim_note {
 };
 
 typedef void (*trap_census_fn_t)(uint64_t pc, uint32_t insn, uint32_t disp, uint32_t detail);
+typedef _Bool (*frint_fn_t)(uint64_t pc, uint64_t pa, uint64_t kva);
 
 static inline void census_record(uint64_t pc, const struct shim_note *note, int rc) {
     const volatile uint64_t *abi = (const volatile uint64_t *)TRAP_ABI_VA;
@@ -261,7 +262,6 @@ static inline uint64_t abi_flags(void) {
  * the instruction becomes a branch to a veneer (malum-kext/flagm_veneer.h), which depends on the instruction itself only and not on the
  * code around it: if the kext finds room for one near by, and if the page is the program's alone. */
 #include "flagm_sites.h"
-#include "frint_site.h"
 
 /* Every core fetches the word at kva anew. By the kernel's address, not the program's: another thread can unmap that at
  * any time, and IC IVAU of an unmapped address is a fault, at EL1 the end of the kernel. IC IVAU at the kernel's address would
@@ -317,26 +317,6 @@ static __attribute__((noinline)) int site_replace(uint64_t kva, uint32_t w, uint
     if (old != w) return 0;
     flush_code_word(kva);
     return 1;
-}
-
-/* After the FRINT32Z w at user pc was emulated: the SCVTF that does as well there, or remember it as kept, so that flagm_fast.S
- * does the next ones. Returns 1 if the word was rewritten. */
-static int frint_site_rewrite(uint64_t pc, uint64_t pa, uint64_t kva, uint32_t w) {
-    const volatile uint64_t *abi = (const volatile uint64_t *)TRAP_ABI_VA;
-    volatile uint64_t *kept = (volatile uint64_t *)abi[3];
-    const uint64_t fn = abi[TRAP_ABI_JIT_CODE], at = (kva & 0x3fffULL) >> 2;
-    if (kept == 0 || fn - TRAP_KEXT_RX_VA >= TRAP_KEXT_RX_MAX || in_shared_region(pc)) return 0;
-    volatile uint64_t *slot = &kept[flagm_kept_slot(pa)];
-    if (*slot == (pa | 1ULL)) return 0;
-    const uint32_t repl = at >= 1u && at <= 0xffdu ? frint_site((const volatile uint32_t *)kva) : 0u;
-    int done = -1;
-    if (repl != 0u && ((_Bool(*)(uint64_t))fn)(pc)) {
-        /* Not if the page has moved, or been taken away, while the kext looked: it traps again. */
-        if (user_kva(pc) != kva || frint_site((const volatile uint32_t *)kva) != repl) return 0;
-        done = site_replace(kva, w, repl);
-    }
-    if (done < 0) *slot = pa | 1ULL;
-    return done > 0;
 }
 
 /* After the FlagM instruction w at user pc (physical pa, direct-map kva) was emulated: replace it by a NOP
@@ -430,9 +410,12 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
      * steady-state trap source, and disjoint from every encoding below. */
     note->disp = CENSUS_EMUL_TIER3;
     if (fp_fast_emulate(ss, w) == SHIM_HANDLED) {
-        if ((w & 0xfffffc00u) == 0x1e684000u && !current_thread_translated() &&
-            frint_site_rewrite(pc, pa, kva, w))
-            note->disp = CENSUS_WORD_REWRITE;
+        /* FRINT32Z Dd, Dn: the kext may put a SCVTF there that does as well (malum-kext/frint_site.h). */
+        if ((w & 0xfffffc00u) == 0x1e684000u && abi_flags() != 0ULL) {
+            const uint64_t fn = ((const volatile uint64_t *)TRAP_ABI_VA)[TRAP_ABI_FRINT];
+            if (fn - TRAP_KEXT_RX_VA < TRAP_KEXT_RX_MAX && ((frint_fn_t)fn)(pc, pa, kva))
+                note->disp = CENSUS_WORD_REWRITE;
+        }
         return SHIM_HANDLED;
     }
     const uint32_t cpsr_before = ss->cpsr;

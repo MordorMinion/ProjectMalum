@@ -562,8 +562,8 @@ void test_start_and_abi() {
     assert(malum_trap_census_abi.flags == 0u);
     assert(sizeof(Abi) == 384 && offsetof(Abi, record) == 8 && offsetof(Abi, flags) == 16 &&
            offsetof(Abi, flagm_kept) == 24 && offsetof(Abi, t1_hvc_logs) == 32 &&
-           offsetof(Abi, veneer_slot) == 40 && offsetof(Abi, jit_code) == 48 &&
-           offsetof(Abi, no_relay) == 64 && offsetof(Abi, irqs) == 128);
+           offsetof(Abi, veneer_slot) == 40 && offsetof(Abi, frint) == 48 && offsetof(Abi, no_relay) == 64 &&
+           offsetof(Abi, irqs) == 128);
 
     reset_stubs();
     assert(!start());
@@ -751,7 +751,7 @@ void test_flagm_policy() {
         (void)configure_shim();
         assert((malum_trap_census_abi.veneer_slot == &malum::flagm_veneers::slot) == c.there);
         assert(c.there || malum_trap_census_abi.veneer_slot == nullptr);
-        assert((malum_trap_census_abi.jit_code != nullptr) ==
+        assert((malum_trap_census_abi.frint != nullptr) ==
                ((malum_trap_census_abi.flags & kFlagFlagmNop) != 0u));
         std::free(malum_trap_census_abi.flagm_kept);
         malum_trap_census_abi.flagm_kept = nullptr;
@@ -803,10 +803,10 @@ uint64_t slot(uint64_t, uint32_t, uint64_t *) noexcept {
 } // namespace malum::flagm_veneers
 
 namespace malum::jit_code {
-bool start() noexcept {
+bool start(uint64_t *) noexcept {
     return true;
 }
-bool generated(uint64_t) noexcept {
+bool replace_frint(uint64_t, uint64_t, uint64_t) noexcept {
     return false;
 }
 } // namespace malum::jit_code

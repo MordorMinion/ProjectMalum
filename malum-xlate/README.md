@@ -157,7 +157,7 @@ the machine by `insncheck/veneers.c`.
 
 JavaScriptCore generates `FRINT32Z` and `FJCVTZS` (FEAT_FRINTTS, FEAT_JSCVT) in all of Apple's programs and asks nobody whether the processor has them.
 `FRINT32Z` only ever answers whether a number was an integer, between an `FCVTZS` and an `FCMP`. When such a one traps for the first time, `SCVTF` of the
-integer takes its place (`frint_site.h`): 2.5 ns instead of 120. The shim does that in memory that the program has marked as generated
+integer takes its place (`malum-kext/frint_site.h`): 2.5 ns instead of 120. The shim does that in memory that the program has marked as generated
 JavaScript, in Apple's own programs only (`malum-kext/jit_code.cpp`). The two differ in the sign of zero. In WebKit's source (December 2026) all
 five places that generate the instruction only compare the result with the number, take the sign from the number, and use `SCVTF` themselves
 where `FRINT32Z` is missing. `tests/test_frint_site.py` compares both in QEMU. `FJCVTZS`, for
