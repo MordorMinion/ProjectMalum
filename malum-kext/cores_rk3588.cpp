@@ -29,14 +29,22 @@ uint32_t idle_since(uint32_t cpu) noexcept {
     return since;
 }
 
-/* The scheduler's counts of waiting threads (gen_vma2_kpi.py), one for each of its buckets: fixed priority, foreground,
- * default, utility, background. The last two are the services that macOS always has something to do for. One of
- * those may wait, as it did before; a queue of them, as after a start, is work for more cores. */
-bool enough_wait() noexcept {
-    uint32_t count[5];
-    for (uint32_t i = 0; i < 5u; ++i)
+uint32_t
+    g_seen; /* the last look: groups that waited in the foreground, and in the background in the upper half */
+
+/* The scheduler's counts (gen_vma2_kpi.py), one for each of its buckets: fixed priority, foreground, user-initiated, default,
+ * utility, background.
+ *
+ * Runs in an interrupt of a slow core, which has nothing to do then. The thread below cannot look by itself: with four busy
+ * threads on the fast cores it takes the place of one, and finds that one waiting each time. It sleeps again when this counts. */
+void look(void *seen) noexcept {
+    constexpr uint32_t kUntilItSleepsUs = 150u;
+    uint32_t count[6];
+    udelay(kUntilItSleepsUs);
+    for (uint32_t i = 0; i < 6u; ++i)
         count[i] = __atomic_load_n(&kpi_sched_waiting[i], __ATOMIC_RELAXED);
-    return count[0] + count[1] + count[2] != 0u || count[3] + count[4] >= 2u;
+    const uint32_t foreground = count[0] + count[1] + count[2] + count[3], background = count[4] + count[5];
+    __atomic_store_n(static_cast<uint32_t *>(seen), foreground | background << 16, __ATOMIC_RELAXED);
 }
 
 void recommend(bool slow) noexcept {
@@ -45,10 +53,14 @@ void recommend(bool slow) noexcept {
 
 void watch(void *) noexcept {
     Policy policy{};
+    Waiting waiting{};
     bool told = false;
     uint64_t last = now_usec();
     for (;;) {
+        __atomic_store_n(&g_seen, 0u, __ATOMIC_RELAXED);
+        if (!policy.slow) (void)kpi_cpu_xcall(static_cast<int>(g_count - 1u), look, &g_seen);
         kpi_IOSleep(kPeriodMs);
+        const uint32_t seen = __atomic_load_n(&g_seen, __ATOMIC_RELAXED);
         const uint64_t now = now_usec(), spent = now - last;
         last = now;
         uint32_t fast = 0u, slow = 0u;
@@ -59,8 +71,8 @@ void watch(void *) noexcept {
             return static_cast<uint32_t>(ticks * 10000000ull / spent);
         };
         const bool before = policy.slow;
-        if (policy.step(kFast, permille(fast), g_count - kFast, permille(slow), enough_wait()) == before)
-            continue;
+        const bool enough = waiting.step(seen & 0xffffu, seen >> 16);
+        if (policy.step(kFast, permille(fast), g_count - kFast, permille(slow), enough) == before) continue;
         recommend(policy.slow);
         if (!told) klog("[MALUM-CORES] the fast cores are busy: %u slow ones help\n", g_count - kFast);
         told = true;

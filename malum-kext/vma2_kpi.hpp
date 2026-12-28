@@ -261,9 +261,13 @@ int kpi_thread_policy_set(void *thread, uint32_t flavor, const uint32_t *policy_
 void kpi_nanoseconds_to_absolutetime(uint64_t nanoseconds, uint64_t *result);
 int kpi_processor_info(void *processor, int flavor, void *host, int *info, uint32_t *count);
 void *kpi_cpu_to_processor(int cpu);
+/* Has another core call `what` in an interrupt, without waiting for it. `argument` must not
+ * be null: XNU panics. Not 0 if that core is off. */
+int kpi_cpu_xcall(int cpu, void (*what)(void *), void *argument);
 /* A bit for each CPU that may run threads; takes the scheduler's locks itself. */
 void kpi_sched_perfcontrol_update_recommended_cores(uint32_t cpus);
-extern uint32_t kpi_sched_waiting[5]; /* threads in the run queues, by scheduling bucket; read only */
+extern uint32_t
+    kpi_sched_waiting[6]; /* groups of threads in the run queues, by scheduling bucket; read only */
 int kpi_ml_get_cpu_count(void);
 extern int kpi_hz;
 int kpi_IOFindBSDRoot(char *rootName, unsigned int rootNameSize, uint32_t *rootDev, uint32_t *flags);

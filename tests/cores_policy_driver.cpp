@@ -4,6 +4,7 @@
 #include <cstdio>
 
 using malum::cores::Policy;
+using malum::cores::Waiting;
 
 namespace {
 int g_failed;
@@ -34,6 +35,16 @@ int main() {
     Policy q{};
     for (unsigned i = 0; i < 200; ++i)
         check(!q.step(4u, i % 3u ? 0u : 500u, 3u, 3000u, true), "short bursts do not let them in");
+    Waiting w{};
+    for (unsigned i = 1; i <= 10u; ++i)
+        check(w.step(1u, 0u) == (i >= 5u), "a group in the foreground counts after five looks");
+    check(!w.step(0u, 0u) && w.step(1u, 0u), "a look that finds none does not start the time anew");
+    w = {};
+    for (unsigned i = 1; i <= 10u; ++i)
+        check(w.step(0u, 1u) == (i == 10u), "a group in the background counts after ten");
+    w = {};
+    for (unsigned i = 0; i < 200u; ++i)
+        check(!w.step(i % 8u < 3u, i % 5u < 2u ? 3u : 0u), "three looks in a row now and then never count");
     if (!g_failed) std::puts("ok");
     return g_failed;
 }

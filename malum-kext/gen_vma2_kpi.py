@@ -62,6 +62,7 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     # Per-CPU idle accounting (PROCESSOR_CPU_LOAD_INFO) for CPU DVFS governor
     ("kpi_processor_info", "_processor_info"),
     ("kpi_cpu_to_processor", "_cpu_to_processor"),
+    ("kpi_cpu_xcall", "_cpu_xcall"),
     ("kpi_ml_get_cpu_count", "_ml_get_cpu_count"),
     ("kpi_sched_perfcontrol_update_recommended_cores", "_sched_perfcontrol_update_recommended_cores"),
     ("kpi_hz", "_hz"),
@@ -879,7 +880,7 @@ def find_sysctl_hv_vmm_present(raw: bytes, syms: dict[str, int]) -> int:
 
 
 def find_waiting_threads(raw: bytes, syms: dict[str, int]) -> int:
-    """The scheduler's counts of threads that wait for a CPU, a 32-bit word for each of the five buckets.
+    """The scheduler's counts of groups of threads that wait for a CPU, a 32-bit word for each of the six buckets.
 
     Putting a thread into a run queue and taking it out change the word of its bucket, and nothing else does:
     ADRP Xa; ADD Xa, Xa, #lo; ADD Xa, Xa, Xb, LSL #2; MOV W, #1 or #-1; LDADD W, W, [Xa].
