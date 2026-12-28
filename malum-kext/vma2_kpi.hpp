@@ -399,6 +399,11 @@ int kpi_copyin(uint64_t uaddr, void *kaddr, size_t nbytes);
 void *kpi_get_task_map(malum::task_t task);
 int kpi_mach_vm_allocate(void *map, uint64_t *address, uint64_t size, int flags);
 int kpi_mach_vm_deallocate(void *map, uint64_t address, uint64_t size);
+/* flavor and info: mach/vm_region.h; the region at or after *address */
+int kpi_mach_vm_region(void *map, uint64_t *address, uint64_t *size, int flavor, void *info, uint32_t *count,
+                       void **object_name);
+/* Whether the program is one of Apple's own (bsd/sys/codesign.h) */
+int kpi_csproc_get_platform_binary(void *proc);
 int kpi_mach_vm_protect(void *map, uint64_t address, uint64_t size, int set_maximum, int protection);
 int kpi_vm_map_wire(void *map, uint64_t start, uint64_t end, int access, int user_wire);
 uint32_t kpi_kauth_getuid(void);

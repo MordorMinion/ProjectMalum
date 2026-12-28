@@ -161,6 +161,7 @@ SOURCES = [
     "freeze_probe.cpp",
     "trap_census.cpp",
     "flagm_veneers.cpp",
+    "jit_code.cpp",
     "malum_pi5_entry.cpp",
 ]
 
@@ -238,6 +239,7 @@ COMPACT_OPT_SOURCES: frozenset[str] = frozenset({
     "freeze_probe.cpp",
     "trap_census.cpp",
     "flagm_veneers.cpp",
+    "jit_code.cpp",
     "malum_pi5_entry.cpp",
     "eth_registry.cpp",
     "netdisk.cpp",

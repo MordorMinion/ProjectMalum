@@ -156,6 +156,8 @@ REQUIRED_KPIS: list[tuple[str, str]] = [
     ("kpi_mach_vm_allocate", "_mach_vm_allocate"),
     ("kpi_mach_vm_deallocate", "_mach_vm_deallocate"),
     ("kpi_mach_vm_protect", "_mach_vm_protect"),
+    ("kpi_mach_vm_region", "_mach_vm_region"),
+    ("kpi_csproc_get_platform_binary", "_csproc_get_platform_binary"),
     ("kpi_vm_map_wire", "_vm_map_wire"),
     ("kpi_kauth_getuid", "_kauth_getuid"),
     ("kpi_proc_find", "_proc_find"),
