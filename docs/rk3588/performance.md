@@ -106,6 +106,10 @@ What was not:
   faster by more than 2 %. Programs made for Apple silicon bring their own: Steam's Chromium runs up to 800,000 `LDAPUR` and `STLUR` a second while it
   starts, and The Long Dark 47,000 `EOR3`. Those are emulated in the exception vector now, in 125 and 92 ns instead of about 600. Steam's window is
   there after 9 to 10 s, before after 15 to 24.
+- **JavaScript that calculates** is 4 to 9 times as fast in Safari since 28 December: a bilinear picture of 960x600 takes 24 ms instead of 88, a terrain from noise
+  25 instead of 181, a chart of 200,000 values 6 instead of 57. `Math.floor()`, `Math.round()` and an index with a fraction took 120 ns each, for
+  `FRINT32Z`, and take 2.5 to 4 now ([README](../../malum-xlate/README.md)). Web pages with little of that are as before: Speedometer 3.1 7.66 and 7.52, before
+  7.72 and 7.66.
 - **The system does not make code slower**, but for such instructions. A program that walks a tree of objects as a scene graph does, from the same source and
   compiler, takes the same time on both: 4375 objects 49 ns each in macOS and 58 in Linux; 15,818 objects 59 and 100, or 59 and 58
   from one block of memory. Beside SuperTuxKart the last pair becomes 94 and 78, as WindowServer and `malum_gpud` use the 3 MB of L3

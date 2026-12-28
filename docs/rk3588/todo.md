@@ -25,9 +25,12 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
         any more, and the program lies in the SPI flash
   - Each step with checksums on all cores, the GPU's tests, the temperature and the over-temperature reset, as for the steps before; and
     the numbers in [performance.md](performance.md) stay those at the usual clocks, on both systems
-- [ ] **More instructions that this processor lacks and the kernel imitates.** Counted so far (`malum_trapstat=1`): games, Steam, Safari's start. `LDRAA`,
-      `LDAPUR`, `STLUR`, `EOR3` and `BCAX` are done ([README](../../malum-xlate/README.md)). Not counted: LibreOffice, video, compiling, copying
-      large files, pages with much JavaScript. Spotlight's `corespotlightd` uses `SHA512H` and others of that kind for its index.
+- [ ] **More instructions that this processor lacks and the kernel imitates.** Counted (`malum_trapstat=1`): games, Steam, Safari, LibreOffice, compiling,
+      copying and packing files, encryption, Python, video. Done: `LDRAA`, `LDAPUR`, `STLUR`, `EOR3`, `BCAX`, and `FRINT32Z` in JavaScript
+      ([README](../../malum-xlate/README.md)). Left, with 105 ns each:
+  - [ ] `FJCVTZS`, for `x | 0` of numbers with a fraction in JavaScript. Nothing does the same in its place, and there is no room for other
+        instructions in reach of a branch: macOS surrounds the code of Safari's pages with guards and refuses to take one away
+  - Rare: `EOR3` and others of FEAT_SHA3 for checksums in Python and in Spotlight's `corespotlightd`
 - [ ] **The Witcher 2 (arm64, OpenGL) from Steam** starts, plays its videos, looks right and can be played, with medium settings. Menu 57 to 59
       pictures a second, the first view of the tutorial 18.9 at 1280x720:
   - [ ] **The GPU sets the pace.** A recording of one picture at 1280x720 has 69 passes: with a wait after each, 12.4 ms of the processor and 55.6 of the GPU
@@ -52,8 +55,9 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
 - [x] **macOS's picture directly on the display,** without the kernel's copy of it (27 December, [performance.md](performance.md)). Left:
   - [ ] The main project's displays have the same copy. What of this is of use there: WindowServer's two switches
   - [ ] The pointer as a layer of the display controller: 0.1 ms less for each picture
-- [ ] **A check of what the desktop looks like** after each change of the GPU driver: login window, Dock and widgets against a picture that
-      was right. The clock and the widgets' text were missing for three commits while all tests passed.
+- [x] **A check of what the desktop looks like:** login window, desktop, windows in front and behind, and Mission Control against pictures that were
+      right, apart from the clock and the weather (28 December). It finds the missing corner of the user's picture and the black windows that
+      all tests had passed. It takes its pictures from a KVM, so it is not in this repository
 
 ## Together with ProjectMalum
 
