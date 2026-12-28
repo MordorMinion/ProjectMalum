@@ -350,6 +350,51 @@ static void tex_drop(struct tex *e) {
     *e = texs[--ntex];
 }
 
+/* Targets that WindowServer has given back, for the next one of the same shape. It takes new ones for each picture, and to make
+ * and destroy them takes many calls to the kernel, and a wait for the GPU. */
+static struct tex spares[64];
+static unsigned nspares;
+#define SPARE_FRAMES 120u /* kept for so long */
+
+static void spare_destroy(unsigned i) {
+    wait_for_texture(&spares[i]);
+    tex_empty(&spares[i]);
+    spares[i] = spares[--nspares];
+}
+
+/* tex_drop() for a texture that may be of use again */
+static void tex_retire(struct tex *e) {
+    if (!e->rt || e->surface || e->video.w || e->plane[0]) {
+        tex_drop(e);
+        return;
+    }
+    if (nspares == sizeof spares / sizeof *spares) {
+        unsigned oldest = 0;
+        for (unsigned i = 1; i < nspares; i++)
+            if (spares[i].last_use < spares[oldest].last_use) oldest = i;
+        spare_destroy(oldest);
+    }
+    spares[nspares++] = *e;
+    *e = texs[--ntex];
+}
+
+/* Its contents are any. The GPU may still read it for draws before; those that come now are in line behind them. */
+static struct rwa_texture *spare_take(unsigned w, unsigned h, unsigned fmt, unsigned levels) {
+    for (unsigned i = nspares; i-- > 0;) {
+        if (spares[i].w != w || spares[i].h != h || spares[i].fmt != fmt || spares[i].levels != levels)
+            continue;
+        struct rwa_texture *t = spares[i].t;
+        spares[i] = spares[--nspares];
+        return t;
+    }
+    return NULL;
+}
+
+static void spares_age(void) {
+    for (unsigned i = nspares; i-- > 0;)
+        if (spares[i].last_use + SPARE_FRAMES < frame_no) spare_destroy(i);
+}
+
 static struct rwa_texture *tex_ready(struct tex *e);
 
 static struct tex *tex_add(uint64_t id, struct rwa_texture *t, unsigned w, unsigned h, unsigned fmt,
@@ -556,8 +601,11 @@ static void on_pass(const struct mg_pass *m, const uint8_t *init) {
         tex_drop(e);
         e = NULL;
     }
+    const int loads = m->load == 1 || level; /* `init` may be written by the CPU, which waits for no draws */
     if (!e) {
-        e = tex_make(m->id, m->w, m->h, m->fmt, levels, 1, why, sizeof why);
+        struct rwa_texture *t = loads || ntex >= TEXTURES ? NULL : spare_take(m->w, m->h, m->fmt, levels);
+        e = t ? tex_add(m->id, t, m->w, m->h, m->fmt, levels, 1)
+              : tex_make(m->id, m->w, m->h, m->fmt, levels, 1, why, sizeof why);
         fresh = 1;
         if (!e) {
             printf("pass target %ux%u fmt %u, %u levels: %s\n", m->w, m->h, m->fmt, levels, why);
@@ -713,8 +761,17 @@ static double now_ms(void) {
 }
 
 static const struct pipe_ent *find_pipeline(const char *label) {
+    static uint16_t seen[1024]; /* where a label was last time */
+    unsigned hash = 5381;
+    for (const char *c = label; *c; c++)
+        hash = hash * 33 + (unsigned char)*c;
+    uint16_t *at = &seen[hash % (sizeof seen / sizeof *seen)];
+    if (*at < npipes && !strcmp(pipes[*at].label, label)) return &pipes[*at];
     for (unsigned i = 0; i < npipes; i++)
-        if (!strcmp(pipes[i].label, label)) return &pipes[i];
+        if (!strcmp(pipes[i].label, label)) {
+            *at = (uint16_t)i;
+            return &pipes[i];
+        }
     return NULL;
 }
 
@@ -1499,12 +1556,15 @@ static void on_present(const struct mg_present *m, struct mg_reply *rep) {
     pool_reset();
     ycbcr_give_up();
     evict();
+    spares_age();
 }
 
 static void reset_state(void) {
     finish();
     while (ntex)
         tex_empty(&texs[--ntex]);
+    while (nspares)
+        tex_empty(&spares[--nspares]);
     pool_reset();
     memset(&samplers, 0, sizeof samplers);
     textures_released = 0;
@@ -1664,7 +1724,7 @@ static int dispatch(const struct mg_hdr *h, uint8_t *buf, struct mg_reply *rep) 
         memcpy(&id, buf, sizeof id);
         struct tex *e = tex_find(id);
         if (e) {
-            tex_drop(e);
+            tex_retire(e);
             textures_released++;
         }
         break;
