@@ -43,7 +43,8 @@ namespace {
 /* Keep the pages in place; false, and all is given back, unless they can all be mapped. */
 bool wire(Surface &memory, IODirection direction) noexcept {
     if (kpi_IOGeneralMemoryDescriptor_prepare(memory.memory, direction) != kIOReturnSuccess) {
-        kpi_OSObject_release(reinterpret_cast<const OSObject *>(memory.memory));
+        kpi_OSObject_release(memory.surface ? reinterpret_cast<const OSObject *>(memory.surface)
+                                            : reinterpret_cast<const OSObject *>(memory.memory));
         memory = {};
         return false;
     }
@@ -55,6 +56,18 @@ bool wire(Surface &memory, IODirection direction) noexcept {
     return false;
 }
 
+/* Takes over a reference to the surface. */
+bool surface_take(IOSurface *surface, Surface &out) noexcept {
+    out = {surface, kpi_IOSurface_getMemoryDescriptor(surface), 0u, false, false};
+    if (out.memory) out.size = kpi_IOMemoryDescriptor_getLength(out.memory);
+    if (out.size == 0u || out.size % kPage != 0u || out.size > kMaxSize) {
+        kpi_OSObject_release(reinterpret_cast<const OSObject *>(surface));
+        out = {};
+        return false;
+    }
+    return wire(out, kIODirectionInOut);
+}
+
 } // namespace
 
 bool surface_open(uint32_t id, uint32_t pid, Surface &out) noexcept {
@@ -64,19 +77,15 @@ bool surface_open(uint32_t id, uint32_t pid, Surface &out) noexcept {
     IOSurface *surface = kpi_IOSurfaceRoot_lookupSurface(root, id, kpi_proc_task(process));
     (void)kpi_proc_rele(process);
     if (!surface) return false;
-    out = {surface, kpi_IOSurface_getMemoryDescriptor(surface), 0u, false, false};
-    if (out.memory) out.size = kpi_IOMemoryDescriptor_getLength(out.memory);
-    if (out.size == 0u || out.size % kPage != 0u || out.size > kMaxSize ||
-        kpi_IOGeneralMemoryDescriptor_prepare(out.memory, kIODirectionInOut) != kIOReturnSuccess) {
-        kpi_OSObject_release(reinterpret_cast<const OSObject *>(surface));
-        return false;
-    }
-    uint64_t offset = 0u, pa = 0u, size = 0u;
-    while (offset < out.size && surface_piece(out, offset, pa, size))
-        offset += size;
-    if (offset == out.size && clean_caches(out)) return true;
+    if (!surface_take(surface, out)) return false;
+    if (clean_caches(out)) return true;
     surface_close(out);
     return false;
+}
+
+bool surface_hold(IOSurface *surface, Surface &out) noexcept {
+    kpi_OSObject_retain(reinterpret_cast<const OSObject *>(surface));
+    return surface_take(surface, out);
 }
 
 bool memory_open(uint64_t address, uint64_t size, bool read_only, Surface &out) noexcept {

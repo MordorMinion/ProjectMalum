@@ -1,6 +1,6 @@
 #pragma once
-/* Page tables of Rockchip's IOMMU version 2: two levels of 1024 words, for 32 bits of address and 40 of memory. Without I/O, so that
- * tests/vdec_mmu_driver.cpp can run it. */
+/* Page tables of Rockchip's IOMMU version 2, which the video decoder and the display controller have: two levels of 1024 words, for
+ * 32 bits of address and 40 of memory. Without I/O, so that tests/vdec_mmu_driver.cpp can run it. */
 
 #include <stddef.h>
 #include <stdint.h>
@@ -45,14 +45,19 @@ inline volatile uint32_t *table_words(Tables &t, uint32_t entry) noexcept {
 /* False: no table left; then a part may be mapped. All values are multiples of kPageBytes. */
 inline bool mmu_map(Tables &t, uint32_t directory, uint32_t address, uint64_t pa, uint64_t size) noexcept {
     volatile uint32_t *first = t.words + directory * kTableWords;
+    volatile uint32_t *second = nullptr; /* the tables are not cached: one read for all entries of a table */
     for (uint64_t at = 0u; at < size; at += kPageBytes) {
-        const uint32_t va = address + static_cast<uint32_t>(at);
-        if (first[va >> 22] == 0u) {
-            const uint32_t table = table_take(t);
-            if (table == kTables) return false;
-            first[va >> 22] = entry_for(t.pa + uint64_t{table} * kPageBytes, kValid);
+        const uint32_t va = address + static_cast<uint32_t>(at), index = va >> 12 & 0x3ffu;
+        if (!second || index == 0u) {
+            uint32_t entry = first[va >> 22];
+            if (entry == 0u) {
+                const uint32_t table = table_take(t);
+                if (table == kTables) return false;
+                first[va >> 22] = entry = entry_for(t.pa + uint64_t{table} * kPageBytes, kValid);
+            }
+            second = table_words(t, entry);
         }
-        table_words(t, first[va >> 22])[va >> 12 & 0x3ffu] = entry_for(pa + at, kValid | kRead | kWrite);
+        second[index] = entry_for(pa + at, kValid | kRead | kWrite);
     }
     return true;
 }

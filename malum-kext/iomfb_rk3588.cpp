@@ -12,6 +12,7 @@
 #include "pixel_rows.hpp"
 #include "same_picture.hpp"
 #include "vma2_kpi.hpp"
+#include "vop_direct.hpp"
 
 namespace malum::display::iomfb {
 
@@ -130,12 +131,14 @@ struct Mapped {
     const uint8_t *va;
     uint32_t width, height, stride, fourcc;
     uint64_t last_use;
+    mali::Surface held; /* its pages stay in place; without `memory` it can only be copied */
 };
 
 template <uint32_t N> struct SurfaceCache {
     Mapped e[N];
     uint64_t tick;
     uint32_t rejects;
+    bool hold; /* pictures that the display controller may read */
 
     const Mapped *get(IOSurface *s) noexcept {
         if (!s) return nullptr;
@@ -181,11 +184,13 @@ template <uint32_t N> struct SurfaceCache {
             return nullptr;
         }
         retain(s);
-        *slot = Mapped{s, map, reinterpret_cast<const uint8_t *>(va), w, h, stride, fourcc, tick};
+        *slot = Mapped{s, map, reinterpret_cast<const uint8_t *>(va), w, h, stride, fourcc, tick, {}};
+        if (hold && fourcc == kFourccBGRA) (void)mali::surface_hold(s, slot->held);
         return slot;
     }
 
     void drop(Mapped &m) noexcept {
+        if (m.held.memory) mali::surface_close(m.held);
         release(m.map);
         release(m.surf);
         m = Mapped{};
@@ -361,6 +366,11 @@ inline void convert_scaled_half_row(uint32_t *out, const uint64_t *in, uint32_t 
         out[i] = convert_half(in[sx.index]);
 }
 
+/* A row in ordinary memory. The pointer is mixed with what is below it, and to read that back from the scanout buffer, which is
+ * write-combined, took 3 ms for each picture. */
+constexpr uint32_t kLongestLine = 4096u;
+uint32_t *g_line = nullptr;
+
 /* Recompose screen rows [r.y0, r.y1), columns [r.x0, r.x1): layer 0, then the cursor, then push the lines out
  * of the CPU cache in bands so the scanout engine reads finished pixels ahead of the beam. */
 void compose(uint8_t *fb, const Rect &r) noexcept {
@@ -399,8 +409,9 @@ void compose(uint8_t *fb, const Rect &r) noexcept {
             }
         }
         for (uint32_t y = y0; y < y1; ++y) {
-            auto *row = reinterpret_cast<uint32_t *>(fb + static_cast<size_t>(y) * stride);
-            uint32_t *out = row + r.x0;
+            auto *shown = reinterpret_cast<uint32_t *>(fb + static_cast<size_t>(y) * stride) + r.x0;
+            const bool pointer = cur_on && y >= c.screen.y0 && y < c.screen.y1;
+            uint32_t *out = pointer && g_line && n <= kLongestLine ? g_line : shown;
             if (l0 && l0_scaled) {
                 const uint32_t sy =
                     static_cast<uint32_t>((static_cast<uint64_t>(y) * l0->height) / g_out.height);
@@ -424,7 +435,7 @@ void compose(uint8_t *fb, const Rect &r) noexcept {
             } else {
                 fill_black(out, n);
             }
-            if (cur_on && y >= c.screen.y0 && y < c.screen.y1) {
+            if (pointer) {
                 const uint32_t a = umax(r.x0, c.screen.x0);
                 const uint32_t b = umin(r.x1, c.screen.x1);
                 if (a < b) {
@@ -434,7 +445,7 @@ void compose(uint8_t *fb, const Rect &r) noexcept {
                                 c.m->va + static_cast<size_t>(c.src_y + (y - c.screen.y0)) * c.m->stride) +
                             c.src_x + (a - c.screen.x0);
                         for (uint32_t x = a; x < b; ++x)
-                            row[x] = blend_premul(src[x - a], row[x]);
+                            out[x - r.x0] = blend_premul(src[x - a], out[x - r.x0]);
                     } else {
                         const uint32_t dy = static_cast<uint32_t>(static_cast<int64_t>(y) - c.dst_y);
                         const uint32_t sy =
@@ -448,9 +459,10 @@ void compose(uint8_t *fb, const Rect &r) noexcept {
                         for (uint32_t i = 0u; i < dx0; ++i)
                             sx.advance();
                         for (uint32_t x = a; x < b; ++x, sx.advance())
-                            row[x] = blend_premul(src_row[sx.index], row[x]);
+                            out[x - r.x0] = blend_premul(src_row[sx.index], out[x - r.x0]);
                     }
                 }
+                if (out != shown) copy_opaque(shown, out, n);
             }
         }
         dsb(); // the scanout buffer is write-combined: drain the band's stores ahead of the beam
@@ -698,6 +710,47 @@ void take_swap(void *req) noexcept {
     ++g_window_swaps;
 }
 
+/* Bytes at the start of each frame that are not its own pages at the moment */
+uint32_t g_lent[2] = {0u, 0u};
+uint32_t g_window_direct = 0u, g_window_early = 0u;
+
+/* Layer 0 becomes the next picture where it is, and only the pointer's rows are copied. False: it cannot, and the frame
+ * has its own pages. */
+bool show_direct(uint32_t index, uint8_t *fb) noexcept {
+    if (!g_out.pages) return false;
+    const Mapped *m = g_l0;
+    const uint32_t bytes =
+        vop::kDirectPage * ((g_out.stride * g_out.height + vop::kDirectPage - 1u) / vop::kDirectPage);
+    bool ok = m && m->held.memory && m->held.size >= bytes && m->width == g_out.width &&
+              m->height == g_out.height && m->stride == g_out.stride;
+    if (ok) {
+        vop::Band own{};
+        if (g_cur.visible && g_cur.m && !g_cur.screen.empty())
+            own = vop::band(g_cur.screen.y0, g_cur.screen.y1, g_out.stride, g_out.height);
+        compose(fb, Rect{0u, own.first, g_out.width, own.last});
+        g_lent[index] = bytes;
+        ok = own.begin == own.end || g_out.pages(index, own.begin, 0u, own.end - own.begin);
+        for (uint32_t at = 0u; ok && at < bytes;) {
+            if (at == own.begin && own.end > own.begin) {
+                at = own.end;
+                continue;
+            }
+            const uint32_t stop = at < own.begin ? own.begin : bytes;
+            uint64_t pa = 0u, size = 0u;
+            ok = mali::surface_piece(m->held, at, pa, size);
+            const uint32_t part = size < stop - at ? static_cast<uint32_t>(size) : stop - at;
+            ok = ok && g_out.pages(index, at, pa, part);
+            at += part;
+        }
+    }
+    if (!ok && g_lent[index] != 0u) {
+        (void)g_out.pages(index, 0u, 0u, g_lent[index]);
+        g_lent[index] = 0u;
+    }
+    g_out.pages_set();
+    return ok;
+}
+
 /* Draw what the swaps have changed, and return when it is on screen. */
 void show_swaps() noexcept {
     const bool full = g_full, cursor = g_cursor;
@@ -731,7 +784,19 @@ void show_swaps() noexcept {
             ++g_window_kept;
         } else if (g_out.double_buffered) {
             uint8_t *fb = g_out.pixels + static_cast<size_t>(g_back) * g_out.frame_bytes;
-            draw(fb, Rect{0u, 0u, g_out.width, g_out.height});
+            const uint64_t start = now_usec();
+            if (show_direct(g_back, fb)) {
+                g_compose_us += now_usec() - start;
+                ++g_window_direct;
+            } else {
+                draw(fb, Rect{0u, 0u, g_out.width, g_out.height});
+            }
+            /* Until the flip has taken effect the surface before this one is on the screen, and nobody may draw into it. */
+            static uint32_t before = 0u;
+            const uint32_t number = g_l0_surf ? kpi_IOSurface_getSurfaceID(g_l0_surf) : 0u;
+            if (before != 0u && before != number && mali::surface_wait(&before, 1u, 0u) != kIOReturnSuccess)
+                ++g_window_early;
+            before = number;
             /* In this order: the other frame is on screen until the flip has taken effect, and is drawn into next. */
             if (g_out.flip) g_out.flip(g_back);
             wait_frame();
@@ -763,12 +828,14 @@ void show_swaps() noexcept {
     if (t2 - g_window_start_us >= 10000000u) {
         const uint64_t span = t2 - g_window_start_us;
         klog("[MALUM-IOMFB] %u swaps, %u pictures in %llu ms (%u full frames, %u the same, %u new surfaces), "
-             "compose avg %llu us, vsync=%s, %u not finished in time\n",
+             "compose avg %llu us, vsync=%s, %u not finished in time, %u without a copy, %u drawn into too "
+             "early\n",
              g_window_swaps, g_window_pictures, static_cast<unsigned long long>(span / 1000u), g_window_full,
              g_window_kept, g_window_surfaces,
              static_cast<unsigned long long>(
                  g_compose_us / (g_window_pictures - g_window_kept ? g_window_pictures - g_window_kept : 1u)),
-             g_vsync_hw ? "firmware" : "clock", g_unfinished);
+             g_vsync_hw ? "firmware" : "clock", g_unfinished, g_window_direct, g_window_early);
+        g_window_direct = g_window_early = 0u;
         g_window_start_us = t2;
         g_window_swaps = 0u;
         g_window_pictures = 0u;
@@ -1255,6 +1322,9 @@ void publish_attributes(void *self) noexcept {
     prop(self, "IOMFBScalingLimits", scaling);
 
     kpi_IORegistryEntry_setPropU64(self, "CursorPlane", cursor::layer, 32u);
+    /* Without a word about it WindowServer takes the display for one that corrects colours, and draws 10 bits for that with a plane of
+     * alpha. It does not here, so WindowServer corrects them itself and draws in BGRA, which the display controller can show. */
+    if (g_out.pages) kpi_IORegistryEntry_setPropBool(self, "IOMFBSupportsICC", false);
     if (g_has_edid)
         prop(self, "IODisplayEDID", reinterpret_cast<OSObject *>(kpi_OSData_withBytes(g_edid, 128u)));
 }
@@ -1293,6 +1363,8 @@ IOService *start(IOService *provider, const Scanout &scanout) noexcept {
     g_logical_w = scanout.width;
     g_logical_h = scanout.height;
     g_connected = scanout.connected_at_boot;
+    g_line = static_cast<uint32_t *>(kpi_IOMallocData(kLongestLine * sizeof(uint32_t)));
+    g_frames.hold = scanout.pages != nullptr;
     g_vsync_hw = !scanout.virtual_display;
     g_has_edid = scanout.edid != nullptr;
     if (g_has_edid) {
@@ -1386,6 +1458,10 @@ IOService *start(IOService *provider, const Scanout &scanout) noexcept {
     klog("[MALUM-IOMFB] MalumHDMIFramebuffer created (%ux%u stride %u), starting\n", g_out.width,
          g_out.height, g_out.stride);
     return svc;
+}
+
+bool shows_directly() noexcept {
+    return g_self && g_out.pages;
 }
 
 void reconfigure(const Scanout &scanout, bool connected) noexcept {

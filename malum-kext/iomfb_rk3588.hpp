@@ -6,8 +6,9 @@
  * swap queueing, notifications, power). A concrete display driver only supplies the hardware hooks, the way
  * Apple's own AppleParavirtDisplay does for virtual Macs: publish the display's attributes, take each queued
  * swap, put its surfaces on screen, and report completion. This file is that driver for the
- * display's scanout buffer: layer 0 (WindowServer's composited frame) is copied to the scanout buffer and layer 1 (the
- * hardware cursor plane) is blended on top, once per HDMI vertical sync. */
+ * display's scanout buffer: layer 0 (WindowServer's composited frame) is shown where it is, except for the rows of layer 1
+ * (the hardware cursor plane), or copied to the scanout buffer as a whole if that is not possible. The cursor is blended
+ * into the copy. One picture per HDMI vertical sync. */
 
 #include <stdint.h>
 
@@ -29,6 +30,10 @@ struct Scanout {
     /* The display controller scales the picture to the monitor: from the next flip() on it has this size. Sets `stride`, in
      * bytes. False: it cannot. Null: it never can. Frames are frame_bytes apart in any case. */
     bool (*resize)(uint32_t width, uint32_t height, uint32_t &stride) noexcept;
+    /* The next picture in frame `index` consists of these pages from `offset` on, until they are set again. Whole pages of
+     * 4 KB; a frame has its own at first, and `pa` = 0 gives them back to it. False: it cannot. Null: it never can. */
+    bool (*pages)(uint32_t index, uint32_t offset, uint64_t pa, uint32_t size) noexcept;
+    void (*pages_set)() noexcept; /* after the last pages(), before flip() */
     /* blocks until the next vertical blank; null: pace by the clock */
     bool (*wait_vsync)() noexcept;
     /* null: the output stays on */
@@ -53,5 +58,8 @@ IOService *start(IOService *provider, const Scanout &scanout) noexcept;
  * and notify WindowServer via IOMobileFramebufferLegacy::hotPlug_notify. */
 void reconfigure(const Scanout &scanout, bool connected) noexcept;
 void set_connected(bool connected) noexcept;
+
+/* The display controller can read WindowServer's pictures where they are, if they are in BGRA. */
+bool shows_directly() noexcept;
 
 } // namespace malum::display::iomfb

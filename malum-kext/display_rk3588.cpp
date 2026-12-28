@@ -16,6 +16,8 @@
 #include "hdmi_rk3588.hpp"
 #include "iomfb_rk3588.hpp"
 #include "malum_platform.hpp"
+#include "rockchip_iommu.hpp"
+#include "vdec_mmu.hpp"
 #include "vma2_kpi.hpp"
 #include "vop_scale.hpp"
 
@@ -37,6 +39,10 @@ constexpr uint32_t kWinSize = 0x1820u;   // (height - 1) << 16 | (width - 1)
 constexpr uint32_t kWinShown = 0x1824u; // the same on the monitor
 constexpr uint32_t kWinScale = 0x1830u, kWinFactors = 0x1834u;
 
+/* The controller's two IOMMUs, one for each of its ways to the memory. Off at first: its addresses are the memory's then. */
+constexpr uint32_t kIommu[] = {0x7e00u, 0x7f00u};
+constexpr uint32_t kOwnTables = 32u;
+
 constexpr uint32_t kRk3588Version = 0x40176786u;
 constexpr uint32_t kFrameStart = 1u << 0;
 constexpr uint32_t kVp0Standby = 1u << 31;
@@ -52,6 +58,10 @@ bool g_resized = false; /* to be taken over by the next flip */
 uint32_t g_size = 0u, g_words = 0u;
 vop::Scale g_scale{};
 CustomMetaClass g_meta{};
+
+platform::UncachedDmaRegion g_table_memory{};
+vdec::Tables *g_tables = nullptr;
+uint32_t g_directory = 0u;
 
 uint8_t g_edid[hdmi::kEdidBytes]{};
 uint32_t g_edid_bytes = 0u;
@@ -95,7 +105,22 @@ bool resize(uint32_t width, uint32_t height, uint32_t &stride) noexcept {
     return true;
 }
 
+/* A read that found no page: the row on the monitor has other pixels then. */
+void report_faults() noexcept {
+    static uint32_t reports = 0u;
+    for (uint32_t at : kIommu) {
+        const uint32_t raw = g_vop.rd32(at + iommu::kRaw);
+        if (raw == 0u) continue;
+        g_vop.wr32(at + iommu::kClear, raw);
+        if (reports >= 8u) continue;
+        ++reports;
+        klog("[MALUM-RKDISP] IOMMU 0x%x: 0x%x at 0x%x, status 0x%x\n", at, raw,
+             g_vop.rd32(at + iommu::kFault), g_vop.rd32(at + iommu::kStatus));
+    }
+}
+
 void flip(uint32_t index) noexcept {
+    if (g_tables) report_faults();
     if (g_resized) { /* all of it takes effect together, at the next frame */
         g_resized = false;
         g_vop.wr32(kWinCtrl, (g_vop.rd32(kWinCtrl) & ~vop::kRegionMask) | g_scale.region);
@@ -106,6 +131,44 @@ void flip(uint32_t index) noexcept {
     }
     g_vop.wr32(kWinAddress, g_base + index * g_frame_bytes);
     g_vop.wr32(kCfgDone, kCommitVp0);
+}
+
+/* The controller reads through its IOMMUs from now on. All that it may read before the next flip, the bootloader's picture among
+ * it, and both frames keep their addresses. */
+bool start_iommu(uint64_t shown, uint64_t shown_bytes, uint64_t frames_bytes) noexcept {
+    g_tables = static_cast<vdec::Tables *>(kpi_IOMallocData(sizeof(vdec::Tables)));
+    if (!g_tables || !g_table_memory.alloc(kOwnTables * vdec::kPageBytes, 0x4000u)) return false;
+    g_tables->words = g_table_memory.as<volatile uint32_t>();
+    g_tables->pa = g_table_memory.phys;
+    for (uint32_t i = 0u; i < vdec::kTables; ++i)
+        g_tables->used[i] = i < kOwnTables ? 0u : 1u;
+    g_directory = vdec::table_take(*g_tables);
+    const uint64_t first = shown & ~uint64_t{vdec::kPageBytes - 1u};
+    if (!vdec::mmu_map(*g_tables, g_directory, static_cast<uint32_t>(first), first,
+                       shown + shown_bytes - first) ||
+        !vdec::mmu_map(*g_tables, g_directory, g_base, g_base, frames_bytes))
+        return false;
+    platform::dsb_sy();
+    const uint32_t entry =
+        vdec::entry_for(g_tables->pa + uint64_t{g_directory} * vdec::kPageBytes, vdec::kValid);
+    for (uint32_t at : kIommu)
+        if (!iommu::start(g_vop, at, entry)) {
+            klog("[MALUM-RKDISP] no IOMMU at 0x%x: status 0x%x\n", at, g_vop.rd32(at + iommu::kStatus));
+            return false;
+        }
+    return true;
+}
+
+bool pages(uint32_t index, uint32_t offset, uint64_t pa, uint32_t size) noexcept {
+    if (index > 1u || offset > g_frame_bytes || size > g_frame_bytes - offset) return false;
+    const uint32_t address = g_base + index * g_frame_bytes + offset;
+    return vdec::mmu_map(*g_tables, g_directory, address, pa != 0u ? pa : address, size);
+}
+
+void pages_set() noexcept {
+    platform::dsb_sy();
+    for (uint32_t at : kIommu)
+        iommu::zap(g_vop, at);
 }
 
 /* The monitor's name, size and colours for macOS */
@@ -188,7 +251,7 @@ IOService *make_provider(uint32_t width, uint32_t height) noexcept {
 } // namespace
 
 bool register_rk3588_display(uint64_t vop, uint64_t frames) noexcept {
-    if ((vop & 0xffffu) != 0u || vop > 0xffffffffu || !g_vop.map(vop, 0x2000u) ||
+    if ((vop & 0xffffu) != 0u || vop > 0xffffffffu || !g_vop.map(vop, 0x8000u) ||
         g_vop.rd32(kVersion) != kRk3588Version) {
         klog("[MALUM-RKDISP] no RK3588 display controller at 0x%llx\n", static_cast<unsigned long long>(vop));
         return false;
@@ -206,6 +269,7 @@ bool register_rk3588_display(uint64_t vop, uint64_t frames) noexcept {
         return false;
     }
     g_frame_bytes = stride * height;
+    const uint64_t booted = g_base;
     bool two = false;
     if (frames != 0u) {
         two = (frames & 0xffffu) == 0u && frames + kFramesBytes <= 0x100000000ULL &&
@@ -267,6 +331,13 @@ bool register_rk3588_display(uint64_t vop, uint64_t frames) noexcept {
     (void)kpi_PE_parse_boot_argn("malum_scaled", &scaled, sizeof(scaled));
     so.resize = two && scaled != 0u ? resize : nullptr;
     so.hidpi_modes = so.resize != nullptr;
+    uint32_t direct = 1u;
+    (void)kpi_PE_parse_boot_argn("malum_vop_direct", &direct, sizeof(direct));
+    if (two && direct != 0u &&
+        start_iommu(booted, static_cast<uint64_t>(stride) * height, 2ULL * g_frame_bytes)) {
+        so.pages = pages;
+        so.pages_set = pages_set;
+    }
     so.wait_vsync = wait_vsync;
     so.lock = kpi_IOLockAlloc();
     so.refresh_mhz = refresh >= 23000u && refresh <= 240000u ? refresh : 60000u;

@@ -4,6 +4,7 @@
  */
 
 #include "bluetooth_cyw43455.hpp"
+#include "iomfb_rk3588.hpp"
 #include "bt_address.hpp"
 #include "bt_h4.hpp"
 #include "bt_hci.hpp"
@@ -1705,18 +1706,21 @@ bool register_bluetooth() noexcept {
 /* Hooked at sysctl_hv_vmm_present (resolved dynamically from the kernelcache by
  * gen_vma2_kpi.find_sysctl_hv_vmm_present in build_malum_kext.py).
  * Returns 0 ONLY for /usr/sbin/bluetoothd, and only while a controller is there, so stock macOS bluetoothd
- * enables real hardware UART transport (H4BC) while every other process continues to see
- * the global /defaults vmm-present value unchanged. */
+ * enables real hardware UART transport (H4BC), and for WindowServer where the display controller shows its pictures
+ * without a copy: for a virtual display it draws them all in half floats, which no display controller can show. Every
+ * other process continues to see the global /defaults vmm-present value unchanged. */
 extern "C" int malum_hv_vmm_present_hook(void *oidp, void *arg1, int arg2, void *req) {
     (void)arg1;
     (void)arg2;
     int vmm_present = 0;
     bool hide = false;
-    if (malum::bt::g_vmm_hide_for_bluetoothd) {
+    const bool direct = malum::display::iomfb::shows_directly();
+    if (malum::bt::g_vmm_hide_for_bluetoothd || direct) {
         char pname[32];
         malum::mem_zero(pname, sizeof(pname));
         kpi_proc_selfname(pname, static_cast<int>(sizeof(pname)));
-        hide = malum::bt::str_eq(pname, "bluetoothd");
+        hide = (malum::bt::g_vmm_hide_for_bluetoothd && malum::bt::str_eq(pname, "bluetoothd")) ||
+               (direct && malum::bt::str_eq(pname, "WindowServer"));
     }
     if (!hide) {
         uint32_t def_val = 0u;

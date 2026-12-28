@@ -8,6 +8,7 @@
 #include "irq_kernel.hpp"
 #include "malum_platform.hpp"
 #include "mali_surface.hpp"
+#include "rockchip_iommu.hpp"
 #include "vdec_mmu.hpp"
 #include "vdec_uapi.h"
 #include "vma2_kpi.hpp"
@@ -42,10 +43,6 @@ constexpr uint32_t kRegs = 0x100u, kStatus = kRegs + VDEC_STATUS * 4u;
 constexpr uint32_t kCacheClear[] = {0x610u, 0x650u, 0x690u}, kCacheMode[] = {0x61cu, 0x65cu, 0x69cu};
 constexpr uint32_t kCacheOn = 0x13u; /* cacheable, allocate on reads, lines of 64 bytes */
 constexpr uint32_t kMmu[] = {0x700u, 0x740u};
-constexpr uint32_t kMmuDirectory = 0x00u, kMmuStatus = 0x04u, kMmuCommand = 0x08u, kMmuFault = 0x0cu,
-                   kMmuRaw = 0x14u, kMmuGating = 0x24u;
-constexpr uint32_t kEnablePaging = 0u, kEnableStall = 2u, kZap = 4u, kMmuReset = 6u;
-constexpr uint32_t kPaging = 1u << 0, kStalled = 1u << 2;
 constexpr uint32_t kRaw = 1u << 1, kReady = 1u << 2, kErrors = 0xf8u;
 constexpr uint32_t kLongestJobUs = 500000u;
 constexpr uint32_t kControl = 11u, kNoInterrupt = 1u << 4; /* a register of the job: "dec_irq_dis" */
@@ -173,27 +170,12 @@ void reset() noexcept {
 
 bool mmu_use(uint32_t directory) noexcept {
     const bool same = g->directory == directory + 1u;
+    const uint32_t entry = entry_for(g->tables.pa + uint64_t{directory} * kPageBytes, kValid);
     for (uint32_t mmu : kMmu) {
-        if (!same) {
-            if ((g_core.rd32(mmu + kMmuStatus) & kPaging) != 0u) {
-                g_core.wr32(mmu + kMmuCommand, kEnableStall);
-                if (!wait_us_until(1000u, 1u,
-                                   [mmu] { return (g_core.rd32(mmu + kMmuStatus) & kStalled) != 0u; }))
-                    return false;
-            }
-            g_core.wr32(mmu + kMmuCommand, kMmuReset);
-            if (!wait_us_until(1000u, 1u, [mmu] { return g_core.rd32(mmu + kMmuDirectory) == 0u; }))
-                return false;
-            g_core.wr32(mmu + kMmuDirectory,
-                        entry_for(g->tables.pa + uint64_t{directory} * kPageBytes, kValid));
-            g_core.wr32(mmu + kMmuGating, g_core.rd32(mmu + kMmuGating) | 1u << 31);
-        }
-        g_core.wr32(mmu + kMmuCommand, kZap);
-        if (!same) {
-            g_core.wr32(mmu + kMmuCommand, kEnablePaging);
-            if (!wait_us_until(1000u, 1u, [mmu] { return (g_core.rd32(mmu + kMmuStatus) & kPaging) != 0u; }))
-                return false;
-        }
+        if (same)
+            iommu::zap(g_core, mmu);
+        else if (!iommu::start(g_core, mmu, entry))
+            return false;
     }
     g->directory = directory + 1u;
     return true;
@@ -324,8 +306,8 @@ IOReturn run(const void *owner, const vdec_job &job, vdec_result &result) noexce
     if (!power_on()) return kIOReturnNotReady;
     if (!mmu_use(client->directory)) {
         reset();
-        klog("[MALUM-VDEC] the IOMMU does not answer: 0x%x 0x%x\n", g_core.rd32(kMmu[0] + kMmuStatus),
-             g_core.rd32(kMmu[1] + kMmuStatus));
+        klog("[MALUM-VDEC] the IOMMU does not answer: 0x%x 0x%x\n", g_core.rd32(kMmu[0] + iommu::kStatus),
+             g_core.rd32(kMmu[1] + iommu::kStatus));
         return kIOReturnIOError;
     }
     for (uint32_t cache : kCacheMode)
@@ -350,9 +332,9 @@ IOReturn run(const void *owner, const vdec_job &job, vdec_result &result) noexce
     if (told < 40u) {
         ++told;
         klog("[MALUM-VDEC] a job %s: status 0x%x, IOMMUs 0x%x at 0x%x, 0x%x at 0x%x\n",
-             done ? "failed" : "did not end", status, g_core.rd32(kMmu[0] + kMmuRaw),
-             g_core.rd32(kMmu[0] + kMmuFault), g_core.rd32(kMmu[1] + kMmuRaw),
-             g_core.rd32(kMmu[1] + kMmuFault));
+             done ? "failed" : "did not end", status, g_core.rd32(kMmu[0] + iommu::kRaw),
+             g_core.rd32(kMmu[0] + iommu::kFault), g_core.rd32(kMmu[1] + iommu::kRaw),
+             g_core.rd32(kMmu[1] + iommu::kFault));
     }
     reset();
     return done ? kIOReturnSuccess : kIOReturnIOError; /* the status tells of errors in the stream */
