@@ -18,6 +18,8 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
         kuudori agreed in #57 that this port does the first two, and that the Orange Pi 5 Plus is its board
     - [x] Part 1 on the branch `port/orange-pi-5-plus` (28 December): kernel, serial console and interrupts, run on the board
     - [ ] Part 2: NVMe. Before it, `klog()`'s part for numbers and the shim's `IC IALLUIS` for the Cortex-A55, both in `core/`
+- [ ] JavaScript's `switch` on numbers that are not whole takes 50 to 106 ns: the same `FRINT32Z`, but `FCMP` has its operands the other way round, which
+      `frint_site.h` does not recognise. `%` (222 ns) has no conversion before it, so it needs another idea
 - [ ] One ray in a few 100,000 of `tests/rays.m` hits another triangle than in the calculation, or none, in random scenes: 4 of 48 runs, with this driver
       and the one before. Whether it goes along an edge, where both are right
 - [ ] **Games are slower than in Linux** (60 to 99 %, [performance.md](performance.md)). vkQuake is the game to measure Metal with: it is the
