@@ -2,7 +2,7 @@
  * transfer descriptors. The queue always ends with one more that is empty and becomes the first of the next transfer. In an
  * isochronous pipe each descriptor is a packet and has the number of its frame.
  *
- * SPDX-License-Identifier: BSD-2-Clause-Patent */
+ * SPDX-License-Identifier: MIT */
 #include "hcd.h"
 
 #include <string.h>

@@ -7,7 +7,7 @@
  * while data moves, twice in the interval of an input device while it only waits for those, and ten times a second for a device at
  * an empty port.
  *
- * SPDX-License-Identifier: BSD-2-Clause-Patent */
+ * SPDX-License-Identifier: MIT */
 #import <Foundation/Foundation.h>
 #import <IOKit/IOKitLib.h>
 #import <IOUSBHost/IOUSBHost.h>

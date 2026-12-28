@@ -7,7 +7,7 @@
  * The data goes through a buffer of the pipe, as programs'
  * memory is out of the controllers' reach.
  *
- * SPDX-License-Identifier: BSD-2-Clause-Patent */
+ * SPDX-License-Identifier: MIT */
 #ifndef MALUM_USB2_HCD_H
 #define MALUM_USB2_HCD_H
 

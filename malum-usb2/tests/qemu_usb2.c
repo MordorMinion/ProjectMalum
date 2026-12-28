@@ -2,7 +2,7 @@
  * no USB drivers, and is what macOS is on the board: it finds the device at the port, gives it an address, looks for hubs and
  * disks behind it, and reads and writes. test_usb2_qemu.py starts it, once for each kind of device.
  *
- * SPDX-License-Identifier: BSD-2-Clause-Patent */
+ * SPDX-License-Identifier: MIT */
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>

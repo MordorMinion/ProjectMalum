@@ -2,7 +2,7 @@
  * EHCI 1.0, 4.7 and 4.12. Its time goes on while the driver waits. The device behind it keeps what it gets, and sends what
  * can be told from its place in time.
  *
- * SPDX-License-Identifier: BSD-2-Clause-Patent */
+ * SPDX-License-Identifier: MIT */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

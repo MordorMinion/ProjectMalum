@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* SPDX-License-Identifier: MIT */
 /* The kernel's part of the RK3588's USB 2 ports (usb2_rk3588.cpp): it hands the controllers and some memory to a program of
  * root, malum-usb2/malum_usb2d.m, which drives them. IOConnectMapMemory64 types: 0 is the memory, 1 + 2 * port a port's EHCI,
  * 2 + 2 * port its OHCI. IOKit takes the cache mode from the caller: kIOMapInhibitCache for registers, kIOMapWriteCombineCache

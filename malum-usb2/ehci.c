@@ -2,7 +2,7 @@
  * lists that begin at a table of frames (periodic). A pipe is a queue head, a transfer up to four descriptors. An isochronous
  * pipe has a descriptor for each frame instead, in front of that frame's list.
  *
- * SPDX-License-Identifier: BSD-2-Clause-Patent */
+ * SPDX-License-Identifier: MIT */
 #include "hcd.h"
 
 #include <string.h>

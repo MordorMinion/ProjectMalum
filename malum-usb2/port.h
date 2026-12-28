@@ -1,7 +1,7 @@
 /* A USB 2 port with its two controllers. A device begins at EHCI. If the reset there shows that it is not one for 480 Mbit/s, the
  * port is switched to OHCI until the device is unplugged.
  *
- * SPDX-License-Identifier: BSD-2-Clause-Patent */
+ * SPDX-License-Identifier: MIT */
 #ifndef MALUM_USB2_PORT_H
 #define MALUM_USB2_PORT_H
 

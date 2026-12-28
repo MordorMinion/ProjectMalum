@@ -1,7 +1,7 @@
 /* Plays numbers on the headset that pretend.c has, and records its microphone, through Apple's sound system: headset [SECONDS]
  * ["NAME"]. /tmp/usb2.pcm then has to count up without a gap, and the recording is a tone of 1000 Hz. It says what it found.
  *
- * SPDX-License-Identifier: BSD-2-Clause-Patent */
+ * SPDX-License-Identifier: MIT */
 #include <CoreAudio/CoreAudio.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <math.h>

@@ -1,7 +1,7 @@
 /* Reads the source of data that pretend.c has, as programs read cameras: source [SECONDS]. Each packet tells the frame and the
  * eighth that it was sent in, and that has to be what macOS asked for. It says what it found. For root.
  *
- * SPDX-License-Identifier: BSD-2-Clause-Patent */
+ * SPDX-License-Identifier: MIT */
 #import <Foundation/Foundation.h>
 #import <IOUSBHost/IOUSBHost.h>
 #include <stdlib.h>

@@ -5,7 +5,7 @@
  * writes what is played to /tmp/usb2.pcm (48000 samples a second, two sides, 16 bits), and its microphone hears a tone of
  * 1000 Hz (headset.c). What the source sends tells its place in time (source.m).
  *
- * SPDX-License-Identifier: BSD-2-Clause-Patent */
+ * SPDX-License-Identifier: MIT */
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>

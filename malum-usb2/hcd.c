@@ -1,6 +1,6 @@
 /* What both kinds of controllers have in common: memory, and transfers in pieces of a pipe's buffer.
  *
- * SPDX-License-Identifier: BSD-2-Clause-Patent */
+ * SPDX-License-Identifier: MIT */
 #include "hcd.h"
 
 #include <stdlib.h>
