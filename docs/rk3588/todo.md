@@ -74,7 +74,9 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
   - [x] Licences: only this project's own code, MIT ([licensing.md](licensing.md))
   - [ ] **A run on a Raspberry Pi 5.** Here the same code runs on the Orange Pi, a kernel for the Pi builds with `faster-instruction-emulation`, and its part in the
         exception vector starts macOS in QEMU up to the shell. The rest needs somebody with a Pi
-  - [ ] Offering them to ProjectMalum: the owner does that, when they are cleared
+  - [ ] Offered to ProjectMalum on 28 December: [#63](https://github.com/Cam396/ProjectMalum/pull/63) (NVRAM) and
+        [#64](https://github.com/Cam396/ProjectMalum/pull/64) (instructions). `general/qemu-boot` and `general/sound-late-writes` follow when these two
+        have an answer, so that it is not too much at once
   - [ ] Still mixed with changes for the RK3588: the older USB driver's second try for a device that does not answer, and its look for an error of the
         controller (`xhci_rp1.cpp`); two network ports (`eth_registry.cpp`)
 - [ ] **Match what Cam396 would like.** The original project plans to reorganize the repository so that several boards share the common code,
