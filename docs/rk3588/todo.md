@@ -71,7 +71,10 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
   - `general/nvram-boot-disk`: NVRAM variables were only saved at shutdown when macOS is on APFS
   - `general/sound-late-writes`: Safari's long writes counted as late
   - `general/qemu-boot`: `boot_vma2_qemu.py` runs again
-  - [ ] Offering them to ProjectMalum: the owner's step
+  - [x] Licences: only this project's own code, MIT ([licensing.md](licensing.md))
+  - [ ] **A run on a Raspberry Pi 5.** Here the same code runs on the Orange Pi, a kernel for the Pi builds with `faster-instruction-emulation`, and its part in the
+        exception vector starts macOS in QEMU up to the shell. The rest needs somebody with a Pi
+  - [ ] Offering them to ProjectMalum: the owner does that, when they are cleared
   - [ ] Still mixed with changes for the RK3588: the older USB driver's second try for a device that does not answer, and its look for an error of the
         controller (`xhci_rp1.cpp`); two network ports (`eth_registry.cpp`)
 - [ ] **Match what Cam396 would like.** The original project plans to reorganize the repository so that several boards share the common code,
@@ -89,6 +92,8 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
   - Where Linux is the only source: one person reads the driver and describes in own words what the hardware needs, and somebody who has
     not read it writes the code from that. The description and who did what go into the repository. The three RK3588 ports
     can do this for each other. The assistant that wrote the drivers here has read their sources, so it can describe, not write
+  - [ ] The Metal driver for programs: move this port's code out of the patch into files of its own, under MIT, so that only the calls stay under
+        the APSL ([why](licensing.md)). That is moving code and no rewrite, but waits with the rest
   - [x] Which files are concerned: [licensing.md](licensing.md) (28 December). Twelve parts need a clean-room version, six a source that may be used, and
         two questions are for Cam396: the Metal driver for programs, as it changes files under Apple's licence, and Rockchip's MPP, half of it Apache-2.0 only
 - [ ] **Get ready for the original project's new order,** as Cam396 [announced it on 27 December](https://github.com/Cam396/ProjectMalum/pull/57#issuecomment-8129637764):

@@ -58,6 +58,14 @@ have many of the registers of parts 1 and 2: what can be taken from it needs no 
 | `boards/rk3588-common/u-boot/*.patch` | GPL-2.0-only | Patches for U-Boot, which may stay GPL as long as they stay apart |
 | `malum-metal/rwa/patches/`, `drm-mali/mesa-patches/` | MIT | For Mesa and HakiOS' shader reader. Complies |
 
+**Does a patch that is applied while building make these changes MIT?** Not by itself.
+
+- APSL-2.0: section 1.6 counts as a modification every addition to a file with covered code, and every new file with any part of it. The patch
+  quotes about 2,950 lines of the original, and what it adds goes into those files. What helps: this port's code in files of its own, under MIT, and a patch
+  that only calls them. Section 4 allows that ("Larger Work"). The calls and the original stay APSL
+- Apache-2.0: section 4 lets everybody choose the terms for their own changes. So the 14 lines that `mpp-macos.patch` adds are MIT, and the 53 lines that it
+  quotes keep MPP's licences
+
 ## 4. MIT, this port's own
 
 The owner's rule (28 December 2026): what is this port's own is MIT. That is everything else: starting the kernel (`boards/rk3588-common/`, `bringup/`, `malum-xlate/`), the display's side towards macOS (`iomfb_rk3588.cpp`, `accel_*`), Apple's
@@ -68,7 +76,8 @@ Guenther's, MIT.
 
 ## What follows from it
 
-- What is in parts 1 and 2 stays out of every contribution to ProjectMalum. The branches `general/*` have none of it
+- What is in parts 1 and 2 stays out of every contribution to ProjectMalum. The branches `general/*` have none of it. Checked on 28 December: they change
+  only this project's MIT files, and no foreign driver was opened for them
 - Whoever read the GPL source can describe what the hardware needs, but not write the new code. The assistant that wrote these drivers has read all of
   them, so it can only write the descriptions. Sven Guenther and kuudori have boards with the same chip
 - First to look at: the manual, for what needs no clean-room. For the network, OpenBSD's `if_rge.c` drives the same chip and is under the ISC licence, which asks for no more than MIT (to be confirmed with Cam396)
