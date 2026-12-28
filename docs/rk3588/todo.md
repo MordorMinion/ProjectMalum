@@ -14,8 +14,10 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
       console), which nobody can from afar. The watchdog that test images have could be started in the panic
 - [ ] **The main project's new folders** (`docs/BOARDS.md` there, 28 December). The merge of v0.3.5 is its step 1 for older branches; the other steps move this
       branch's files to `drivers/experimental/rk3588/`, `boards/experimental/orange-pi-5-plus/` and `core/`
-  - [ ] Its order for the RK3588 is small parts: interrupts and serial output, then a disk, then network and USB, then HDMI, the GPU last. The first two have
-        only this project's own code here ([licensing.md](licensing.md)). Who opens the first one is to be said in #57 before
+  - [ ] Its order for the RK3588 is small parts: interrupts and serial output, then a disk, then network and USB, then HDMI, the GPU last. Cam396 and
+        kuudori agreed in #57 that this port does the first two, and that the Orange Pi 5 Plus is its board
+    - [x] Part 1 on the branch `port/orange-pi-5-plus` (28 December): kernel, serial console and interrupts, run on the board
+    - [ ] Part 2: NVMe. Before it, `klog()`'s part for numbers and the shim's `IC IALLUIS` for the Cortex-A55, both in `core/`
 - [ ] One ray in a few 100,000 of `tests/rays.m` hits another triangle than in the calculation, or none, in random scenes: 4 of 48 runs, with this driver
       and the one before. Whether it goes along an edge, where both are right
 - [ ] **Games are slower than in Linux** (60 to 99 %, [performance.md](performance.md)). vkQuake is the game to measure Metal with: it is the
