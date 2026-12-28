@@ -51,10 +51,4 @@ the result into [bringup-log.md](bringup-log.md).
       of its own on the monitor, and then start macOS from the SSD. If nothing has come after two minutes: switch off, card in again,
       switch on, and all is as before. Nothing is written for it. The serial console says how far it came.
 
-**The ROCK 5B+** (what then has to be done: [todo.md](todo.md#radxa-rock-5b))
-
-- [ ] Connect it: power, a network cable, a monitor at the first HDMI output, and the serial adapter at the 40-pin header (pin 6 ground,
-      8 the board's TX, 10 its RX; 1,500,000 baud, **3.3 V**).
-- [ ] An SD card of its own with U-Boot, and an SSD that may be erased. A smart plug, so that it can be switched from afar.
-- [ ] Note how much memory it has, whether there is a heat sink with a fan, and what is in its SPI flash (does it start anything without
-      a card?).
+**The ROCK 5B+**: everything, step by step, in [rock-5b-plus.md](rock-5b-plus.md#at-the-board)

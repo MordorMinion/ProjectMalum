@@ -344,3 +344,9 @@ Files with their own `SPDX-License-Identifier` header, such as
 is MIT under `LICENSE`. The repository does not carry a `LICENSES/` directory, so it
 is not yet fully REUSE-compliant. `tests/test_notices.py` checks that `REUSE.toml`
 covers every tracked patch and names only files that exist.
+
+## Photos of the Radxa ROCK 5B+
+
+`docs/rk3588/images/rock-5b-plus-front.webp` and `rock-5b-plus-back.webp` are made from pictures in "Radxa-docs", copyright 2026 Radxa Computer
+(Shenzhen) Co., Ltd., [docs.radxa.com](https://docs.radxa.com/en/rock5/rock5b/getting-started/introduction), under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Radxa's labels were taken out and this project's put in. The labelled pictures are under the same licence.

@@ -3,7 +3,7 @@
 You build everything yourself: this repository has no Apple software and no finished images. It takes an afternoon, most of it
 waiting, and some experience with Linux. If you get stuck, the serial console is where the reason stands.
 
-Tested with this board only. Other RK3588 boards need other addresses, clocks and pins.
+Tested with this board only. Other RK3588 boards need other addresses, clocks and pins. For the ROCK 5B+ there is a [beginning](rock-5b-plus.md).
 
 **What was tested:** all steps on 26 December 2026 from a fresh copy of the repository on Debian 13. The bootloader's settings, the
 kernel image and the graphics driver ran on the board. Step 4's new disk was started in QEMU, where the account of step 7 was made

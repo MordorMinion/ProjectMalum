@@ -133,22 +133,21 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
 ## Radxa ROCK 5B+
 
 The second board. Nothing of it has been tried; what follows is from the boards' device trees in U-Boot v2026.10 (`rk3588-rock-5b-plus.dts`
-against `rk3588-orangepi-5-plus.dts`). First steps at the board: [hands-on.md](hands-on.md).
+against `rk3588-orangepi-5-plus.dts`). What is prepared, and the steps at the board: [rock-5b-plus.md](rock-5b-plus.md).
 
 The same as on the Orange Pi 5 Plus, so it should work as it is: serial console, network port (the controller of the Orange Pi's first
 one), clock chip, SD slot, first HDMI output, power chip RK806 with the GPU's supply, video decoder.
 
-- [ ] U-Boot: `rock5b-rk3588_defconfig`, which knows the 5B+ by its LPDDR5 and takes its device tree. This project's patches change
-      `rk3588-orangepi-5-plus-u-boot.dtsi`: the same for this board. Then the addresses that U-Boot gives the NVMe drive and the network
-- [ ] `boards/rk3588-common/rock_5b_plus.sh` beside `orangepi_5_plus.sh`, and the board's name in `rk3588_boot_data.py`
+- [x] U-Boot (28 December, built, not started): `u-boot/build.sh SOURCE OUT rock-5b-plus`
+- [x] `boards/rk3588-common/rock_5b_plus.sh`, the board's name and the layout for 8 GB (28 December, packed, not started)
+- [ ] With 8 GB macOS has 3.9 GB, because it takes only one piece of memory. Whether it can have some of the 3.1 GB below 4 GiB as well
 - [ ] Two M.2 slots for SSDs with two lanes each (`pcie3x4`, `pcie3x2`), where the Orange Pi has one with four: macOS needs the address of
       the one that is used
 - [ ] Clocks and voltages of processor, L3 cache and GPU (`rkcpu`): start with U-Boot's, raise them only after a look at this board's supplies
-- [ ] Fan at PWM 1: `malum_fan_pwm=0xfd8b0010`
+- [ ] Fan at PWM 1: `malum_fan_pwm=0xfd8b0010` (in the script)
 - [ ] Sound chip ES8316 at the jack, not ES8388: `malum_jack` and `malum_mic` stay off until it has a driver
 - [ ] USB: which controller is at which port, the switches for their 5 V (GPIO 1 A1 for the ports), and USB-C with the FUSB302
 - [ ] Wi-Fi at `pcie2x1l0`: no driver, as on the Orange Pi
-- [ ] The memory's size, for the layout below and above 4 GiB
 - [ ] [0x6e3078's port](https://github.com/0x6e3078/ProjectMalum/tree/%2Bfeat/rk3588-bringup) runs on the ROCK 5B without the plus, which shares
       most of this: compare before measuring anything anew
 - [ ] If the original project reorganizes its boards first ([#57](https://github.com/Cam396/ProjectMalum/pull/57)), do this in its new layout
