@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 /* malum-xlate/lse2_emulate.h and lse2_ops.S on qemu-system-aarch64 -M virt -cpu cortex-a76, which raises the same
  * alignment faults as the real one. Programs run at EL0 behind page tables, and this file stands in for the parts of
- * XNU that the code meets: exception entry, vm_fault, copyin and the table of code that may fault.
+ * XNU that the code meets: exception entry, vm_fault, copyin and the table of code that may fault. The other things in the
+ * shim that depend on page tables are tested here, too: memory that is not write-back, and instructions that it replaces.
  * tests/test_lse2.py builds and runs it. */
 #include "el0_translate.h"
 
@@ -12,10 +13,15 @@ uint64_t fake_phystokv(uint64_t pa);
 void before_store(uint64_t va);
 extern uint64_t fake_abi[];
 #define TRAP_ABI_VA (&fake_abi[0])
-#define VMA2_PHYSTOKV_VA ((uint64_t) & fake_phystokv)
-#define VMA2_COPYIN_VA ((uint64_t) & fake_copyin)
-#define VMA2_USER_ABORT_VA ((uint64_t) & fake_user_abort)
-#define VMA2_ALIGN_FAULT_VA ((uint64_t) & fake_align_fault)
+#define TRAP_KEXT_RX_VA 0x40000000ull
+#define TRAP_KEXT_RX_MAX 0x40000000ull
+#define VMA2_PHYSTOKV_VA ((uint64_t)&fake_phystokv)
+extern uint64_t fake_phys_base, fake_phys_size;
+#define VMA2_GPHYS_BASE_VA ((uint64_t)&fake_phys_base)
+#define VMA2_REAL_PHYS_SIZE_VA ((uint64_t)&fake_phys_size)
+#define VMA2_COPYIN_VA ((uint64_t)&fake_copyin)
+#define VMA2_USER_ABORT_VA ((uint64_t)&fake_user_abort)
+#define VMA2_ALIGN_FAULT_VA ((uint64_t)&fake_align_fault)
 #define LSE2_BEFORE_STORE(va) before_store(va)
 #include "malum_el1_shim.c"
 
@@ -69,8 +75,7 @@ static void print(const char *s) {
 static void print_hex(uint64_t v) {
     print(" 0x");
     for (int i = 60; i >= 0; i -= 4)
-        if (v >> i || i == 0)
-            *(volatile uint32_t *)0x09000000UL = (uint32_t) "0123456789abcdef"[v >> i & 15u];
+        if (v >> i || i == 0) *(volatile uint32_t *)0x09000000UL = (uint32_t)"0123456789abcdef"[v >> i & 15u];
 }
 static void check(int ok, const char *name) {
     if (ok) return;
@@ -116,7 +121,10 @@ static void tables(void) {
 }
 
 /* XNU's part. */
+uint64_t fake_phys_base = 0x40000000ull, fake_phys_size = 0x40000000ull;
+static uint32_t direct; /* how often the shim went to the data page through the kernel's own mapping */
 uint64_t fake_phystokv(uint64_t pa) {
+    if (pa - (uint64_t)phys[DATA] < PAGE) __atomic_fetch_add(&direct, 1u, __ATOMIC_RELAXED);
     return pa;
 }
 int fake_copyin(uint64_t user, void *kernel, uint64_t bytes) {
@@ -498,6 +506,163 @@ static void test_passed_on(void) {
     }
 }
 
+/* LDAPUR, LDAPURS and STLUR of aligned memory that is not write-back: the right bytes, and at the user's address. */
+static void test_uncached(void) {
+    static arm_saved_state64_t a, b;
+    for (uint32_t i = 0; i < form_count + 2u; ++i) {
+        const struct form bytes[2] = {{0x19000000u | RN << 5 | RT, 0x38000000u | RN << 5 | RT, 1, 1, 1},
+                                      {0x19c00000u | RN << 5 | RT, 0x38c00000u | RN << 5 | RT, 1, 0, 1}};
+        const struct form *f = i < form_count ? &forms[i] : &bytes[i - form_count];
+        if (!unscaled(f)) continue;
+        for (uint32_t off = 0; off < 32u; off += f->bytes) {
+            const uint32_t native[2] = {f->native, 0xd4000001u}, own[2] = {f->insn, 0xd4000001u};
+            uint8_t before[64], want[64];
+            for (uint32_t k = 0; k < 64u; ++k)
+                before[k] = (uint8_t)rnd();
+            fresh(UNCACHED, SEGV);
+            random_state(&a);
+            set_reg(&a, RN, USER + DATA * PAGE + off);
+            b = a;
+            memcpy(phys[DATA], before, 64);
+            set_code(native, 2);
+            check(run(&b) == DONE, "uncached, the reference");
+            memcpy(want, phys[DATA], 64);
+            memcpy(phys[DATA], before, 64);
+            set_code(own, 2);
+            direct = self()->passed = 0;
+            check(run(&a) == DONE && self()->passed == 0u && same_registers(&a, &b, 32), "uncached, aligned");
+            check(direct == 0u, "uncached memory through the kernel's mapping");
+            for (uint32_t k = 0; k < 64u; ++k)
+                check(phys[DATA][k] == want[k], "uncached, the bytes");
+        }
+        const uint64_t at = USER + DATA * PAGE;
+        /* Not RAM, as a GPU's memory: XNU panics when it is asked for its mapping of that. Here all from the data page on is not. */
+        fresh(RW, SEGV);
+        fake_phys_size = (uint64_t)phys[DATA] - fake_phys_base;
+        direct = 0;
+        check(one(f, at, &a) == DONE && direct == 0u && changed(phys[DATA]) == (int)f->stores,
+              "aligned, not RAM");
+        if (f->bytes > 1u)
+            check(one(f, at + 17u - f->bytes, &a) == SIG_BUS && direct == 0u && !changed(phys[DATA]),
+                  "across 16 bytes, not RAM");
+        fake_phys_size = 0x40000000ull;
+        fresh(NONE, SEGV);
+        check(one(f, at, &a) == SIG_SEGV && !changed(phys[DATA]), "aligned, unmapped");
+        fresh(RW, SEGV);
+        direct = 0;
+        check(one(f, at, &a) == DONE && direct != 0u, "write-back, aligned");
+    }
+    fresh(RW, SEGV);
+}
+
+/* A page of code in the shared cache, which starts at 0x180000000. */
+#define SHARED 0x180000000ull
+static uint64_t shared_l2[512] __attribute__((aligned(4096))), shared_l3[512] __attribute__((aligned(4096)));
+static uint32_t shared_code[1024] __attribute__((aligned(16384)));
+
+static uint64_t run_shared(arm_saved_state64_t *ss, uint32_t before, uint32_t w) {
+    shared_code[8] = before;
+    shared_code[9] = w;
+    shared_code[10] = 0xd4000001u;
+    __asm__ volatile("dsb ish\nic ialluis\ndsb ish\nisb" ::: "memory");
+    ss->pc = SHARED + 32u;
+    return run(ss);
+}
+
+static void test_ldraa(void) {
+    static arm_saved_state64_t ss;
+    const uint32_t ldr = 0xf9400268u, ldraa = 0xf8205d09u,
+                   plain = 0xf8428d09u; /* x8, [x19]; x9, [x8, #40]! */
+    uint64_t *data = (uint64_t *)phys[DATA];
+    l1[6] = (uint64_t)shared_l2 | 3u;
+    shared_l2[0] = (uint64_t)shared_l3 | 3u;
+    shared_l3[0] = (uint64_t)shared_code | 0x7c3ull; /* EL0 may read and execute */
+    __asm__ volatile("dsb ishst\nisb" ::: "memory");
+    fresh(RW, SEGV);
+    data[0] = USER + DATA * PAGE + 64u;
+    data[13] = 0x1234567890abcdefull;
+    for (uint32_t k = 0; k < 2u; ++k) { /* the second time it is a plain load */
+        random_state(&ss);
+        ss.x[19] = USER + DATA * PAGE;
+        const uint64_t how = run_shared(&ss, ldr, k ? plain : ldraa);
+        check(how == DONE && ss.x[9] == data[13] && ss.x[8] == data[0] + 40u, "LDRAA");
+        check(shared_code[9] == plain, "LDRAA has become a load");
+    }
+    /* The same word where nothing says that it is an instruction stays, and is emulated. */
+    random_state(&ss);
+    ss.x[8] = data[0];
+    check(run_shared(&ss, 0xd503201fu, ldraa) == DONE && ss.x[9] == data[13] && shared_code[9] == ldraa,
+          "LDRAA not after a load");
+    /* and outside the shared cache */
+    const uint32_t code[3] = {ldr, ldraa, 0xd4000001u};
+    random_state(&ss);
+    ss.x[19] = USER + DATA * PAGE;
+    set_code(code, 3);
+    check(run(&ss) == DONE && ss.x[9] == data[13] && *(uint32_t *)(phys[CODE] + 4) == ldraa,
+          "LDRAA of a program");
+    /* Another core has replaced the word between this one's exception and its look at it: it runs again. */
+    static const uint32_t replaced[] = {0xf8428d09u, 0xf9401509u, 0xf85f8109u,
+                                        0x1e6200bfu, 0xd503201fu, 0x14000100u};
+    for (uint32_t k = 0; k < sizeof replaced / sizeof *replaced; ++k) {
+        random_state(&ss);
+        set_code(&replaced[k], 1);
+        const arm_saved_state64_t was = ss;
+        check(malum_arm64e_el1_shim(&ss, 0) == 0 && same_registers(&ss, &was, 32),
+              "replaced by another core");
+    }
+}
+
+/* A veneer for CFINV, where the kext said that it can be: only if what the kext put there is there. */
+static uint64_t veneer_at, veneer_mark;
+static uint64_t give_veneer(uint64_t pc, uint32_t w, uint64_t *code) {
+    static const uint32_t veneer[8] = {0xf8170ff0u, 0xd53b4210u, 0xd2630210u, 0xd51b4210u, 0xf84907f0u};
+    check(w == 0xd500401fu, "the kext is asked for a CFINV");
+    memcpy(code, veneer, sizeof veneer);
+    ((uint32_t *)code)[5] = 0x14000000u | ((uint32_t)((pc + 4u - (veneer_at + 20u)) >> 2) & 0x3ffffffu);
+    for (uint64_t i = 0; i < 4u; ++i)
+        code[4u + i] = veneer_mark + i;
+    return veneer_at;
+}
+static void test_veneer(void) {
+    static arm_saved_state64_t ss;
+    static uint64_t kept[TRAP_ABI_FLAGM_KEPT_SLOTS];
+    const uint32_t code[2] = {0xd500401fu, 0xd4000001u};
+    uint64_t *slot = (uint64_t *)(phys[DATA2] + 64);
+    veneer_mark = 0x5a5a00000000ull;
+    fake_abi[0] = TRAP_ABI_MAGIC;
+    fake_abi[2] = TRAP_ABI_FLAG_FLAGM_NOP;
+    fake_abi[3] = (uint64_t)kept;
+    fake_abi[TRAP_ABI_VENEER_SLOT] = (uint64_t)give_veneer;
+    fake_abi[8] = 1;
+    /* 0: the place is as the kext left it. 1 to 4: one of its numbers is another, as in a file that the program has put there; 5: it
+     * is not there. 6: the kext has none yet, 7: or never. */
+    for (uint32_t k = 0; k < 8u; ++k) {
+        fresh(RW, SEGV);
+        map(CODE, phys[CODE], RW);
+        map(DATA2, phys[DATA2], k == 5u ? NONE : RO);
+        memset(kept, 0, sizeof kept);
+        for (uint64_t i = 0; i < 4u; ++i)
+            slot[i] = veneer_mark + i;
+        if (k >= 1u && k <= 4u) slot[k - 1u] = 0x7365637265740000ull;
+        veneer_at = k == 6u ? VENEER_LATER : k == 7u ? 0u : USER + DATA2 * PAGE + 64u;
+        set_code(code, 2);
+        const volatile uint32_t *site = (const volatile uint32_t *)phys[CODE];
+        const uint64_t pa = (uint64_t)site;
+        for (uint32_t twice = 0; twice < 2u; ++twice) {
+            random_state(&ss);
+            ss.sp = USER + (DATA + 1u) * PAGE;
+            ss.cpsr = 5u << 28;
+            check(run(&ss) == DONE && ss.cpsr >> 28 == 7u, "CFINV");
+        }
+        check((*site != code[0]) == (k == 0u), "a branch to a veneer that is there, and else none");
+        if (k >= 1u && k <= 4u) check(slot[k - 1u] == 0x7365637265740000ull, "someone else's memory");
+        check((kept[flagm_kept_slot(pa)] == (pa | 1u)) == (k != 0u && k != 6u),
+              "asked again only if it can help");
+    }
+    fake_abi[0] = 0;
+    fresh(RW, SEGV);
+}
+
 /* Several CPUs. Programs: x0 address, x2 how often. */
 extern const uint32_t adder[], byte_adder[], store_loop[], load_loop[], programs_end[];
 static uint32_t phase, finished, workers;
@@ -616,6 +781,9 @@ void test_main(void) {
     test_pages();
     print("pages\n");
     test_passed_on();
+    test_uncached();
+    test_ldraa();
+    test_veneer();
     print("passed on\n");
     for (uint64_t c = 1; c < CPUS; ++c) {
         register uint64_t x0 __asm__("x0") = 0xc4000003; /* PSCI CPU_ON */

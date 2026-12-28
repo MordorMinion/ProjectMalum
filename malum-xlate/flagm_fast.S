@@ -37,7 +37,7 @@
 // context it reloads on the way out, which is why the C shim must not touch live V registers.
 //
 // LDAPUR and STLUR go to the page's direct-map address after an AT S1E0R or S1E0W of the user's, as in the C shim. What is
-// not aligned, not mapped or not allowed goes to the C shim, which makes the data abort of it.
+// not aligned, not mapped, not allowed or not write-back goes to the C shim, which makes the data abort of it.
 //
 // Clobbers nothing: x0-x7 (and on the FP path x8-x17 and x30) are spilled below SP_EL1 and restored. Runs
 // with every exception masked, as the vector leaves it. Reads XNU's phystokv() data the way a76_cache.S
@@ -458,6 +458,9 @@ flagm_fast_entry:
     isb
     mrs     x3, par_el1
     tbnz    x3, #0, .Lxnu
+    lsr     x5, x3, #56                     // the direct map is write-back: other memory has to be reached
+    cmp     x5, #0xff                       // through the program's own address
+    b.ne    .Lxnu
     and     x3, x3, #0x0000fffffffff000
     bfxil   x3, x2, #0, #12
     PHYSTOKV

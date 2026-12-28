@@ -145,22 +145,31 @@ The check and the native mode follow Pectin (ef7a2d3, 039e2a3, d31ba9e, adf68d7)
 Compilers for macOS take the processor for an M1 and use `LDAPUR`, `LDAPURS` and `STLUR` (FEAT_LRCPC2) for atomic members of a class, and `EOR3` and
 `BCAX` (FEAT_SHA3) for two exclusive-ors in a row. No single instruction of the A76 does the same, so they stay emulated. `flagm_fast.S` does that
 in the exception vector, 4 to 6 times as fast as through XNU, with the same steps as the C shim: `AT S1E0R` or `S1E0W` at the user's address, then `LDAR` or
-`STLR` at the page's direct-map address. What is unaligned, unmapped or not allowed still goes to the C shim. `tests/test_flagm_fast.py` compares both in
+`STLR` at the page's direct-map address. What is unaligned, unmapped or not allowed still goes to the C shim. So does memory that is not
+write-back or not RAM, as the buffers of the GPU: the direct map goes through the cache, or has no such place. There the access is made at the program's
+own address (`lse2_emulate.h`), at 1.2 us; `malum-metal/programs/tests/ordered.m` checks it against the GPU. `tests/test_flagm_fast.py` compares both in
 QEMU, and `insncheck/rcpc2_faults.c` tries the faults on the machine and measures. Code of x86 programs that was translated ahead of time brings its own `CFINV` and
-`RMIF`; what `malum-kext/flagm_veneer.h` puts in their place is checked against the instructions in QEMU (`tests/flagm_veneer_diff.c`) and on
+`RMIF`, in memory that it can also write to. After 1000 of them the kernel puts branches in their place, to code of its own in the program's memory
+(`malum-kext/flagm_veneers.hpp`), but only where that memory belongs to nothing but this one mapping, not to a file or another program. It
+writes that code only over numbers that nobody could know before, since the program may have put something else there. A program that
+copies such code after it has run, or shares it only then, still takes along a branch that leads nowhere. What `malum-kext/flagm_veneer.h` generates is checked against the instructions in QEMU (`tests/flagm_veneer_diff.c`) and on
 the machine by `insncheck/veneers.c`.
 
 JavaScriptCore generates `FRINT32Z` and `FJCVTZS` (FEAT_FRINTTS, FEAT_JSCVT) in all of Apple's programs and asks nobody whether the processor has them.
 `FRINT32Z` only ever answers whether a number was an integer, between an `FCVTZS` and an `FCMP`. When such a one traps for the first time, `SCVTF` of the
 integer takes its place (`frint_site.h`): 2.5 ns instead of 120. The shim does that in memory that the program has marked as generated
-JavaScript, in Apple's own programs only (`malum-kext/jit_code.cpp`). `tests/test_frint_site.py` compares both in QEMU. `FJCVTZS`, for
+JavaScript, in Apple's own programs only (`malum-kext/jit_code.cpp`). The two differ in the sign of zero. In WebKit's source (December 2026) all
+five places that generate the instruction only compare the result with the number, take the sign from the number, and use `SCVTF` themselves
+where `FRINT32Z` is missing. `tests/test_frint_site.py` compares both in QEMU. `FJCVTZS`, for
 `x | 0` of a number with a fraction, has no such replacement and takes 105 ns.
 
 ## Loads with pointer authentication
 
 `LDRAA` and `LDRAB` do not belong to the substitutions that the shim makes in a whole page at once: their pattern has only 8 fixed bits, and
 data between the code could match. So each one is replaced when it traps for the first time (`ldraa_site_rewrite()`), by the `LDR` or `LDUR` that
-does the same without the authentication (`ldraa_plain()`). Offsets that do not fit into those stay emulated on every
+does the same without the authentication (`ldraa_plain()`). That happens only in the shared cache, and only right after the `LDR` that reads the
+base register: a program can jump to any word there, and in macOS 27.2.1's cache 10,827 others look like an `LDRAA` that has a plain load.
+Offsets that do not fit into those stay emulated on every
 execution. libc++abi's `dynamic_cast` runs two to four of them for each class it looks at; before this they made more than a fifth of the
 time of SuperTuxKart with OpenGL.
 

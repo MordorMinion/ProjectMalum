@@ -5,7 +5,9 @@
 //   uint32_t malum_user_read(const void *va, uint64_t v[2], uint32_t pair)
 //   uint32_t malum_user_cas(void *va, uint64_t old[2], const uint64_t new[2], uint32_t pair)
 //
-// 16 aligned bytes if pair, else 8. 0: done, old[] is what was there. 14 (EFAULT): the page could not be used.
+//   uint32_t malum_user_ordered(void *va, uint64_t *v, uint32_t log2_bytes, uint32_t store)
+//
+// The first two: 16 aligned bytes if pair, else 8. The third: LDAR or STLR of 1, 2, 4 or 8 aligned bytes, on any kind of memory. 0: done, old[] is what was there. 14 (EFAULT): the page could not be used.
 //
 // They use the user's own address, so the access is checked against the page table when it happens: vma2 maps every
 // page EL0 may not write as read-only for EL1 too (pmap's AP values are 0xc0, and 0x80 for execute-only). The caller
@@ -19,11 +21,12 @@
 #ifdef __APPLE__
 #define malum_user_read _malum_user_read
 #define malum_user_cas _malum_user_cas
+#define malum_user_ordered _malum_user_ordered
 #endif
 
 .text
 .p2align 2
-.globl malum_lse2_start, malum_lse2_end, malum_user_read, malum_user_cas
+.globl malum_lse2_start, malum_lse2_end, malum_user_read, malum_user_cas, malum_user_ordered
 malum_lse2_start:
 malum_user_read:
     stp     x29, x30, [sp, #-16]!
@@ -49,6 +52,34 @@ malum_user_cas:
     b       2f
 1:  casal   x4, x6, [x0]
 2:  stp     x4, x5, [x1]
+    mov     w0, #0
+    ldp     x29, x30, [sp], #16
+    ret
+
+malum_user_ordered:
+    stp     x29, x30, [sp, #-16]!
+    mov     x29, sp
+    ldr     x9, [x1]
+    adr     x10, 1f
+    add     x10, x10, x3, lsl #5
+    add     x10, x10, x2, lsl #3
+    br      x10
+1:  ldarb   w9, [x0]
+    b       2f
+    ldarh   w9, [x0]
+    b       2f
+    ldar    w9, [x0]
+    b       2f
+    ldar    x9, [x0]
+    b       2f
+    stlrb   w9, [x0]
+    b       2f
+    stlrh   w9, [x0]
+    b       2f
+    stlr    w9, [x0]
+    b       2f
+    stlr    x9, [x0]
+2:  str     x9, [x1]
     mov     w0, #0
     ldp     x29, x30, [sp], #16
     ret

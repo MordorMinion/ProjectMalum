@@ -7,8 +7,11 @@
  * kernel's alias of the page: XNU's own emulation for Rosetta keeps other cores away by unmapping the page, and
  * pageout does the same; only an access through the user's mapping is stopped by that.
  *
+ * LDAPUR and STLUR also come here for aligned memory that is not write-back or not RAM, for the same reason: at the user's address
+ * they have the attributes that the program gave it.
+ *
  * Left to XNU, which sends SIGBUS: accesses across 16 bytes (an Apple chip faults too), LDXR and STXR (the
- * reservation is gone after an exception), and memory that is not normal write-back.
+ * reservation is gone after an exception), and unaligned ones to memory that is not normal write-back.
  *
  * What a core without FEAT_LSE2 does wrong without a trap can't be repaired here: LDP and STP of 16 bytes and
  * unaligned LDR and STR are not guaranteed to be atomic. */
@@ -17,6 +20,7 @@
 
 uint32_t malum_user_read(const void *va, uint64_t v[2], uint32_t pair);
 uint32_t malum_user_cas(void *va, uint64_t old[2], const uint64_t new_value[2], uint32_t pair);
+uint32_t malum_user_ordered(void *va, uint64_t *v, uint32_t log2_bytes, uint32_t store);
 
 enum lse2_kind { /* LSE2_ADD on: opc of LDADD, LDCLR, LDEOR, LDSET, LDSMAX, LDSMIN, LDUMAX, LDUMIN, in this order */
                  LSE2_ADD,
@@ -124,6 +128,13 @@ static inline int lse2_usable(uint64_t par) {
     return (par & 1ULL) == 0ULL && par >> 56 == 0xffULL;
 }
 
+/* One LDAR or STLR of 1, 2, 4 or 8 aligned bytes at user address va does it, if par says that the memory is mapped, but not
+ * write-back or not RAM. For all other memory flagm_fast.S and the shim go through the kernel's own mapping. */
+static inline int lse2_single(uint64_t va, uint32_t bytes, uint64_t par) {
+    return (va & (bytes - 1u)) == 0ULL && va < (1ULL << 47) && (par & 1ULL) == 0ULL &&
+           (!lse2_usable(par) || call_phystokv(par & 0x0000fffffffff000ULL) == 0ULL);
+}
+
 static inline uint32_t lse2_user_read(uint64_t va, uint64_t v[2], uint32_t pair) {
     __asm__ volatile("msr pan, #0" ::: "memory");
     const uint32_t fault = malum_user_read((const void *)va, v, pair);
@@ -205,21 +216,29 @@ int malum_lse2_align_fault(arm_saved_state64_t *ss, int *kr) {
     uint32_t w = 0;
     if (ss->flavor != 0x15u || (ss->cpsr & 0x1fu) != 0u || current_thread_translated() ||
         ((lse2_copyin_t)VMA2_COPYIN_VA)(ss->pc, &w, 4u) != 0 || !lse2_decode(ss, w, &a) ||
-        !lse2_inside(a.va, a.bytes))
+        !(lse2_inside(a.va, a.bytes) ||
+          (a.kind >= LSE2_STORE && (a.va & (a.bytes - 1u)) == 0ULL && a.va < (1ULL << 47))))
         return ((lse2_align_fault_t)VMA2_ALIGN_FAULT_VA)(ss, kr);
 
     const uint32_t store = a.kind != LSE2_LOAD;
     const uint64_t par = lse2_probe(a.va, (int)store);
+    uint64_t was = 0;
     if ((par & 1ULL) != 0ULL) {
         /* Not mapped, read-only or copy-on-write: what the instruction would have met on an Apple chip. */
         (void)raise_el0_dabt(ss, a.va, par, store);
         ((lse2_user_abort_t)VMA2_USER_ABORT_VA)(ss, ss->esr, a.va, ss->esr & 0x3fu, store ? 3u : 1u);
         return 0;
     }
-    if (!lse2_usable(par)) return ((lse2_align_fault_t)VMA2_ALIGN_FAULT_VA)(ss, kr);
-
-    uint64_t was = 0;
-    if (!lse2_access(&a, get_reg(ss, a.in), get_reg(ss, a.out), &was)) return 0;
+    if (lse2_single(a.va, a.bytes, par)) { /* the shim's LDAPUR or STLUR */
+        was = get_reg(ss, a.in);
+        __asm__ volatile("msr pan, #0" ::: "memory");
+        const uint32_t fault = malum_user_ordered((void *)a.va, &was, w >> 30, store);
+        __asm__ volatile("msr pan, #1" ::: "memory");
+        if (fault != 0u) return 0; /* unmapped meanwhile: again */
+    } else {
+        if (!lse2_usable(par)) return ((lse2_align_fault_t)VMA2_ALIGN_FAULT_VA)(ss, kr);
+        if (!lse2_access(&a, get_reg(ss, a.in), get_reg(ss, a.out), &was)) return 0;
+    }
     if (a.extend != 0u) {
         const uint32_t up = 64u - 8u * a.bytes;
         was = (uint64_t)((int64_t)(was << up) >> up);

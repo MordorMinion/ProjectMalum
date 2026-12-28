@@ -54,7 +54,7 @@ constexpr uint32_t rosetta_cpu(uint64_t flags) noexcept {
 /* Slots of the flagm_kept table: physical addresses (| 1) of FlagM sites the shim has seen and kept. */
 inline constexpr uint32_t kFlagmKeptSlots = 16384u;
 using RecordFn = void (*)(uint64_t pc, uint32_t insn, uint32_t disp, uint32_t detail);
-using VeneerSlotFn = uint64_t (*)(uint64_t pc, uint32_t insn, uint32_t *code) noexcept;
+using VeneerSlotFn = uint64_t (*)(uint64_t pc, uint32_t insn, uint64_t *code) noexcept;
 using JitCodeFn = bool (*)(uint64_t pc) noexcept;
 struct Abi {
     uint64_t magic;

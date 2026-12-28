@@ -4,6 +4,7 @@
 
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <vector>
@@ -22,6 +23,7 @@ struct Region {
     int protection;
     bool wired;
     std::vector<uint8_t> bytes;
+    uint32_t references = 1u;
 };
 struct Space {
     std::map<uint64_t, Region> regions;
@@ -37,6 +39,11 @@ Region *find(uint64_t at, uint64_t size) {
         if (at < base + r.size && base < at + size) return &r;
     return nullptr;
 }
+uint64_t g_now_base(uint64_t at) {
+    for (auto &[base, r] : g_now->regions)
+        if (at >= base && at < base + r.size) return base;
+    return 0u;
+}
 bool is_slot(uint64_t at, uint64_t pc) {
     Region *r = find(at, kSlotBytes);
     const int64_t there = static_cast<int64_t>(at - pc),
@@ -46,9 +53,16 @@ bool is_slot(uint64_t at, uint64_t pc) {
 }
 /* for a CFINV */
 uint64_t slot(uint64_t pc) {
-    uint32_t code[FV_WORDS];
-    const uint64_t at = malum::flagm_veneers::slot(pc, 0xd500401fu, code);
-    CHECK(at == 0u || (code[5] == fv_branch(at + 20u, pc + 4u) && code[6] == 0u));
+    uint64_t code[FV_WORDS], there[FV_WORDS / 2u];
+    uint64_t at = kLater;
+    for (uint32_t i = 0u; at == kLater && i <= kBefore; ++i)
+        at = malum::flagm_veneers::slot(pc, 0xd500401fu, code);
+    if (at == 0u) return 0u;
+    CHECK(at != kLater && code[2] >> 32 == fv_branch(at + 20u, pc + 4u) && code[3] == 0u);
+    /* what the shim is to find there is there, and another number in every place */
+    CHECK(kpi_copyin(at, there, sizeof(there)) == 0 && std::memcmp(there, code + 4, sizeof(there)) == 0);
+    CHECK(there[0] != 0u && there[0] != there[1] && there[1] != there[2]);
+    std::memcpy(find(at, 32u)->bytes.data() + (at - g_now_base(at)), code, 32u); /* as the shim does */
     return at;
 }
 } // namespace
@@ -69,6 +83,27 @@ void kpi_IOLockLock(malum::IOLock *) {
 void kpi_IOLockUnlock(malum::IOLock *) {
     --g_locked;
 }
+void *kpi_IOMallocData(size_t n) {
+    return std::malloc(n);
+}
+void kpi_bzero(void *at, size_t n) {
+    std::memset(at, 0, n);
+}
+void kpi_read_random(void *to, uint32_t n) {
+    std::memset(to, 0x5a, n);
+}
+int kpi_mach_vm_region(void *, uint64_t *at, uint64_t *size, int flavor, void *info, uint32_t *count,
+                       void **) {
+    CHECK(flavor == 12 && *count == 5u);
+    for (auto &[base, r] : g_now->regions)
+        if (*at < base + r.size) { /* the region at or after the address */
+            *at = base;
+            *size = r.size;
+            static_cast<uint32_t *>(info)[1] = r.references;
+            return 0;
+        }
+    return 1;
+}
 void kpi_clock_get_uptime(uint64_t *t) {
     *t = 12345u;
 }
@@ -85,7 +120,7 @@ int kpi_mach_vm_allocate(void *, uint64_t *at, uint64_t size, int flags) {
     CHECK(flags == 0 && *at % 16384u == 0u);
     if (find(*at, size)) return 3;
     ++g_allocations;
-    g_now->regions[*at] = {size, 3, false, std::vector<uint8_t>(size)};
+    g_now->regions[*at] = {size, 3, false, std::vector<uint8_t>(size), 1u};
     return 0;
 }
 int kpi_mach_vm_deallocate(void *, uint64_t at, uint64_t) {
@@ -105,13 +140,13 @@ int kpi_vm_map_wire(void *, uint64_t start, uint64_t, int access, int user) {
 int kpi_copyout(const void *from, uint64_t at, size_t n) {
     Region *r = find(at, n);
     if (!r || !(r->protection & 2)) return 14;
-    std::memcpy(r->bytes.data(), from, n);
+    std::memcpy(r->bytes.data() + (at - g_now_base(at)), from, n);
     return 0;
 }
 int kpi_copyin(uint64_t at, void *to, size_t n) {
     Region *r = find(at, n);
     if (!r) return 14;
-    std::memcpy(to, r->bytes.data(), n);
+    std::memcpy(to, r->bytes.data() + (at - g_now_base(at)), n);
     return 0;
 }
 void malum_darwin_iolog_tramp(const char *, const uint64_t *, size_t) {}
@@ -120,10 +155,19 @@ void malum_darwin_iolog_tramp(const char *, const uint64_t *, size_t) {}
 int main() {
     const uint64_t code = 0x3ffc00000000ull, pc = code + 0x298788u;
     CHECK(start());
-    uint32_t words[FV_WORDS];
+    uint64_t words[FV_WORDS];
     CHECK(malum::flagm_veneers::slot(pc, 0xd503201fu, words) == 0u && g_allocations == 0); /* a NOP */
+    CHECK(slot(pc) == 0u && g_allocations == 0); /* no memory there */
     /* 4 GB of the program's own, as The Witcher 2 has: the place below it is the nearest */
-    g_now->regions[code] = {uint64_t{1} << 32, 7, false, {}};
+    g_now->regions[code] = {uint64_t{1} << 32, 7, false, {}, 1u};
+    /* mapped twice, by another program, or a file: none, however often it asks */
+    g_now->regions.at(code).references = 2u;
+    for (uint32_t i = 0u; i <= 2u * kBefore; ++i)
+        CHECK(malum::flagm_veneers::slot(pc, 0xd500401fu, words) == 0u);
+    g_now->regions.at(code).references = 1u;
+    /* not before the program has done it often */
+    for (uint32_t i = 0u; i < kBefore; ++i)
+        CHECK(malum::flagm_veneers::slot(pc, 0xd500401fu, words) == kLater && g_allocations == 0);
     const uint64_t first = slot(pc);
     CHECK(is_slot(first, pc) && first == code - 0x100000u + kSlotBytes && !g_interrupts && !g_locked);
     CHECK(slot(pc + 4u) == first + kSlotBytes && g_allocations == 1);
@@ -140,23 +184,26 @@ int main() {
     /* unmapped by the program, or another program with the same map and number */
     g_now->regions.erase(second - kSlotBytes);
     CHECK(slot(pc) == second && g_allocations == 3);
-    g_now->regions.at(second - kSlotBytes).bytes.assign(kPoolBytes, 0u);
+    g_now->regions.at(second - kSlotBytes).bytes.assign(kPoolBytes, 0u); /* now it is someone else's */
     const uint64_t other = slot(pc);
     CHECK(is_slot(other, pc) && other != second + kSlotBytes && g_allocations == 4);
     /* no memory: nothing stays behind */
     g_now = &g_spaces[1];
     ++g_pid;
     g_wire_fails = true;
-    CHECK(slot(pc) == 0u && g_now->regions.empty());
+    g_now->regions[code] = {1u << 22, 7, false, {}, 1u};
+    CHECK(slot(pc) == 0u && g_now->regions.size() == 1u);
     g_wire_fails = false;
     /* code at the lowest addresses */
     g_now = &g_spaces[2];
     ++g_pid;
+    g_now->regions[0x4000u] = {0x4000u, 7, false, {}, 1u};
     CHECK(is_slot(slot(0x4000u), 0x4000u));
     /* more programs than entries: the first gets a new pool */
     for (int i = 3; i < 38; ++i) {
         g_now = &g_spaces[i];
         ++g_pid;
+        g_now->regions[code] = {1u << 22, 7, false, {}, 1u};
         CHECK(is_slot(slot(pc), pc));
     }
     g_now = &g_spaces[2];

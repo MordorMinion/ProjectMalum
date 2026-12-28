@@ -10,7 +10,9 @@
  *
  * A Cortex-A76 has no FRINT32Z, and the exception for it takes 120 ns. Here SCVTF Ds, Wn does as well: Da is Ds after both if Da is
  * an integer in the range of int32_t, and after neither if not (a fraction, out of range, NaN). JavaScriptCore itself uses it for
- * processors without FEAT_FRINTTS. Ds has another value if Da is -0 or the branch is taken; it is for the comparison only.
+ * processors without FEAT_FRINTTS. Ds has another value if Da is -0 or the branch is taken; it is
+ * for the comparison only: branchConvertDoubleToInt32() in MacroAssemblerARM64.h, compileArithMod() in DFGSpeculativeJIT.cpp and the callers of
+ * tryDoubleToInt32AsDouble() in FTLLowerDFGToB3.cpp do nothing else with it, and look at Da for the sign.
  *
  * Freestanding C (no libc, no globals): included by the EL1 shim and by tests/frint_site_diff.c. */
 #ifndef MALUM_FRINT_SITE_H

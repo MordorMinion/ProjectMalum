@@ -10,8 +10,11 @@
  * checks which path took the trap: the fast path when the ABI word, the thread, CPACR_EL1 and the kept table
  * say so, the XNU stand-in (which emulates the same way) otherwise.
  *
- * EOR3 and BCAX are checked against sha3_emulate, and LDAPUR, LDAPURS and STLUR against rcpc2() below, which goes byte by byte: with
- * the MMU off every address is mapped and allowed, so faults are for the board (insncheck/rcpc2_faults.c).
+ * EOR3 and BCAX are checked against sha3_emulate, and LDAPUR, LDAPURS and STLUR against rcpc2() below, which goes byte by byte.
+ *
+ * The user's code and data are at USER, one page each; this program lies where its physical address is, for EL1 only, and that is
+ * also the direct map. The page with the data is write-back, or uncached, read-only or not there, which the fast path must leave to XNU
+ * (what happens then is tests/lse2_qemu.c's and, on the board, insncheck/rcpc2_faults.c's).
  *
  * The markers of a patched Rosetta translator for rcpps and rsqrtps are checked the same way (nep_emulate.h).
  *
@@ -61,6 +64,8 @@ static volatile uint32_t user_code[64] __attribute__((aligned(4096)));
 #define USER_BYTES 1024u
 static uint8_t user_data[USER_BYTES] __attribute__((aligned(4096)));
 static uint64_t user_sp;
+#define USER 0x10000000ull /* the code; the data is on the next page */
+#define USER_DATA (USER + 4096u)
 
 /* The compiler may call these for struct copies. */
 void *memcpy(void *d, const void *s, unsigned long n) {
@@ -111,6 +116,42 @@ void harness_bad(uint64_t esr, uint64_t elr) {
         __asm__ volatile("wfi");
 }
 
+/* ---- the user's memory ---- */
+static uint64_t l0[512] __attribute__((aligned(4096))), l1[512] __attribute__((aligned(4096)));
+static uint64_t l2[512] __attribute__((aligned(4096))), l3[512] __attribute__((aligned(4096)));
+enum { WRITE_BACK, DEVICE, UNCACHED, READ_ONLY, UNMAPPED };
+
+static void map_data(uint32_t how) {
+    /* AF, inner shareable, EL0, page; attributes 0 to 2 of MAIR_EL1 */
+    uint64_t e = (uint64_t)(uintptr_t)user_data | 0x743ull | (how <= UNCACHED ? how << 2 : 0u);
+    if (how == READ_ONLY) e |= 0x80u;
+    if (how == UNMAPPED) e = 0;
+    *(volatile uint64_t *)&l3[1] = 0;
+    __asm__ volatile("dsb ishst\ntlbi vaae1is, %0\ndsb ish\nisb" ::"r"(USER_DATA >> 12) : "memory");
+    *(volatile uint64_t *)&l3[1] = e;
+    __asm__ volatile("dsb ishst\nisb" ::: "memory");
+}
+static void mmu_on(void) {
+    l0[0] = (uint64_t)(uintptr_t)l1 | 3u;
+    l1[0] = (uint64_t)(uintptr_t)l2 | 3u;
+    l1[1] = 0x40000000ull | 0x701ull | 1ull << 54;                /* this program: EL1 only, write-back */
+    l2[0x09000000 >> 21] = 0x09000000ull | 0x405ull | 3ull << 53; /* the UART */
+    l2[USER >> 21] = (uint64_t)(uintptr_t)l3 | 3u;
+    l3[0] = (uint64_t)(uintptr_t)user_code | 0x7c3ull; /* EL0 may read and execute */
+    map_data(WRITE_BACK);
+    __asm__ volatile("msr mair_el1, %0\nmsr tcr_el1, %1\nmsr ttbr0_el1, %2\nisb\ntlbi vmalle1\ndsb nsh\nisb\n"
+                     "mrs x9, sctlr_el1\norr x9, x9, %3\nmsr sctlr_el1, x9\nisb" ::"r"(
+                         0x4400ffull),                         /* write-back, device, uncached */
+                     "r"(5ull << 32 | 1ull << 23 | 0x3510ull), /* 48 bits, TTBR0 only */
+                     "r"(l0), "r"(0x1005ull)
+                     : "x9", "memory");
+}
+/* The same in the direct map, whatever the user may do there. */
+static volatile uint8_t *direct(uint64_t user) {
+    return user - USER_DATA < 4096u ? user_data + (user - USER_DATA)
+                                    : (volatile uint8_t *)user_code + (user - USER);
+}
+
 /* ---- the C shim's emulation on an XNU-style saved context (arm_context_t) ---- */
 static uint64_t ctxbuf[0x350 / 8];
 
@@ -119,7 +160,7 @@ static int rcpc2(struct hframe *f, uint32_t w) {
     const uint32_t size = 1u << (w >> 30), opc = (w >> 22) & 3u, rn = (w >> 5) & 31u, rt = w & 31u;
     if ((w & 0x3f200c00u) != 0x19000000u || (opc == 3u && size >= 4u) || (opc == 2u && size == 8u)) return 0;
     const int64_t imm = (int64_t)((w >> 12) & 0x1ffu) - (int64_t)((w >> 11) & 0x200u);
-    volatile uint8_t *p = (volatile uint8_t *)(uintptr_t)((rn == 31u ? user_sp : f->x[rn]) + (uint64_t)imm);
+    volatile uint8_t *p = direct((rn == 31u ? user_sp : f->x[rn]) + (uint64_t)imm);
     uint64_t v = opc == 0u && rt != 31u ? f->x[rt] : 0;
     if (opc == 0u) {
         for (uint32_t i = 0; i < size; ++i)
@@ -185,7 +226,7 @@ int harness_slow(struct hframe *f) {
     }
     if (ec != 0u) harness_bad(f->esr, f->elr);
     ++slow_ec0;
-    emulate(f, *(volatile uint32_t *)f->elr);
+    emulate(f, *(volatile uint32_t *)direct(f->elr));
     return 0;
 }
 
@@ -280,7 +321,7 @@ static void run_case(uint32_t insn, uint64_t spsr_extra, int want_fast) {
     static uint8_t before[USER_BYTES], after[USER_BYTES];
     if (memory) {
         const int64_t imm = (int64_t)((insn >> 12) & 0x1ffu) - (int64_t)((insn >> 11) & 0x200u);
-        const uint64_t at = (uint64_t)(uintptr_t)user_data + 512u + data_offset - (uint64_t)imm;
+        const uint64_t at = USER_DATA + 512u + data_offset - (uint64_t)imm;
         if (((insn >> 5) & 31u) == 31u)
             user_sp = at;
         else
@@ -289,7 +330,7 @@ static void run_case(uint32_t insn, uint64_t spsr_extra, int want_fast) {
             before[i] = user_data[i] = (uint8_t)rnd();
     }
     __asm__ volatile("msr sp_el0, %0" ::"r"(user_sp));
-    in.elr = (uint64_t)(uintptr_t)user_code;
+    in.elr = USER;
     in.spsr = ((rnd() & 0xf) << 28) | spsr_extra; /* EL0t */
     in.fpsr = rnd() & 0x9fu;
     in.fpcr = (rnd() & 7u) << 22; /* RMode, FZ */
@@ -427,8 +468,9 @@ static void every_estimate(int want_fast) {
 
 void harness_main(void) {
     puts_("flagm_fast: start\n");
+    mmu_on();
     flagm_ptov_table[0] = 0x40000000ull; /* pa */
-    flagm_ptov_table[1] = 0x40000000ull; /* va: with the MMU off the direct map is the identity */
+    flagm_ptov_table[1] = 0x40000000ull; /* va: the direct map is the identity */
     flagm_ptov_table[2] = 0x40000000ull; /* len */
     __asm__ volatile("msr tpidr_el1, %0" ::"r"(fake_thread));
 
@@ -446,6 +488,19 @@ void harness_main(void) {
         every_rcpc2(1);
         every_eor3(1);
     }
+    /* Memory that is not write-back must not be reached through the direct map, which is. */
+    for (uint32_t how = DEVICE; how <= UNCACHED; ++how) {
+        map_data(how);
+        every_rcpc2(0);
+    }
+    map_data(READ_ONLY);
+    for (uint32_t size = 0; size < 4u; ++size) {
+        run_case(0x19000000u | size << 30 | 3u << 5 | 4u, 0, 0); /* stlur */
+        run_case(0x19400000u | size << 30 | 5u << 5 | 6u, 0, 1); /* ldapur */
+    }
+    map_data(UNMAPPED);
+    every_rcpc2(0);
+    map_data(WRITE_BACK);
     /* Not aligned: to XNU, which has LSE2's rules for it. Reserved forms, RAX1 and XAR: to XNU, too. */
     for (uint32_t k = 1; k < 8u; ++k) {
         data_offset = k;

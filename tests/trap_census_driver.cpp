@@ -795,7 +795,7 @@ namespace malum::flagm_veneers {
 bool start() noexcept {
     return g_veneers_start;
 }
-uint64_t slot(uint64_t, uint32_t, uint32_t *) noexcept {
+uint64_t slot(uint64_t, uint32_t, uint64_t *) noexcept {
     return 0u;
 }
 } // namespace malum::flagm_veneers

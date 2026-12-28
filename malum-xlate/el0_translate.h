@@ -542,7 +542,21 @@ static inline int ldraa_plain(uint32_t w, uint32_t *out) {
     return 1;
 }
 
-static inline int corecrypto_page(const volatile uint32_t *page) {
+/* Is w, which has a plain load, an instruction and not a number that looks like one? A program can jump to any word of the shared
+ * cache, and thousands match. An authenticated load takes a pointer that the instruction before it has just read, LDR Xn. */
+static inline int ldraa_after_ldr(uint32_t before, uint32_t w) {
+    const uint32_t rn = (w >> 5) & 31u;
+    return rn != 31u && (before & 0xffc0001fu) == (0xf9400000u | rn);
+}
+
+/* What the instructions become that this shim replaces one at a time: LDR and LDUR for LDRAA, SCVTF for FRINT32Z. No processor
+ * raises the exception for them, so if one is there, another core has just put it there. */
+static inline int replaced_word(uint32_t w) {
+    return (w & 0xffc00000u) == 0xf9400000u || (w & 0xffe00000u) == 0xf8400000u ||
+           (w & 0xfffffc00u) == 0x1e620000u;
+}
+
+static __attribute__((noinline, unused)) int corecrypto_page(const volatile uint32_t *page) {
     const volatile uint8_t *sample = (const volatile uint8_t *)page + CORECRYPTO_SAMPLE_OFFSET;
     uint64_t hash = 0xcbf29ce484222325ULL;
     for (uint32_t i = 0; i < CORECRYPTO_SAMPLE_SIZE; ++i)

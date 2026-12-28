@@ -25,17 +25,20 @@ static inline int current_thread_translated(void) {
 typedef uint64_t (*phystokv_fn_t)(uint64_t pa);
 #ifndef VMA2_PHYSTOKV_VA /* tests/lse2_qemu.c has its own */
 #define VMA2_PHYSTOKV_VA 0xfffffe000a09e740ULL
+/* gPhysBase and real_phys_size, as phystokv reads them */
+#define VMA2_GPHYS_BASE_VA 0xfffffe000796d210ULL
+#define VMA2_REAL_PHYS_SIZE_VA 0xfffffe00078a51d0ULL
 #endif
 
 /* Raw PAR_EL1 after an EL0 read lookup of va (bit 0 set: the lookup faulted, FST in bits 6:1). */
 static inline uint64_t el0_read_par(uint64_t va) {
     uint64_t par = 1;
-    __asm__ volatile(
-        "at s1e0r, %1\n"
-        "isb\n"
-        "mrs %0, par_el1\n"
-        : "=r"(par) : "r"(va) : "memory"
-    );
+    __asm__ volatile("at s1e0r, %1\n"
+                     "isb\n"
+                     "mrs %0, par_el1\n"
+                     : "=r"(par)
+                     : "r"(va)
+                     : "memory");
     return par;
 }
 
@@ -48,25 +51,17 @@ static inline void shim_log_unhandled(uint64_t pc, uint64_t insn, uint64_t pa) {
     __asm__ volatile("hvc #0" : "+r"(r0) : "r"(r1), "r"(r2), "r"(r3));
 }
 
-static inline uint64_t translate_el0_write(uint64_t va) {
-    uint64_t par = 1;
-    __asm__ volatile(
-        "at s1e0w, %1\n"
-        "isb\n"
-        "mrs %0, par_el1\n"
-        : "=r"(par) : "r"(va) : "memory"
-    );
-    if (par & 1ULL) return 0ULL;
-    return (par & 0x0000fffffffff000ULL) | (va & 0xfffULL);
-}
-
-static inline uint64_t call_phystokv(uint64_t pa) {
+/* The kernel's alias of pa, or 0. phystokv panics for anything that is not RAM, and programs can map such memory: a
+ * graphics card's registers or VRAM, for example, and on an RK3588 every buffer of the GPU. */
+static __attribute__((noinline)) uint64_t call_phystokv(uint64_t pa) {
+    const uint64_t base = *(const volatile uint64_t *)VMA2_GPHYS_BASE_VA;
+    if (pa - base >= *(const volatile uint64_t *)VMA2_REAL_PHYS_SIZE_VA) return 0ULL;
     phystokv_fn_t fn = (phystokv_fn_t)VMA2_PHYSTOKV_VA;
     return fn(pa);
 }
 
 /* AT S1E0R / S1E0W probe. Returns raw PAR_EL1 (bit 0 set = translation failed). */
-static inline uint64_t at_el0(uint64_t va, int write) {
+static __attribute__((noinline)) uint64_t at_el0(uint64_t va, int write) {
     uint64_t par = 1;
     if (write) {
         __asm__ volatile("at s1e0w, %1\nisb\nmrs %0, par_el1\n" : "=r"(par) : "r"(va) : "memory");
@@ -90,7 +85,8 @@ static int raise_el0_dabt(arm_saved_state64_t *ss, uint64_t va, uint64_t par, ui
 
 /* Resolve n bytes at EL0 va (may span two pages) to kernel direct-map aliases.
  * kva[0] covers the first chunk (len0 bytes), kva[1] the rest. Returns 0 on success,
- * SHIM_DATA_ABORT after filling ss->esr/far, or SHIM_UNHANDLED if phystokv fails. */
+ * SHIM_DATA_ABORT after filling ss->esr/far. Memory that is not RAM can only be reached at the user's address, which
+ * lse2_emulate.h does; what it does not do either is an alignment fault for the program. */
 static int el0_resolve(arm_saved_state64_t *ss, uint64_t va, uint32_t n, int write, uint64_t kva[2],
                        uint32_t *len0) {
     uint32_t first = 0x1000u - (uint32_t)(va & 0xfffULL);
@@ -103,7 +99,7 @@ static int el0_resolve(arm_saved_state64_t *ss, uint64_t va, uint32_t n, int wri
         uint64_t par = at_el0(a, write);
         if (par & 1ULL) return raise_el0_dabt(ss, a, par, write ? 1u : 0u);
         uint64_t k = call_phystokv((par & 0x0000fffffffff000ULL) | (a & 0xfffULL));
-        if (k == 0ULL) return SHIM_UNHANDLED;
+        if (k == 0ULL) return raise_el0_dabt(ss, a, 0x21ULL << 1, write ? 1u : 0u);
         kva[part] = k;
     }
     return 0;
@@ -138,7 +134,7 @@ static int el0_load(arm_saved_state64_t *ss, uint64_t va, uint32_t n, uint64_t *
 }
 
 /* Store n (1/2/4/8) bytes to EL0. Both pages are translated before anything is written. */
-static int el0_store(arm_saved_state64_t *ss, uint64_t va, uint32_t n, uint64_t v) {
+static __attribute__((noinline)) int el0_store(arm_saved_state64_t *ss, uint64_t va, uint32_t n, uint64_t v) {
     uint64_t kva[2];
     uint32_t len0 = 0;
     int rc = el0_resolve(ss, va, n, 1, kva, &len0);
@@ -200,8 +196,10 @@ static int el0_store(arm_saved_state64_t *ss, uint64_t va, uint32_t n, uint64_t 
 #define TRAP_ABI_FLAGM_KEPT_SLOTS 16384u
 #define TRAP_ABI_ROSETTA_CPU_SHIFT 8u
 #define TRAP_ABI_ROSETTA_CPU_MASK 0xff00ULL
+#ifndef TRAP_KEXT_RX_VA /* tests/lse2_qemu.c has its own */
 #define TRAP_KEXT_RX_VA 0xfffffe0008d88000ULL
 #define TRAP_KEXT_RX_MAX 0x6f000ULL
+#endif
 
 #define CENSUS_PAGE_REWRITE 0u /* Tier 1: whole page rewritten */
 #define CENSUS_WORD_REWRITE 1u /* one word rewritten: Tier 1 on an execute-only page, or a dead FlagM */
@@ -254,13 +252,12 @@ static inline uint64_t abi_flags(void) {
  * Sites the analysis keeps are recorded by physical address in the kext's kept table, so they are analysed
  * once; flagm_fast.S emulates them in the EL0 vector after a hit there. A stale entry (the page was reused)
  * only means a site is emulated instead of rewritten. In pages EL0 can write (a JIT's RWX region) no site becomes
- * a NOP: their code can change after the analysis. FS_OPT_CALLS assumes no flag is passed across a call
+ * a NOP or a jump: their code can change after the analysis. FS_OPT_CALLS assumes no flag is passed across a call
  * or return (x86-64 psABI and AAPCS64); see flagm_sites.h.
  *
- * Two CFINV in a row are jumped over there as well, also in native programs: some bring x86 code that was translated
- * ahead of time, as The Witcher 2 does. Such pages are not signed, and private to the program, as it can write to them.
- * What is left there becomes a branch to a veneer (malum-kext/flagm_veneer.h), if the kext finds room for one near by. Neither depends
- * on the code around the instruction, only on the instruction itself. */
+ * Some native programs bring x86 code that was translated ahead of time, as The Witcher 2 does, in pages that they can write to. There
+ * the instruction becomes a branch to a veneer (malum-kext/flagm_veneer.h), which depends on the instruction itself only and not on the
+ * code around it: if the kext finds room for one near by, and if the page is the program's alone. */
 #include "flagm_sites.h"
 #include "frint_site.h"
 
@@ -269,30 +266,39 @@ static inline uint32_t flagm_kept_slot(uint64_t pa) {
 }
 
 /* The kernel's own mapping of the word at user address va, or 0 if it is not there now. */
-static inline uint64_t user_kva(uint64_t va) {
+static __attribute__((noinline)) uint64_t user_kva(uint64_t va) {
     uint64_t par = 1;
     __asm__ volatile("at s1e1r, %1\nisb\nmrs %0, par_el1\n" : "=r"(par) : "r"(va) : "memory");
     return (par & 1ULL) ? 0ULL : call_phystokv((par & 0x0000fffffffff000ULL) | (va & 0xfffULL));
 }
 
-/* The branch to a new veneer that does what w at pc does, or 0. The kext makes it and finds the place for it, which can sleep: what
- * was known about the page at pc has to be looked up again. The veneer is there for every core before anyone can branch to it. */
+/* The branch to a new veneer that does what w at pc does, 0 if there is none, or VENEER_LATER. The kext makes it and finds the place for
+ * it, which can sleep: what was known about the page at pc has to be looked up again. The veneer is there for every core before anyone
+ * can branch to it.
+ * The program can have unmapped the place and put something else there, a file that it may only read for one. So each two words are
+ * compared and swapped with what only the kext can have put there, a number that is another one after each start. */
+#define VENEER_LATER 1u
 static uint32_t flagm_veneer_branch(uint64_t pc, uint32_t w) {
     const uint64_t fn = ((const volatile uint64_t *)TRAP_ABI_VA)[TRAP_ABI_VENEER_SLOT];
-    uint32_t code[TRAP_ABI_VENEER_WORDS];
+    uint64_t code[TRAP_ABI_VENEER_WORDS]; /* the veneer, and what is in its place now */
     if (fn - TRAP_KEXT_RX_VA >= TRAP_KEXT_RX_MAX) return 0u;
-    const uint64_t at = ((uint64_t (*)(uint64_t, uint32_t, uint32_t *))fn)(pc, w, code);
-    volatile uint32_t *to = at != 0ULL ? (volatile uint32_t *)user_kva(at) : 0;
+    const uint64_t at = ((uint64_t (*)(uint64_t, uint32_t, uint64_t *))fn)(pc, w, code);
+    if (at <= VENEER_LATER) return (uint32_t)at;
+    volatile uint64_t *to = (volatile uint64_t *)user_kva(at);
     if (to == 0) return 0u;
-    for (uint32_t i = 0; i < TRAP_ABI_VENEER_WORDS; ++i)
-        to[i] = code[i];
+    for (uint32_t i = 0; i < TRAP_ABI_VENEER_WORDS / 2u; ++i) {
+        const uint64_t mark = code[TRAP_ABI_VENEER_WORDS / 2u + i];
+        uint64_t old = mark;
+        __asm__ volatile("cas %0, %2, [%1]" : "+r"(old) : "r"(to + i), "r"(code[i]) : "memory");
+        if (old != mark) return 0u;
+    }
     __asm__ volatile("dc cvau, %0\ndsb ish\nic ialluis\ndsb ish\nisb" ::"r"(to) : "memory");
     return 0x14000000u | ((uint32_t)((at - pc) >> 2) & 0x3ffffffu); /* the kext knows how far a B reaches */
 }
 
 /* Put repl in the place of w at kva. Returns 1 if that is done, 0 if another core or the page's owner has changed the word since it
  * was looked at, and -1 if the kernel cannot write there. */
-static int site_replace(uint64_t kva, uint32_t w, uint32_t repl) {
+static __attribute__((noinline)) int site_replace(uint64_t kva, uint32_t w, uint32_t repl) {
     uint64_t par_w = 1;
     uint32_t old = w;
     __asm__ volatile("at s1e1w, %1\nisb\nmrs %0, par_el1\n" : "=r"(par_w) : "r"(kva) : "memory");
@@ -324,7 +330,7 @@ static int frint_site_rewrite(uint64_t pc, uint64_t pa, uint64_t kva, uint32_t w
 }
 
 /* After the FlagM instruction w at user pc (physical pa, direct-map kva) was emulated: replace it by a NOP
- * if its flags are dead, by a jump over the CFINV that undoes it or to a veneer, else remember it as kept. Returns 1 if the
+ * if its flags are dead or by a branch to a veneer, else remember it as kept. Returns 1 if the
  * word was rewritten. */
 static int flagm_site_rewrite(uint64_t pc, uint64_t pa, uint64_t kva, uint32_t w) {
     const volatile uint64_t *abi = (const volatile uint64_t *)TRAP_ABI_VA;
@@ -336,11 +342,11 @@ static int flagm_site_rewrite(uint64_t pc, uint64_t pa, uint64_t kva, uint32_t w
     const volatile uint32_t *const page = (const volatile uint32_t *)(kva & ~0x3fffULL);
     const uint32_t at = (uint32_t)(kva & 0x3fffULL) >> 2;
     const int translated = current_thread_translated(), writable = (at_el0(pc, 1) & 1ULL) == 0ULL;
-    uint32_t repl = translated || writable ? flagm_pair_skip(page, 0x1000u, at) : 0u;
-    if (repl == 0u && translated && !writable && flagm_site_nop(page, 0x1000u, at, FS_OPT_CALLS, 0))
-        repl = FS_INSN_NOP;
-    if (repl == 0u && !translated && writable) {
+    uint32_t repl =
+        translated && !writable && flagm_site_nop(page, 0x1000u, at, FS_OPT_CALLS, 0) ? FS_INSN_NOP : 0u;
+    if (!translated && writable) {
         repl = flagm_veneer_branch(pc, w);
+        if (repl == VENEER_LATER) return 0;
         /* Not if the page has moved, or been taken away, while the kext looked for a place: it traps again. */
         if (repl != 0u && ((at_el0(pc, 1) & 1ULL) != 0ULL || user_kva(pc) != kva)) return 0;
     }
@@ -349,30 +355,27 @@ static int flagm_site_rewrite(uint64_t pc, uint64_t pa, uint64_t kva, uint32_t w
     return done > 0;
 }
 
-/* Replace the LDRAA/LDRAB w that trapped at user pc (direct-map kva) by its plain load, if it has one. It was just executed, so
- * it is an instruction. libc++abi's dynamic_cast has one for every class it looks at, and a trap costs a thousand times the
- * load. As for Tier 1 only Apple's own code is touched, no page that EL0 can write, and corecrypto only without its
- * self-test. Apple's is what lies in the shared region, or has other instructions of arm64e around it: in a page that Tier 1 has
- * been to, there are none left. Returns 1 when the instruction can be executed again. */
+/* Replace the LDRAA/LDRAB w that trapped at user pc (direct-map kva) by its plain load, if it has one. libc++abi's dynamic_cast has
+ * one for every class it looks at, and a trap costs a thousand times the load. Only in the shared cache, for all programs at once, and
+ * only where it is an instruction (ldraa_after_ldr). Returns 1 when the instruction can be executed again. */
 static int ldraa_site_rewrite(uint64_t pc, uint64_t kva, uint32_t w) {
-    uint32_t plain, old = w;
-    const volatile uint32_t *page = (const volatile uint32_t *)(kva & ~0x3fffULL);
-    uint64_t par_w = 1;
-    if (!ldraa_plain(w, &plain) || (at_el0(pc, 1) & 1ULL) == 0ULL) return 0;
-    __asm__ volatile("at s1e1w, %1\nisb\nmrs %0, par_el1\n" : "=r"(par_w) : "r"(kva) : "memory");
-    if ((par_w & 1ULL) || !(in_shared_region(pc) || arm64e_page(page))) return 0;
-    if ((abi_flags() & TRAP_ABI_FLAG_CORECRYPTO_RW) == 0ULL && corecrypto_page(page)) return 0;
-    /* Another core may have been faster, or the page's owner may have changed it: then execute what is there now. */
-    __asm__ volatile("cas %w0, %w2, [%1]" : "+r"(old) : "r"(kva), "r"(plain) : "memory");
-    __asm__ volatile("dc cvau, %0\ndsb ish\nic ialluis\ndsb ish\nisb" ::"r"(kva) : "memory");
-    return 1;
+    const volatile uint32_t *at = (const volatile uint32_t *)kva;
+    uint32_t plain;
+    if (!in_shared_region(pc) || (kva & 0x3fffULL) == 0ULL || !ldraa_plain(w, &plain) ||
+        !ldraa_after_ldr(at[-1], w))
+        return 0;
+    if ((abi_flags() & TRAP_ABI_FLAG_CORECRYPTO_RW) == 0ULL &&
+        corecrypto_page((const volatile uint32_t *)(kva & ~0x3fffULL)))
+        return 0;
+    /* 0: another core was faster. Then execute what is there now. */
+    return site_replace(kva, w, plain) >= 0;
 }
 
 static void flush_code_page(uint64_t kva_page, uint64_t uva_page) {
     /* Clean D-cache by VA to PoU for the kernel alias, invalidate I-cache for the user VA */
     for (uint64_t off = 0; off < 0x4000ULL; off += 64ULL) {
         uint64_t ka = kva_page + off;
-        __asm__ volatile("dc cvau, %0" :: "r"(ka) : "memory");
+        __asm__ volatile("dc cvau, %0" ::"r"(ka) : "memory");
     }
     __asm__ volatile("dsb ish" ::: "memory");
     /* Invalidate I-cache globally (PoU, inner shareable) so every core & alias sees new insns */
@@ -530,19 +533,23 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
      *    Encoding: ss_011001_oo_0_iiiiiiiii_00_nnnnn_ttttt, mask 0x3f200c00, match 0x19000000.
      *    Release/acquire ordering is provided by DMB ISH before the store / after the load. */
     if ((w & 0x3f200c00u) == 0x19000000u) {
-        uint32_t sz   = (w >> 30) & 3u;
-        uint32_t opc  = (w >> 22) & 3u;
+        uint32_t sz = (w >> 30) & 3u;
+        uint32_t opc = (w >> 22) & 3u;
         uint32_t imm9 = (w >> 12) & 0x1ffu;
-        int64_t simm  = (imm9 & 0x100u) ? (int64_t)(imm9 | ~0x1ffULL) : (int64_t)imm9;
-        uint32_t rn   = (w >> 5) & 31u;
-        uint32_t rt   = w & 31u;
+        int64_t simm = (imm9 & 0x100u) ? (int64_t)(imm9 | ~0x1ffULL) : (int64_t)imm9;
+        uint32_t rn = (w >> 5) & 31u;
+        uint32_t rt = w & 31u;
         uint64_t addr = get_reg_sp(ss, rn) + (uint64_t)simm;
         uint32_t nbytes = 1u << sz;
         /* Unallocated: LDAPURSW-style opc=3 at 32 bits, sign-extending opc>=2 at 64 bits. */
         if ((sz == 2u && opc == 3u) || (sz == 3u && opc >= 2u)) return SHIM_UNHANDLED;
-        /* Unaligned inside 16 bytes: atomic on an Apple chip. lse2_emulate.h needs interrupts on, so pass it on as
-         * the alignment fault that LDAR or STLR would raise. Across 16 bytes it goes byte by byte, not atomic. */
-        if (!current_thread_translated() && lse2_inside(addr & ~(0xffULL << 56), nbytes)) {
+        /* Unaligned inside 16 bytes: atomic on an Apple chip. And memory that is not RAM, or that the program has mapped other than
+         * write-back: the kernel has no mapping of it, or one that goes through the cache and would not see or show what others do there. lse2_emulate.h
+         * does both at the program's address, which needs interrupts on, so pass them on as the alignment fault that LDAR or
+         * STLR would raise. Across 16 bytes it goes byte by byte, not atomic. */
+        const uint64_t va = addr & ~(0xffULL << 56);
+        if (!current_thread_translated() &&
+            (lse2_inside(va, nbytes) || lse2_single(va, nbytes, at_el0(va, opc == 0u)))) {
             ss->far = addr;
             ss->esr = (0x24u << 26) | (1u << 25) | ((opc == 0u ? 1u : 0u) << 6) | 0x21u;
             return SHIM_DATA_ABORT;
@@ -593,7 +600,7 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
      * our load of *kva here. If *kva is now a rewritten ARMv8.2 instruction,
      * invalidate I-cache and cleanly retry ss->pc instead of raising SIGILL! */
     if (w == 0xd503201fu || (w & 0xfc000000u) == 0x14000000u /* B, to a veneer or over a CFINV */ ||
-        w == 0xd65f03c0u || w == 0xd5033fdfu || (w & 0xfffffc1fu) == 0xd63f0000u ||
+        replaced_word(w) || w == 0xd65f03c0u || w == 0xd5033fdfu || (w & 0xfffffc1fu) == 0xd63f0000u ||
         (w & 0xfffffc1fu) == 0xd61f0000u || (w & 0xffffffe0u) == 0xaa1f03e0u ||
         (w & 0xffffffe0u) == 0xd53be040u || (w & 0xffffffe0u) == 0xd53be020u) {
         __asm__ volatile("ic ialluis\ndsb ish\nisb" ::: "memory");
@@ -737,17 +744,17 @@ __attribute__((section(".text.gicv2"))) int malum_gicv2_pe_fiq_init(void) {
     if (!gicd || !gicc) return 1;
     /* Route all SGIs/PPIs as Group 1 IRQs (matches Pi 5 ATF Non-Secure GIC-400!)
      * FIQEn=0 ensures SGI #1 IPIs, SPIs, and PPI 27 all arrive on IRQ -> sleh_irq. */
-    gicd[0x000 / 4] = 3u;               /* GICD_CTLR = EnableGrp0 | EnableGrp1 */
-    gicd[0x080 / 4] = 0xffffffffu;      /* GICD_IGROUPR0 = Group 1 (RAZ/WI in NS) */
+    gicd[0x000 / 4] = 3u;          /* GICD_CTLR = EnableGrp0 | EnableGrp1 */
+    gicd[0x080 / 4] = 0xffffffffu; /* GICD_IGROUPR0 = Group 1 (RAZ/WI in NS) */
     for (uint32_t i = 0; i < 8; ++i) {
-        gicd[(0x400 / 4) + i] = 0u;     /* GICD_IPRIORITYR0..7 */
+        gicd[(0x400 / 4) + i] = 0u; /* GICD_IPRIORITYR0..7 */
     }
-    gicd[0x100 / 4] = 0x0800ffffu;      /* GICD_ISENABLER0: SGIs 0..15 + PPI 27 (vtimer) */
-    gicc[0x008 / 4] = 3u;               /* GICC_BPR */
-    gicc[0x004 / 4] = 0xffu;            /* GICC_PMR = 0xff */
+    gicd[0x100 / 4] = 0x0800ffffu;        /* GICD_ISENABLER0: SGIs 0..15 + PPI 27 (vtimer) */
+    gicc[0x008 / 4] = 3u;                 /* GICC_BPR */
+    gicc[0x004 / 4] = 0xffu;              /* GICC_PMR = 0xff */
     gicc[0x000 / 4] = GICC_CTLR_ON(gicc); /* GICC_CTLR = EnableGrp0 | EnableGrp1 (FIQEn=0!) */
     __asm__ volatile("dsb sy\nisb" ::: "memory");
-    hvc_crumb(0x6100ULL, ((uint64_t)gicd[0] << 32) | gicd[0x100/4], ((uint64_t)gicc[0] << 32) | gicc[1]);
+    hvc_crumb(0x6100ULL, ((uint64_t)gicd[0] << 32) | gicd[0x100 / 4], ((uint64_t)gicc[0] << 32) | gicc[1]);
     return 1;
 }
 
@@ -764,7 +771,7 @@ __attribute__((section(".text.gicv2"))) uint64_t malum_gic_read_iar0(void) {
 
 __attribute__((section(".text.gicv2"))) void malum_gic_write_eoir0(uint64_t iar) {
     if (has_gicv3_sysregs()) {
-        __asm__ volatile("msr S3_0_C12_C8_1, %0\nisb" :: "r"(iar));
+        __asm__ volatile("msr S3_0_C12_C8_1, %0\nisb" ::"r"(iar));
         return;
     }
     volatile uint32_t *gicc = (volatile uint32_t *)(*(volatile uint64_t *)VMA2_GICC_VA_PTR);
@@ -778,32 +785,32 @@ __attribute__((section(".text.gicv2"))) void malum_gic_write_eoir0(uint64_t iar)
  * writeReg32() without the base, so they store to literal 0x408/0x808. */
 __attribute__((section(".text.gicv2"))) void malum_gicv2_init_dist(uint8_t *self) {
     uint32_t num_irqs = *(volatile uint32_t *)(self + 168);
-    volatile uint32_t *gicd = *(volatile uint32_t * volatile *)(self + 208);
+    volatile uint32_t *gicd = *(volatile uint32_t *volatile *)(self + 208);
     if (!gicd) return;
     uint32_t grp_regs = (num_irqs + 31u) >> 5;
     for (uint32_t i = 1; i < grp_regs; ++i) {
-        gicd[(0x080 / 4) + i] = 0xffffffffu;  /* GICD_IGROUPR -> Group 1 */
+        gicd[(0x080 / 4) + i] = 0xffffffffu; /* GICD_IGROUPR -> Group 1 */
     }
     uint32_t regs = (num_irqs + 3u) >> 2;
     for (uint32_t i = 8; i < regs; ++i) {
-        gicd[(0x400 / 4) + i] = 0u;           /* GICD_IPRIORITYR */
-        gicd[(0x800 / 4) + i] = 0x01010101u;  /* GICD_ITARGETSR -> CPU0 */
+        gicd[(0x400 / 4) + i] = 0u;          /* GICD_IPRIORITYR */
+        gicd[(0x800 / 4) + i] = 0x01010101u; /* GICD_ITARGETSR -> CPU0 */
     }
-    gicd[0x000 / 4] = 3u;                     /* GICD_CTLR = EnableGrp0 | EnableGrp1 */
+    gicd[0x000 / 4] = 3u; /* GICD_CTLR = EnableGrp0 | EnableGrp1 */
     __asm__ volatile("dsb sy\nisb" ::: "memory");
 }
 
 /* Replaces AppleARMGICv2::initBankedInterface (0xfffffe0007fb072c): same missing-base
  * writeReg32() calls, storing to literal 0x400/0x800. */
 __attribute__((section(".text.gicv2"))) void malum_gicv2_init_cpu(uint8_t *self) {
-    volatile uint32_t *gicd = *(volatile uint32_t * volatile *)(self + 208);
-    volatile uint32_t *gicc = *(volatile uint32_t * volatile *)(self + 216);
+    volatile uint32_t *gicd = *(volatile uint32_t *volatile *)(self + 208);
+    volatile uint32_t *gicc = *(volatile uint32_t *volatile *)(self + 216);
     if (gicd) {
-        gicd[0x080 / 4] = 0xffffffffu;        /* GICD_IGROUPR0 -> Group 1 */
+        gicd[0x080 / 4] = 0xffffffffu; /* GICD_IGROUPR0 -> Group 1 */
         for (uint32_t i = 0; i < 8; ++i) {
-            gicd[(0x400 / 4) + i] = 0u;       /* SGI/PPI priorities */
+            gicd[(0x400 / 4) + i] = 0u; /* SGI/PPI priorities */
         }
-        gicd[0x100 / 4] = 0x0800ffffu;        /* Enable SGIs 0..15 + PPI 27 (vtimer) */
+        gicd[0x100 / 4] = 0x0800ffffu; /* Enable SGIs 0..15 + PPI 27 (vtimer) */
     }
     if (gicc) {
         gicc[0x008 / 4] = 3u;                 /* GICC_BPR */
@@ -844,7 +851,7 @@ __attribute__((section(".text.gicv2"))) uint64_t malum_gicv2_sleh_irq_hook(void)
      * every CPU takes its interrupts natively. */
     if (!have_abi || abi[TRAP_ABI_NO_RELAY] != 1ULL) {
         register uint64_t r0 __asm__("x0") = 0x77770007ULL;
-        __asm__ volatile("hvc #0" : "+r"(r0) :: "memory");
+        __asm__ volatile("hvc #0" : "+r"(r0)::"memory");
     }
     volatile uint32_t *gicc = (volatile uint32_t *)(*(volatile uint64_t *)VMA2_GICC_VA_PTR);
     if (!gicc) return ic;
