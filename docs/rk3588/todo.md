@@ -67,7 +67,7 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
 - [x] **The changes that help every board, apart from those for the RK3588** (28 December): each on a branch of its own on top of the original's main,
       without any driver of the RK3588. Tested there with the project's checks, and on the Orange Pi as part of this branch; not on a Raspberry Pi.
       This branch keeps them too, as it needs them.
-  - `general/missing-instructions`, five commits: `LDRAA`, `LDAPUR`, `STLUR`, `EOR3`, `BCAX`, `CFINV`, `RMIF`, and `FRINT32Z` in JavaScript
+  - `general/faster-instruction-emulation`, five commits: `LDRAA`, `LDAPUR`, `STLUR`, `EOR3`, `BCAX`, `CFINV`, `RMIF`, and `FRINT32Z` in JavaScript
   - `general/nvram-boot-disk`: NVRAM variables were only saved at shutdown when macOS is on APFS
   - `general/sound-late-writes`: Safari's long writes counted as late
   - `general/qemu-boot`: `boot_vma2_qemu.py` runs again
