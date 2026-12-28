@@ -11,11 +11,6 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
         the pace in Doom 3: 91 % busy, half of it Apple's own code. This port's driver is 26 %, spread thinly: recording a draw 9,
         `-commit` 6, buffers over the program's memory 3 (an import into the GPU for each)
   - [ ] vkQuake without ambient occlusion: 273 of 391
-  - [ ] WindowServer draws the whole desktop in 16-bit floats, 8 bytes a pixel, which the kernel turns into 8 bits a colour for the
-        display. Two things make it: our driver reports the colorimetry "Default RGB" as AppleParavirtDisplay does (10 would be
-        sRGB), and `CADeviceIsVirtualized()` is true (`IOMFBDisplay::framebuffer_pixel_format()` in QuartzCore 26B131). With both
-        changed, the second by a debugger, the desktop looks the same, Doom 3 has 93.9 instead of 91.2, vkQuake 123.2 and 121.8,
-        OpenArena 138.6 and 135.9, two runs each in turns, and the copy takes 1.2 ms less. A dozen other decisions hang on the second
   - [ ] Multisampling together with effects that break up the pass: all samples go to memory and back
   - [ ] How many GPU cycles a picture takes in macOS, for the game and for WindowServer's drawing
   - [ ] What WindowServer and `malum_gpud` read and write for each picture: beside a game they slow memory by 20 % more than Weston
@@ -54,11 +49,10 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
 - [ ] **No SD card:** all that is needed lies on the SSD, and a UEFI in the SPI flash can start it ([HOWTO](HOWTO.md#without-a-card)). To do: the
       first start with the card pulled out ([hands-on.md](hands-on.md)), and then this project's own U-Boot in the SPI flash, which
       saves the UEFI's 10 s and is the way for boards that have nothing there.
-- [ ] **Explore showing macOS's picture directly,** without the kernel's copy of it for the display (2 to 4 ms of a core for each picture).
-      For later, or for the main project, whose displays have the same copy. What is known: the RK3588's display controller cannot read
-      the 16-bit floats that WindowServer draws in, so either WindowServer has to draw in 8 bits (above) and the controller reads its
-      surfaces through its IOMMU, or a pass of the GPU converts the picture; and the pointer needs a layer of its own in the
-      controller. Doing the copy twice costs Doom 3 4 % and vkQuake 1 %, so games gain little; the desktop saves the core's time
+- [x] **macOS's picture directly on the display,** without the kernel's copy of it (27 December, [performance.md](performance.md)). Left:
+  - [ ] The main project's displays have the same copy. What of this is of use there: WindowServer's two switches
+  - [ ] `malum_gpud` needs 14 to 18 percent of a core for a moving window instead of 10 to 13, now that WindowServer takes the display for a real one
+  - [ ] The pointer as a layer of the display controller: 0.1 ms less for each picture
 - [ ] **A check of what the desktop looks like** after each change of the GPU driver: login window, Dock and widgets against a picture that
       was right. The clock and the widgets' text were missing for three commits while all tests passed.
 

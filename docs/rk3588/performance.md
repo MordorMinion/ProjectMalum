@@ -68,6 +68,11 @@ What was not:
 - **OpenGL 1 renderer of OpenArena**: 45 % of the main thread are the game itself, half of that its interpreter; Apple's OpenGL
   and this port's driver share the rest. A kernel per draw is gone, which wrote new indices because the driver had no quads and
   did not say that it can take a flat colour from the last corner: 94 pictures became 112 (`malum-metal/programs/README.md`).
+- **The way to the display.** WindowServer drew the desktop in 16-bit floats, and the kernel turned each picture into 8 bits a colour. Since the
+  night of 27 December it draws in 8 bits, and the display controller reads its pictures where they are. With a window that moves and changes
+  60 times a second the kernel's part went from 2.8 ms for each picture to 0.17, which is 17 and 1 percent of a core, and 24 MB less go to and from
+  memory. WindowServer needs 27 to 31 percent of a core as before (29 to 32), and `malum_gpud` 14 to 18 instead of 10 to 13; why is not known.
+  The games are as fast as before (SuperTuxKart 58 and 81, Doom 3 92 to 95), as they had cores left.
 - **Where the GPU's memory was wasted.** Apple's OpenGL asks for every use of every texture, a shader's writes among them, and Mesa's
   driver then laid its pixels out in rows and did not compress them. Since the evening of 27 December all of them are in tiles, and colour
   buffers are compressed (AFBC), also in RGBA16F. In turns with the driver before: The Witcher 2 18.6 for 15.7 pictures a second, SuperTuxKart with
