@@ -679,8 +679,8 @@ def main():
              "-engineering_sample_hide_status"]
     if args.cpus != 4:
         parts.append(f"cpus={args.cpus}")
-    if args.extra_args and re.search(r"\bmalum_\w+=", args.extra_args):  # pre-rename boot-args
-        args.extra_args = re.sub(r"\bmalum_(?=\w+=)", "malum_", args.extra_args)  # pre-rename boot-args
+    if args.extra_args and re.search(r"\bravyn_\w+=", args.extra_args):  # pre-rename boot-args
+        args.extra_args = re.sub(r"\bravyn_(?=\w+=)", "malum_", args.extra_args)  # pre-rename boot-args
         print(f"[PI5-M27] boot-args are called malum_* now, using: {args.extra_args}")
     if args.extra_args:
         parts.append(args.extra_args.strip())
