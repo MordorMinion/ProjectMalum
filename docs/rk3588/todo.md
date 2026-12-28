@@ -10,6 +10,10 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
   - [ ] At the highest settings 1920x1080 has 3 pictures a second, with more than 200 ms of the GPU for each. Which of the settings cost that
   - [ ] With Metal's performance HUD switched on for all programs, about one start in three stays at the first picture: the driver has nothing left
         to do, and the game waits. Without the HUD all of six starts went well
+- [ ] **A kernel panic does not restart the board.** It stands still with the last picture until somebody switches the power ("Nested panic stall" on the serial
+      console), which nobody can from afar. The watchdog that test images have could be started in the panic
+- [ ] Bring in what the main project has done since 27 December (more than 100 commits, v0.3.4). Its `malum_el1_shim.c` conflicts with this one
+- [ ] Offer `FRINT32Z` to the main project by itself, without the veneers, as Cam396 asked in #64
 - [ ] One ray in a few 100,000 of `tests/rays.m` hits another triangle than in the calculation, or none, in random scenes: 4 of 48 runs, with this driver
       and the one before. Whether it goes along an edge, where both are right
 - [ ] **Games are slower than in Linux** (60 to 99 %, [performance.md](performance.md)). vkQuake is the game to measure Metal with: it is the
