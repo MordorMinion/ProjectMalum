@@ -5,6 +5,11 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
 
 ## Next
 
+- [ ] **Why programs with many threads in the background do not use the four slower cores.** Eight such threads take 3.7 to 7.1 s, and 3.3 in the
+      foreground. On the Orange Pi 5, kuudori's remedy was to count a lone group in the background after half a second: 4.87 to 2.80 s there, no
+      gain here (3.5 to 7.9 s). So the reason is another one
+- [ ] **Two other games made for Apple silicon, from Steam:** Total War: ATTILA and Potion Explosion. Those that draw with Metal are measured with its
+      HUD ([HOWTO](HOWTO.md#how-fast-is-a-game))
 - [ ] **Games are slower than in Linux** (60 to 99 %, [performance.md](performance.md)). vkQuake is the game to measure Metal with: it is the
       same source on both systems and works the GPU. To find out, in this order:
   - [ ] The OpenGL games: Doom 3 95 of 138, OpenArena 142 of 173, Luanti 142 of 202. The thread that translates OpenGL to Metal sets
@@ -39,8 +44,6 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
         the depth is not compressed, as Mesa has no such format. 1920x1080 has 9.2 pictures a second, for 2.25 times the pixels
   - [ ] OpenGL's thread waits for handlers in `-commit` for 16 % of the time, which leaves the GPU without work now and then
   - [ ] Sound, and a longer game. Metal's HUD does not appear, as the game draws with OpenGL: the kernel's count of new surfaces tells the rate
-- [ ] **Other games made for Apple silicon, from Steam,** that its data marks `macosapplesilicon`: Total War: ATTILA, Potion Explosion.
-      Those that draw with Metal are measured with its HUD ([HOWTO](HOWTO.md#how-fast-is-a-game)).
 - [ ] **Rosetta 2, for games that are for Intel processors only,** as most older ones for the Mac are: ProjectMalum has it on the Raspberry Pi
       ([ROSETTA.md](../ROSETTA.md)), 8 to 80 times slower than native. Not tried here. It needs Apple's files from the owner's own copy of macOS, about 6 GB.
 - [ ] **Apple Account and App Store: signing in fails,** "An unknown error occurred", before the password matters. macOS first registers the
@@ -61,10 +64,16 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
 
 ## Together with ProjectMalum
 
-- [ ] **Separate the commits that improve ProjectMalum for every board from those that only the RK3588 needs.** The first kind goes on a
-      branch of its own, one change at a time, on top of the original's main. Candidates: `LDRAA` as a plain load, the driver's
-      `-waitUntilCompleted`, reading older Metal programs, `-mcpu=cortex-a76`. Each says what was tested, and on which board: nothing
-      here has run on a Raspberry Pi.
+- [x] **The changes that help every board, apart from those for the RK3588** (28 December): each on a branch of its own on top of the original's main,
+      without any driver of the RK3588. Tested there with the project's checks, and on the Orange Pi as part of this branch; not on a Raspberry Pi.
+      This branch keeps them too, as it needs them.
+  - `general/missing-instructions`, five commits: `LDRAA`, `LDAPUR`, `STLUR`, `EOR3`, `BCAX`, `CFINV`, `RMIF`, and `FRINT32Z` in JavaScript
+  - `general/nvram-boot-disk`: NVRAM variables were only saved at shutdown when macOS is on APFS
+  - `general/sound-late-writes`: Safari's long writes counted as late
+  - `general/qemu-boot`: `boot_vma2_qemu.py` runs again
+  - [ ] Offering them to ProjectMalum: the owner's step
+  - [ ] Still mixed with changes for the RK3588: the older USB driver's second try for a device that does not answer, and its look for an error of the
+        controller (`xhci_rp1.cpp`); two network ports (`eth_registry.cpp`)
 - [ ] **Match what Cam396 would like.** The original project plans to reorganize the repository so that several boards share the common code,
       and in [issue 60](https://github.com/Cam396/ProjectMalum/issues/60) names the direction: the code of a board split out, as in the Orange
       Pi 5 port of MicahBird. What counts for a contribution there: that it ran on the real board, and where the code and the details of the
@@ -80,9 +89,8 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
   - Where Linux is the only source: one person reads the driver and describes in own words what the hardware needs, and somebody who has
     not read it writes the code from that. The description and who did what go into the repository. The three RK3588 ports
     can do this for each other. The assistant that wrote the drivers here has read their sources, so it can describe, not write
-  - Named by Cam396: `hdmi_audio_rk3588.cpp` (its steps come from Linux) and `i2c_rk3588.hpp` (from `i2c-rk3x.c`), "a few more like these"
-  - Belongs to it: a line in each driver on where its registers come from. By a search for words, about half of the files for the RK3588 name a source;
-    without one are among others `mali_regs.hpp`, `pl330_ring.hpp`, `apple_usb_rk3588.cpp`, `usb_c_port.hpp`, `vdec_mmu.hpp`, `eth_rtl8125.hpp`
+  - [x] Which files are concerned: [licensing.md](licensing.md) (28 December). Twelve parts need a clean-room version, six a source that may be used, and
+        the Metal driver for programs is a question for Cam396, as it changes files under Apple's licence
 - [ ] **Get ready for the original project's new order,** as Cam396 [announced it on 27 December](https://github.com/Cam396/ProjectMalum/pull/57#issuecomment-8129637764):
       shared code in one place, drivers of a chip in another, and a board picks the drivers it needs. The RK3588 is to be the first chip added
       that way, as experimental, and who has a board does the testing.
@@ -90,9 +98,6 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
 - [ ] **A third port to an RK3588: the Orange Pi 5 by kuudori** ([comment](https://github.com/Cam396/ProjectMalum/pull/57#issuecomment-8128032016)
       of 27 December). It takes the core policy, clock chip, power-off and watchdog from here and adds NVMe on `pcie@fe190000`, the RK3588's own
       Ethernet (GMAC1 with a YT8531) and the USB 3.0 PHY's second port. The branch is not public yet. Of use here:
-  - [ ] Its hint on the A55 cores: a program with many threads in the background does not wake them. It is so here, too: eight such threads take
-        3.7 to 7.1 s, and 3.3 in the foreground. Its remedy, to count a lone group in the background after half a second, did not help here: 3.5
-        to 7.9 s. So the reason is another one, to be found
   - [ ] Its GMAC driver, for boards without the RTL8125, and its NVMe for the other PCIe controller, when the branch is there
   - Its other hint, that `fips_mode` did not reach the EL1 shim, does not apply: the kernel's log says
     `corecrypto pages: rewrite (malum_pacrw=1 fips_mode=0x4)` here
