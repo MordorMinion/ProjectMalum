@@ -29,7 +29,7 @@ both, measured with a loop of additions; Linux calls it 2.4.
 
 What was not:
 
-- Linux had all eight cores, macOS the four Cortex-A76 and three Cortex-A55, which only help when those have no time left.
+- Linux had all eight cores, macOS the four Cortex-A76 and three Cortex-A55, four since 27 December, which only help when those have no time left.
   It has the fourth since; Doom 3 and vkQuake are as fast with it.
 - Linux is Debian sid of that day: Linux 7.3.11, Mesa 26.3.3, Weston 16.0.2, with the games in memory. macOS is 27.2.1 (26B131)
   with this port's driver on Mesa dba445e, and has its whole desktop beside the game.
@@ -106,6 +106,8 @@ What was not:
   faster by more than 2 %. Programs made for Apple silicon bring their own: Steam's Chromium runs up to 800,000 `LDAPUR` and `STLUR` a second while it
   starts, and The Long Dark 47,000 `EOR3`. Those are emulated in the exception vector now, in 125 and 92 ns instead of about 600. Steam's window is
   there after 9 to 10 s, before after 15 to 24.
+- **Programs with more threads than fast cores** get the four A55 for certain since 28 December, whatever their priority: eight threads that
+  calculate take 2.0 to 2.2 s, and took 2.4 to 3.6. Four threads or less, and games, stay on the A76 as before
 - **JavaScript that calculates** is 4 to 9 times as fast in Safari since 28 December: a bilinear picture of 960x600 takes 24 ms instead of 88, a terrain from noise
   25 instead of 181, a chart of 200,000 values 6 instead of 57. `Math.floor()`, `Math.round()` and an index with a fraction took 120 ns each, for
   `FRINT32Z`, and take 2.5 to 4 now ([README](../../malum-xlate/README.md)). Web pages with little of that are as before: Speedometer 3.1 7.66 and 7.52, before

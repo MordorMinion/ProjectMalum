@@ -5,9 +5,6 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
 
 ## Next
 
-- [ ] **Why programs with many threads in the background do not use the four slower cores.** Eight such threads take 3.7 to 7.1 s, and 3.3 in the
-      foreground. On the Orange Pi 5, kuudori's remedy was to count a lone group in the background after half a second: 4.87 to 2.80 s there, no
-      gain here (3.5 to 7.9 s). So the reason is another one
 - [ ] **Two other games made for Apple silicon, from Steam:** Total War: ATTILA and Potion Explosion. Those that draw with Metal are measured with its
       HUD ([HOWTO](HOWTO.md#how-fast-is-a-game))
 - [ ] **Games are slower than in Linux** (60 to 99 %, [performance.md](performance.md)). vkQuake is the game to measure Metal with: it is the
