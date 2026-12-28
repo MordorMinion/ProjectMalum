@@ -1,8 +1,8 @@
-U-Boot v2026.10: USB on the Orange Pi 5 Plus
+U-Boot v2026.10: USB on the Orange Pi 5 Plus and the ROCK 5B+ (there not tried yet)
 
 phy-rockchip-inno-usb2 leaves the RK3588 USB 2 PHYs powered down (SIDDQ): `usb start` then freezes in the OHCI
 driver, and the USB 2 half of the xHCI ports stays in reset. The steps are those of Linux's
-rk3588_usb2phy_tuning(). vcc5v0_usb20 also feeds the hub behind the USB 3 type-A ports.
+rk3588_usb2phy_tuning(). vcc5v0_usb20 also feeds the hub behind the USB 3 type-A ports; on the ROCK 5B+ it is vcc5v0_host.
 Apply with patch -p1. The start with `go` that keeps USB running for macOS is in malum-kext/README.md
 (malum_xhci_bar).
 
@@ -17,6 +17,23 @@ diff -ur a/arch/arm/dts/rk3588-orangepi-5-plus-u-boot.dtsi b/arch/arm/dts/rk3588
 +/* This regulator feeds the USB 3 type-A ports too. */
 +&u2phy1_otg {
 +	phy-supply = <&vcc5v0_usb20>;
++};
++
++/* The USB-C port only as a host. Its 5 V stay off: that is for whoever sees what is plugged in (FUSB302). */
++&usb_host0_xhci {
++	dr_mode = "host";
++};
+diff -ur a/arch/arm/dts/rk3588-rock-5b-plus-u-boot.dtsi b/arch/arm/dts/rk3588-rock-5b-plus-u-boot.dtsi
+--- a/arch/arm/dts/rk3588-rock-5b-plus-u-boot.dtsi
++++ b/arch/arm/dts/rk3588-rock-5b-plus-u-boot.dtsi
+@@ -1,3 +1,13 @@
+ // SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+ 
+ #include "rk3588-rock-5b-u-boot.dtsi"
++
++/* This regulator feeds the USB 3 type-A ports too. */
++&u2phy1_otg {
++	phy-supply = <&vcc5v0_host>;
 +};
 +
 +/* The USB-C port only as a host. Its 5 V stay off: that is for whoever sees what is plugged in (FUSB302). */
