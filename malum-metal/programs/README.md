@@ -85,6 +85,7 @@ They run on the board, after the driver was installed or with `MALUM_PROGRAM_DRI
 | `wholes` | Fragment functions that return whole numbers, into each kind of target of whole numbers, bit for bit |
 | `stacks` | Shaders with large arrays of their own in 60 jobs: kernels, vertex and fragment functions |
 | `ordered` | `LDAPUR` and `STLUR`, which the kernel imitates, in a buffer: the program and the GPU see what they stored. An earlier kernel stops the machine here |
+| `direct` | Files read and written past macOS's cache straight into and out of buffers of the GPU, whose memory is not RAM for XNU on this board: memory, the buffer and the GPU see the same |
 | `displaylink` | `CAMetalDisplayLink` hands out drawables, also after its window was covered, in the session of the logged in user |
 | `presented` | When each picture of a window was on screen, as `presentedTime` tells the program, in the session of the logged in user |
 | `shown` | The kernel's sign that the GPU still writes to a surface: who waits, for how long, and what a killed program leaves |

@@ -1570,6 +1570,11 @@ inline void dsb_ishst() noexcept {
 bool sync_phys_range_no_barrier(uint64_t pa, uint64_t len, CacheOp op) noexcept {
     if (len == 0ULL) return true;
     if (pa == 0ULL || pa >= kMaxDramPhys || len > kMaxDramPhys - pa) return false;
+#ifdef MALUM_NVME_ONLY
+    /* The GPU's memory is RAM that XNU does not know: without an alias, and phystokv would panic. */
+    if (pa - kpi_gPhysBase >= kpi_real_phys_size || len > kpi_real_phys_size - (pa - kpi_gPhysBase))
+        return false;
+#endif
     while (len != 0ULL) {
         const uint64_t page_rem = kHostPageSize - (pa & (kHostPageSize - 1u));
         const uint64_t chunk = len < page_rem ? len : page_rem;
@@ -2306,6 +2311,12 @@ IOReturn direct_rw_fast_4k(NvmeDriver &d, IOMemoryDescriptor *buffer, uint64_t b
         fell_back = true;
         return kIOReturnSuccess;
     }
+#ifdef MALUM_NVME_ONLY
+    if (pa - kpi_gPhysBase >= kpi_real_phys_size) { /* a page is wholly RAM or not at all */
+        fell_back = true;
+        return kIOReturnSuccess;
+    }
+#endif
     const uintptr_t kva = kpi_ml_static_ptovirt(pa);
     if (kva == 0u) {
         fell_back = true;
@@ -3003,6 +3014,7 @@ bool register_nvme() noexcept {
     storage_props::publish(blk, {nullptr, drv->info.model, drv->info.firmware, drv->info.serial,
                                  "Solid State", "PCI-Express", "Internal"});
     const uint32_t sector_bytes = drv->info.sector_bytes;
+#ifndef MALUM_NVME_ONLY
     const uint64_t max_blks = sector_bytes ? (drv->info.max_transfer_bytes / sector_bytes) : 0ULL;
     const uint64_t max_bytes = max_blks * sector_bytes;
     if (max_bytes != 0ULL && max_blks != 0ULL) {
@@ -3011,6 +3023,11 @@ bool register_nvme() noexcept {
         kpi_IORegistryEntry_setPropU64(blk, "IOMaximumBlockCountRead", max_blks, 64u);
         kpi_IORegistryEntry_setPropU64(blk, "IOMaximumBlockCountWrite", max_blks, 64u);
     }
+#else
+    /* No limits: macOS would cut its requests to the size of one command and wait for each, where direct_rw() has 16
+     * in flight. On a drive that takes 128 KiB (Intel 760p) that is 447 MB/s instead of 1200. */
+    (void)sector_bytes;
+#endif
     /* IOBlockStorageDriver copies these at start: Unmap routes APFS TRIM to doUnmap, and Force Unit Access
      * lets APFS issue per-write FUA (CDW12 bit 30) instead of full-drive DKIOCSYNCHRONIZECACHE flushes.
      * FUA only propagates NVMe CDW12 bit 30; it makes no claim of drive power-loss protection (PLP). */

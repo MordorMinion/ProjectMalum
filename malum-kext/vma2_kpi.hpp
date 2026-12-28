@@ -221,7 +221,9 @@ void kpi_IODelay(unsigned int microseconds);
 void kpi_IOSleep(unsigned int milliseconds);
 uintptr_t kpi_ml_io_map(uint64_t phys_addr, uint64_t size);
 uintptr_t kpi_io_map(uint64_t phys_addr, uint64_t size, uint32_t flags, uint32_t prot, uint32_t unmappable);
-uintptr_t kpi_ml_static_ptovirt(uint64_t phys_addr); /* the kernel's permanent mapping of RAM */
+uintptr_t kpi_ml_static_ptovirt(
+    uint64_t phys_addr); /* the kernel's permanent mapping of RAM; panics for any other address */
+extern const uint64_t kpi_gPhysBase, kpi_real_phys_size; /* what it takes for RAM */
 void *kpi_IOMallocData(size_t size);
 void kpi_IOFreeData(void *address, size_t size);
 malum::IOLock *kpi_IOLockAlloc(void);

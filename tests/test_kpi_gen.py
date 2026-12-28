@@ -115,6 +115,22 @@ class TestGenVma2Kpi(unittest.TestCase):
             ):
                 self.assertIn(f"inline constexpr uint32_t {slot_name} =", hpp_text)
 
+    def test_ram_range_from_phystokv(self) -> None:
+        """The two values phystokv compares with; read from the code since they have no symbols."""
+        base = gen_vma2_kpi.VIRT_BASE
+        end_of_ram = [0xF0FFFFE8, 0xF9410909, 0xEB090009, 0xF000000A, 0xF940E94B, 0xFA4B2122]
+        raw = bytearray(0x4000)
+        struct.pack_into("<I", raw, 0x1000, 0x14000010)  # _ml_static_ptovirt: b phystokv
+        struct.pack_into("<I", raw, 0x1040, 0xD503201F)
+        struct.pack_into("<6I", raw, 0x1060, *end_of_ram)
+        syms = {"_ml_static_ptovirt": base + 0x1000}
+        self.assertEqual(gen_vma2_kpi.find_ram_range(bytes(raw), syms), (base + 0x210, base + 0x4000 + 0x1D0))
+        struct.pack_into("<6I", raw, 0x1080, *end_of_ram)
+        with self.assertRaisesRegex(RuntimeError, "2 comparisons"):
+            gen_vma2_kpi.find_ram_range(bytes(raw), syms)
+        with self.assertRaisesRegex(RuntimeError, "0 comparisons"):
+            gen_vma2_kpi.find_ram_range(bytes(0x4000), syms)
+
     def test_missing_kernelcache_fails_cleanly(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             out_dir = Path(td)

@@ -801,6 +801,32 @@ def find_io_map(raw: bytes, syms: dict[str, int]) -> int:
     return target
 
 
+def find_ram_range(raw: bytes, syms: dict[str, int]) -> tuple[int, int]:
+    """Addresses of XNU's gPhysBase and real_phys_size, which have no symbols.
+
+    _ml_static_ptovirt is phystokv: past its table of remapped ranges it panics for a physical address outside
+        adrp x8, .. ; ldr x9, [x8, gPhysBase] ; subs x9, x0, x9 ; adrp x10, .. ; ldr x11, [x10, real_phys_size]
+        ccmp x9, x11, #2, cs
+    """
+    entry = syms["_ml_static_ptovirt"]
+    first = struct.unpack_from("<I", raw, entry - VIRT_BASE)[0]
+    if (first & 0xFC000000) == 0x14000000:  # b phystokv
+        entry += ((first & 0x3FFFFFF) ^ (1 << 25)) - (1 << 25) << 2
+    w = struct.unpack_from("<128I", raw, entry - VIRT_BASE)
+
+    def global_at(i: int, k: int) -> int:
+        page = ((w[i] >> 5 & 0x7FFFF) << 2 | w[i] >> 29 & 3) ^ (1 << 20)
+        return (entry + 4 * i & ~0xFFF) + (page - (1 << 20) << 12) + (w[k] >> 10 & 0xFFF) * 8
+
+    found = [i for i in range(len(w) - 5) if (w[i + 2], w[i + 5]) == (0xEB090009, 0xFA4B2122)
+             and [w[i] & 0x9F00001F, w[i + 3] & 0x9F00001F] == [0x90000008, 0x9000000A]
+             and [w[i + 1] & 0xFFC003FF, w[i + 4] & 0xFFC003FF] == [0xF9400109, 0xF940014B]]
+    if len(found) != 1:
+        raise RuntimeError(f"phystokv at {entry:#x}: {len(found)} comparisons with the end of RAM instead of one")
+    i = found[0]
+    return global_at(i, i + 1), global_at(i + 3, i + 4)
+
+
 def find_oskext_s_kext_lock(raw: bytes, syms: dict[str, int]) -> int:
     """Resolve XNU's unexported OSKext::sKextLock pointer global dynamically.
 
@@ -1003,6 +1029,8 @@ def main() -> None:
         ld_lines.append("PROVIDE(kpi_OSKext_sKextLock = 0xfffffe00071f0200);")
         ld_lines.append("PROVIDE(kpi_sched_waiting = 0xfffffe00071f0308);")
         ld_lines.append("PROVIDE(kpi_io_map = 0xfffffe00071f0300);")
+        ld_lines.append("PROVIDE(kpi_gPhysBase = 0xfffffe00071f0320);")
+        ld_lines.append("PROVIDE(kpi_real_phys_size = 0xfffffe00071f0328);")
         (args.out_dir / "vma2_kpi_addrs.ld").write_text("\n".join(ld_lines) + "\n")
 
         synth_slots = [
@@ -1164,6 +1192,8 @@ def main() -> None:
     ld_lines.append(f"PROVIDE(kpi_sched_waiting = {find_waiting_threads(raw, syms):#018x});")
     io_map_va = find_io_map(raw, syms)
     ld_lines.append(f"PROVIDE(kpi_io_map = {io_map_va:#018x});")
+    for name, va in zip(("kpi_gPhysBase", "kpi_real_phys_size"), find_ram_range(raw, syms)):
+        ld_lines.append(f"PROVIDE({name} = {va:#018x});")
     (args.out_dir / "vma2_kpi_addrs.ld").write_text("\n".join(ld_lines) + "\n")
 
     # 2. Compute and verify exact vtable sizes & slot indices
