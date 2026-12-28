@@ -12,7 +12,6 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
         to do, and the game waits. Without the HUD all of six starts went well
 - [ ] **A kernel panic does not restart the board.** It stands still with the last picture until somebody switches the power ("Nested panic stall" on the serial
       console), which nobody can from afar. The watchdog that test images have could be started in the panic
-- [ ] Bring in what the main project has done since 27 December (more than 100 commits, v0.3.4). Its `malum_el1_shim.c` conflicts with this one
 - [ ] Offer `FRINT32Z` to the main project by itself, without the veneers, as Cam396 asked in #64
 - [ ] One ray in a few 100,000 of `tests/rays.m` hits another triangle than in the calculation, or none, in random scenes: 4 of 48 runs, with this driver
       and the one before. Whether it goes along an edge, where both are right
@@ -80,6 +79,9 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
   - [x] Licences: only this project's own code, MIT ([licensing.md](licensing.md))
   - [ ] **A run on a Raspberry Pi 5.** Here the same code runs on the Orange Pi, a kernel for the Pi builds with `faster-instruction-emulation`, and its part in the
         exception vector starts macOS in QEMU up to the shell. The rest needs somebody with a Pi
+  - [ ] The main project's NVMe driver tells macOS that a request may be as large as one command of the drive. On a drive that takes 128 KiB, macOS then
+        reads 1 MiB in eight steps, one after the other: 447 MB/s instead of 1200 on the Orange Pi, where this branch leaves the limits out. Whether
+        a Raspberry Pi 5 with such a drive has the same (not measured); not offered yet
   - [ ] Offered to ProjectMalum on 28 December: [#63](https://github.com/Cam396/ProjectMalum/pull/63) (NVRAM) and
         [#64](https://github.com/Cam396/ProjectMalum/pull/64) (instructions). `general/qemu-boot` and `general/sound-late-writes` follow when these two
         have an answer, so that it is not too much at once
