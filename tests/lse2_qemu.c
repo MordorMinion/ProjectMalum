@@ -121,9 +121,13 @@ static void tables(void) {
 }
 
 /* XNU's part. */
-uint64_t fake_phys_base = 0x40000000ull, fake_phys_size = 0x40000000ull;
-static uint32_t direct; /* how often the shim went to the data page through the kernel's own mapping */
+#define RAM 0x40000000ull
+#define FLASH 0x04000000ull /* the machine's second flash bank: memory for a program, but not RAM */
+uint64_t fake_phys_base = RAM, fake_phys_size = 256ull << 20;
+static uint64_t illegal; /* phystokv panics */
+static uint32_t direct;  /* how often the shim went to the data page through the kernel's own mapping */
 uint64_t fake_phystokv(uint64_t pa) {
+    if (pa - fake_phys_base >= fake_phys_size) illegal = pa;
     if (pa - (uint64_t)phys[DATA] < PAGE) __atomic_fetch_add(&direct, 1u, __ATOMIC_RELAXED);
     return pa;
 }
@@ -453,6 +457,27 @@ static void test_pages(void) {
     fresh(RW, SEGV);
 }
 
+/* An aligned LDAPUR or STLUR is emulated through the kernel's alias of the page. A device has none: there it is done at the
+ * user's address. */
+static void test_device(void) {
+    static arm_saved_state64_t ss;
+    fresh(RW, SEGV);
+    for (uint32_t i = 0; i < form_count; ++i) {
+        if (!unscaled(&forms[i])) continue;
+        map(DATA, phys[DATA], RW);
+        check(one(&forms[i], USER + DATA * PAGE, &ss) == DONE && !illegal, "LDAPUR or STLUR in RAM");
+        map(DATA, (const void *)FLASH, UNCACHED);
+        check(one(&forms[i], USER + DATA * PAGE, &ss) == DONE && !illegal, "device memory");
+        /* the last bytes of RAM, then a device */
+        map(DATA, (const void *)(RAM + fake_phys_size - PAGE), RW);
+        map(DATA + 1u, (const void *)FLASH, UNCACHED);
+        check(one(&forms[i], USER + (DATA + 1u) * PAGE - 1u, &ss) == SIG_BUS && !illegal,
+              "RAM, then a device");
+        illegal = 0;
+    }
+    fresh(RW, SEGV);
+}
+
 /* What has to go to XNU's own helper, untouched. */
 static void test_passed_on(void) {
     static arm_saved_state64_t ss;
@@ -545,7 +570,7 @@ static void test_uncached(void) {
         if (f->bytes > 1u)
             check(one(f, at + 17u - f->bytes, &a) == SIG_BUS && direct == 0u && !changed(phys[DATA]),
                   "across 16 bytes, not RAM");
-        fake_phys_size = 0x40000000ull;
+        fake_phys_size = 256ull << 20;
         fresh(NONE, SEGV);
         check(one(f, at, &a) == SIG_SEGV && !changed(phys[DATA]), "aligned, unmapped");
         fresh(RW, SEGV);
@@ -780,6 +805,7 @@ void test_main(void) {
     print("forms\n");
     test_pages();
     print("pages\n");
+    test_device();
     test_passed_on();
     test_uncached();
     test_ldraa();

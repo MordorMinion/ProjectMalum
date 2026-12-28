@@ -84,6 +84,7 @@ class ControlLink {
     unsigned association_generation() const noexcept { return association_generation_; }
     bool fw_supplicant() const noexcept { return fw_supplicant_; }
     ByteView last_assoc_rsn() const noexcept { return {assoc_rsn_, assoc_rsn_len_}; }
+    ByteView ssid() const noexcept { return {station_ssid_, station_ssid_bytes_}; }
     uint32_t last_join_fail_step() const noexcept { return last_join_fail_step_; }
     uint16_t last_disconnect_reason() const noexcept { return last_disconnect_reason_; }
     bool last_disconnect_deauth() const noexcept { return last_disconnect_deauth_; }
@@ -99,6 +100,8 @@ class ControlLink {
     void log_current_peer() noexcept;
     bool disconnect() noexcept;
     bool service() noexcept;
+    // Ported from Pectin (github.com/Cosmo/pectin, e46f20bc) by FynnHicken; MIT license.
+    bool has_rx_pending() const noexcept { return drain_; }
     // Frames taken from the chip so far. Unchanged across service() means there was nothing to read.
     unsigned frames_received() const noexcept { return frames_received_; }
     // Before prepare_station(): the malum_wifi_fast bits that are firmware settings.
@@ -111,6 +114,9 @@ class ControlLink {
         during_scan_context_ = context;
     }
     Tx send_data(ByteView packet) noexcept;
+    // Zero-extra-copy path: `frame` must hold at least sdpcm_round_block(kStationFrameHead + kStationFrameMax)
+    // bytes with the Ethernet payload already placed at `frame + kStationFrameHead`.
+    Tx send_data_in_place(uint8_t *frame, size_t payload_bytes) noexcept;
     Station station() const noexcept { return station_; }
     bool iovar(uint32_t command, const char *name, uint8_t *data, uint32_t bytes,
                bool allow_short = false) noexcept {
@@ -193,6 +199,8 @@ class ControlLink {
     uint8_t credit_ = 4;
     uint16_t request_ = 0;
     bool drain_ = false;
+    // Ported from Pectin (github.com/Cosmo/pectin, 0a64020a) by Cosmo; MIT license.
+    bool halted_ = false;
     bool scan_pending_ = false;
     uint32_t scan_status_ = 0;
     unsigned scan_reports_ = 0;

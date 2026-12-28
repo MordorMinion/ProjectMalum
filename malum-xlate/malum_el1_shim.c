@@ -183,12 +183,14 @@ static __attribute__((noinline)) int el0_store(arm_saved_state64_t *ss, uint64_t
 #ifndef TRAP_ABI_VA /* tests/early_irq_qemu.c has its own */
 #define TRAP_ABI_VA 0xfffffe000ad1e000ULL
 #endif
-#define TRAP_ABI_VENEER_SLOT 4u /* word indices */
+#define TRAP_ABI_T1_LOGS 4u /* word index: EL1 gate for MALUM_HVC_EL0_TIER1 (cap 12) */
+#define TRAP_ABI_VENEER_SLOT 5u
 #define TRAP_ABI_VENEER_WORDS 8u
-#define TRAP_ABI_JIT_CODE 5u
-#define TRAP_ABI_NO_RELAY 8u
+#define TRAP_ABI_JIT_CODE 6u
+#define TRAP_ABI_NO_RELAY 8u /* word index */
 #define TRAP_ABI_IRQS 16u
 #define TRAP_ABI_IRQ_CPUS 4u
+#define TRAP_ABI_IRQ_STRIDE 8u               /* 64-byte cache line per CPU */
 #define TRAP_ABI_MAGIC 0x32534e4350415254ULL /* "TRAPCNS2" */
 #define TRAP_ABI_FLAG_CORECRYPTO_RW 1ULL
 #define TRAP_ABI_FLAG_FLAGM_FAST 2ULL
@@ -261,6 +263,14 @@ static inline uint64_t abi_flags(void) {
 #include "flagm_sites.h"
 #include "frint_site.h"
 
+/* Every core fetches the word at kva anew. By the kernel's address, not the program's: another thread can unmap that at
+ * any time, and IC IVAU of an unmapped address is a fault, at EL1 the end of the kernel. IC IVAU at the kernel's address would
+ * reach every mapping of the page on an A76, whose instruction cache is physically indexed (CTR_EL0.L1Ip), but need not on the A55
+ * of an RK3588, whose is not. So all of it goes, which happens once for each instruction that is replaced. */
+static __attribute__((noinline)) void flush_code_word(uint64_t kva) {
+    __asm__ volatile("dc cvau, %0\ndsb ish\nic ialluis\ndsb ish\nisb" ::"r"(kva) : "memory");
+}
+
 static inline uint32_t flagm_kept_slot(uint64_t pa) {
     return (uint32_t)((pa >> 2) ^ (pa >> 16)) & (TRAP_ABI_FLAGM_KEPT_SLOTS - 1u);
 }
@@ -292,7 +302,7 @@ static uint32_t flagm_veneer_branch(uint64_t pc, uint32_t w) {
         __asm__ volatile("cas %0, %2, [%1]" : "+r"(old) : "r"(to + i), "r"(code[i]) : "memory");
         if (old != mark) return 0u;
     }
-    __asm__ volatile("dc cvau, %0\ndsb ish\nic ialluis\ndsb ish\nisb" ::"r"(to) : "memory");
+    flush_code_word((uint64_t)to); /* 32 bytes, in one line of the data cache */
     return 0x14000000u | ((uint32_t)((at - pc) >> 2) & 0x3ffffffu); /* the kext knows how far a B reaches */
 }
 
@@ -305,7 +315,7 @@ static __attribute__((noinline)) int site_replace(uint64_t kva, uint32_t w, uint
     if (par_w & 1ULL) return -1;
     __asm__ volatile("cas %w0, %w2, [%1]" : "+r"(old) : "r"(kva), "r"(repl) : "memory");
     if (old != w) return 0;
-    __asm__ volatile("dc cvau, %0\ndsb ish\nic ialluis\ndsb ish\nisb" ::"r"(kva) : "memory");
+    flush_code_word(kva);
     return 1;
 }
 
@@ -466,7 +476,7 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
                 return tier1_emulate(ss, repl);
             }
             *(volatile uint32_t *)kva = repl;
-            __asm__ volatile("dc cvau, %0\ndsb ish\nic ialluis\ndsb ish\nisb" ::"r"(kva) : "memory");
+            flush_code_word(kva);
             note->disp = CENSUS_WORD_REWRITE;
             return 0;
         }
@@ -486,12 +496,17 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
         flush_code_page(kva_page, pc & ~0x3fffULL);
         note->disp = CENSUS_PAGE_REWRITE;
         note->detail = (uint32_t)cnt;
-        /* Optional boot trace of first few translated EL0 pages (capped in EL2) */
-        register uint64_t r0 __asm__("x0") = 0x77770002ULL;
-        register uint64_t r1 __asm__("x1") = pc;
-        register uint64_t r2 __asm__("x2") = (uint64_t)w;
-        register uint64_t r3 __asm__("x3") = (uint64_t)cnt;
-        __asm__ volatile("hvc #0" : "+r"(r0) : "r"(r1), "r"(r2), "r"(r3));
+        /* Optional boot trace of first 12 translated EL0 pages (gated in EL1 to avoid uncached EL2 exits) */
+        volatile uint64_t *abi = (volatile uint64_t *)TRAP_ABI_VA;
+        const int have_abi = abi[0] == TRAP_ABI_MAGIC;
+        if (!have_abi || __atomic_load_n(&abi[TRAP_ABI_T1_LOGS], __ATOMIC_RELAXED) < 12ULL) {
+            if (have_abi) __atomic_fetch_add(&abi[TRAP_ABI_T1_LOGS], 1ULL, __ATOMIC_RELAXED);
+            register uint64_t r0 __asm__("x0") = 0x77770002ULL;
+            register uint64_t r1 __asm__("x1") = pc;
+            register uint64_t r2 __asm__("x2") = (uint64_t)w;
+            register uint64_t r3 __asm__("x3") = (uint64_t)cnt;
+            __asm__ volatile("hvc #0" : "+r"(r0) : "r"(r1), "r"(r2), "r"(r3));
+        }
         /* Re-execute PC directly as native ARMv8.2-A! */
         return 0;
     }
@@ -603,7 +618,7 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
         replaced_word(w) || w == 0xd65f03c0u || w == 0xd5033fdfu || (w & 0xfffffc1fu) == 0xd63f0000u ||
         (w & 0xfffffc1fu) == 0xd61f0000u || (w & 0xffffffe0u) == 0xaa1f03e0u ||
         (w & 0xffffffe0u) == 0xd53be040u || (w & 0xffffffe0u) == 0xd53be020u) {
-        __asm__ volatile("ic ialluis\ndsb ish\nisb" ::: "memory");
+        flush_code_word(kva);
         note->disp = CENSUS_RETRY;
         return 0;
     }
@@ -835,9 +850,9 @@ __attribute__((section(".text.gicv2"))) void malum_gicv2_init_cpu(uint8_t *self)
 
 __attribute__((section(".text.gicv2"))) uint64_t malum_gicv2_sleh_irq_hook(void) {
     uint64_t ic = *(volatile uint64_t *)VMA2_G_INT_CTRL;
-    if (has_gicv3_sysregs()) {
-        return ic;
-    }
+    /* GICv3 systems never populate VMA2_GICC_VA_PTR, avoiding a per-IRQ MRS ID_AA64PFR0_EL1. */
+    volatile uint32_t *gicc = (volatile uint32_t *)(*(volatile uint64_t *)VMA2_GICC_VA_PTR);
+    if (!gicc) return ic;
     const uint64_t published = ic != 0ULL;
     if (published && *(volatile uint64_t *)(ic + PASSTHRU_HANDLER_OFF) == 0ULL) ic = 0ULL;
     volatile uint64_t *abi = (volatile uint64_t *)TRAP_ABI_VA;
@@ -845,7 +860,7 @@ __attribute__((section(".text.gicv2"))) uint64_t malum_gicv2_sleh_irq_hook(void)
     if (have_abi) {
         uint64_t mp = 0;
         __asm__ volatile("mrs %0, mpidr_el1" : "=r"(mp));
-        abi[TRAP_ABI_IRQS + (mp & (TRAP_ABI_IRQ_CPUS - 1u))]++; /* own slot, IRQs masked */
+        abi[TRAP_ABI_IRQS + (mp & (TRAP_ABI_IRQ_CPUS - 1u)) * TRAP_ABI_IRQ_STRIDE]++; /* own 64B line */
     }
     /* Clear any EL2 WFX virtual-IRQ relay pulse (HCR_EL2.IMO|VI) on entry to sleh_irq, unless EL2 said that
      * every CPU takes its interrupts natively. */
@@ -853,8 +868,6 @@ __attribute__((section(".text.gicv2"))) uint64_t malum_gicv2_sleh_irq_hook(void)
         register uint64_t r0 __asm__("x0") = 0x77770007ULL;
         __asm__ volatile("hvc #0" : "+r"(r0)::"memory");
     }
-    volatile uint32_t *gicc = (volatile uint32_t *)(*(volatile uint64_t *)VMA2_GICC_VA_PTR);
-    if (!gicc) return ic;
     uint32_t hppir = gicc[0x018 / 4] & 0x3ffu; /* Non-destructive peek (GICC_HPPIR) */
     if (ic == 0ULL && hppir != 27u) {
         /* a1: GICC_CTLR, CNTV_CTL (4 = the timer condition still holds) << 32, controller exists << 40 */

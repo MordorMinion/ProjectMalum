@@ -882,6 +882,8 @@ static void el2_clean_poc_range(uint64_t pa, uint64_t len) {
     __asm__ volatile("dsb sy" ::: "memory");
 }
 
+#define PI5_DRAM_END 0x400000000ULL /* 16 GiB: the largest BCM2712 board */
+
 static void el2_flush_xnu_smp_handoff(void) {
     const uint64_t reset_data_pa = MALUM_PA_SHIFT + 0x43890000ULL;
     const uint64_t boot_args_pa = MALUM_PA_SHIFT + 0x438a4c40ULL;

@@ -2120,6 +2120,15 @@ static void test_sample_float() {
     report("an offset's level", 0u, calc::input_level(stereo + 1, 32u));
     report("no samples", 0u, calc::input_level(stereo, 0u));
 }
+/* Ported from Pectin (github.com/Cosmo/pectin, e10faa11) by FynnHicken; MIT license. */
+static_assert(calc::resolve_dreq(0u, 0x53u, 10u) == 10u);
+static_assert(calc::resolve_dreq(1u, 0x53u, 17u) == 17u);
+static_assert(calc::resolve_dreq(0u, 0x54u, 10u) == 12u);
+static_assert(calc::resolve_dreq(1u, 0x54u, 17u) == 13u);
+static_assert(calc::resolve_dreq(0u, 0x54u, 12u) == 12u);
+static_assert(calc::resolve_dreq(1u, 0x54u, 13u) == 13u);
+static_assert(calc::resolve_dreq(0u, 0x54u, 17u) == 17u);
+static_assert(calc::resolve_dreq(1u, 0x54u, 10u) == 10u);
 
 int main() {
     test_blanking();

@@ -49,7 +49,7 @@
 .equ ABI_RECORD_OFF, 8
 .equ ABI_FLAGS_OFF, 16
 .equ ABI_KEPT_OFF, 24
-.equ ABI_JIT_CODE_OFF, 40
+.equ ABI_JIT_CODE_OFF, 48
 .equ ABI_FLAG_FLAGM_FAST_BIT, 1
 .equ ABI_FLAG_FLAGM_NOP_BIT, 2
 .equ KEPT_SLOT_MASK, 0x3fff
@@ -350,9 +350,11 @@ flagm_fast_entry:
     ands    w5, w0, #0xff
     b.eq    .Lfp_xnu                        // a reserved form
     ubfx    w6, w0, #8, #8
+    cbz     w6, 1f                          // common case: no new FP exception flags
     mrs     x7, fpsr
     orr     x7, x7, x6
     msr     fpsr, x7
+1:
     mrs     x1, spsr_el1
     mrs     x2, elr_el1
     cmp     w5, #FP_FAST_WREG

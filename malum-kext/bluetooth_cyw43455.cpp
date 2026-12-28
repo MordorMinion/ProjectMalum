@@ -596,6 +596,22 @@ void tx_update_state_locked(BtUartService *s) noexcept {
     }
 }
 
+/* Ported from Pectin (github.com/Cosmo/pectin, 93394501) by Cosmo; MIT license.
+ * Drop queued TX packets on flush, but finish any packet the chip has already seen the start of
+ * so it does not interpret the next command as the missing tail. */
+void tx_discard_locked(BtUartService *s) noexcept {
+    H4Commands wire = s->sent;
+    uint32_t n = 0u;
+    while (n < s->tx_count && !wire.idle()) {
+        (void)wire.completes(s->tx_buf[(s->tx_head + n) % kTxRingSize]);
+        ++n;
+    }
+    s->tx_count = n;
+    s->tx_tail = (s->tx_head + n) % kTxRingSize;
+    s->bt_cmd_len = 0u;
+    tx_update_state_locked(s);
+}
+
 /* BlueTool probe shim (ONLY active when /usr/sbin/BlueTool holds /dev/cu.BLTH).
  * Stock macOS BlueTool's updateFirmwareInSerialFlash() sends 0x0c03, 0xfc79, and 0x1001
  * and fails with rc=10 unless it recognizes an Apple chip ID; returning chip=0x5c / fw=0x86
@@ -958,6 +974,7 @@ void bt_io_worker(void *arg) {
             interrupts = port.interrupts;
         }
         const bool received = move_rx_locked(s);
+        if (received && s->acquired && !s->is_bluetool) mbox::notify_hid_input();
         const bool sent = move_tx_locked(s);
         {
             UartGuard hold(s);
@@ -1273,12 +1290,7 @@ IOReturn bt_execute_event(void *self, uint32_t event, uint32_t data) {
         break;
 
     case kPdETxqFlush:
-        s->sent = {};
-        s->tx_head = 0u;
-        s->tx_tail = 0u;
-        s->tx_count = 0u;
-        s->bt_cmd_len = 0u;
-        tx_update_state_locked(s);
+        tx_discard_locked(s);
         break;
 
     case kPdERxqFlush:
@@ -1444,11 +1456,19 @@ IOReturn bt_dequeue_event(void *self, uint32_t *event, uint32_t *data, bool slee
             return kIOReturnAborted;
         }
     }
+    /* Ported from Pectin (github.com/Cosmo/pectin, 122fbc97) by FynnHicken; MIT license. */
+    const bool was_rx_throttled = (kRxRingSize - s->rx_count) < 556u;
     *event = kPdEValidDataByte;
     *data = s->rx_buf[s->rx_head];
     s->rx_head = (s->rx_head + 1u) % kRxRingSize;
     --s->rx_count;
-    if (s->rx_count == 0u) s->port_state |= kPdSRxqEmpty;
+    if (s->rx_count == 0u) {
+        s->port_state |= kPdSRxqEmpty;
+        s->port_state &= ~(kPdSRxqFull | kPdSRxqHighWater);
+    } else if (s->rx_count < kRxRingSize) {
+        s->port_state &= ~kPdSRxqFull;
+    }
+    if ((was_rx_throttled && (kRxRingSize - s->rx_count) >= 556u) || s->port->rx.count()) wake_worker(s);
     kpi_IOLockUnlock(s->lock);
     return kIOReturnSuccess;
 }
@@ -1705,23 +1725,25 @@ bool register_bluetooth() noexcept {
 
 /* Hooked at sysctl_hv_vmm_present (resolved dynamically from the kernelcache by
  * gen_vma2_kpi.find_sysctl_hv_vmm_present in build_malum_kext.py).
- * Returns 0 ONLY for /usr/sbin/bluetoothd, and only while a controller is there, so stock macOS bluetoothd
- * enables real hardware UART transport (H4BC), and for WindowServer where the display controller shows its pictures
- * without a copy: for a virtual display it draws them all in half floats, which no display controller can show. Every
- * other process continues to see the global /defaults vmm-present value unchanged. */
+ * Returns 0 only for:
+ *  - corebrightnessd (HDR brightness control),
+ *  - /usr/sbin/bluetoothd while a controller is present (H4BC UART transport),
+ *  - WindowServer where the display controller shows its pictures without a copy: for a virtual display it draws them all
+ *    in half floats, which no display controller can show.
+ * Safari and WebKit processes receive the truthful /defaults vmm-present value: hiding the VM
+ * from browsers corrupts ordinary 2D page rendering, and WebGL/WebGPU are not claimed (true
+ * WebGPU Tier2/Mac2 is unsupported on VideoCore VII). Every other process also sees /defaults
+ * vmm-present unchanged. */
 extern "C" int malum_hv_vmm_present_hook(void *oidp, void *arg1, int arg2, void *req) {
     (void)arg1;
     (void)arg2;
     int vmm_present = 0;
-    bool hide = false;
-    const bool direct = malum::display::iomfb::shows_directly();
-    if (malum::bt::g_vmm_hide_for_bluetoothd || direct) {
-        char pname[32];
-        malum::mem_zero(pname, sizeof(pname));
-        kpi_proc_selfname(pname, static_cast<int>(sizeof(pname)));
-        hide = (malum::bt::g_vmm_hide_for_bluetoothd && malum::bt::str_eq(pname, "bluetoothd")) ||
-               (direct && malum::bt::str_eq(pname, "WindowServer"));
-    }
+    char pname[40];
+    malum::mem_zero(pname, sizeof(pname));
+    kpi_proc_selfname(pname, static_cast<int>(sizeof(pname)));
+    const bool hide = malum::bt::str_eq(pname, "corebrightnessd") ||
+                      (malum::bt::g_vmm_hide_for_bluetoothd && malum::bt::str_eq(pname, "bluetoothd")) ||
+                      (malum::display::iomfb::shows_directly() && malum::bt::str_eq(pname, "WindowServer"));
     if (!hide) {
         uint32_t def_val = 0u;
         (void)kpi_PE_get_default("vmm-present", &def_val, sizeof(def_val));
