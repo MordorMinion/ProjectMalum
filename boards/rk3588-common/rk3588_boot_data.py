@@ -42,10 +42,14 @@ UART2 = (0xFEB5_0000, 0x1000)
 DRAM_LOW_END = 0xF000_0000
 MALUM_LOW = EL2_PA - 0x10_0000  # EL2 stub stacks sit just below EL2_PA; keep the 1 MiB below it clear
 MEM_SIZE = 0xAC00_0000  # PHYS_BASE .. 0xEEF04000
-# --high-memory: the whole layout moved up by HIGH_SHIFT, into DRAM bank 1 of a 16 GB board, which is one piece
-# up to HIGH_END (docs/rk3588/evidence/m1-2026-12-20-orangepi5plus.log).
-HIGH_SHIFT, HIGH_END = 0xC000_0000, 0x3_FC00_0000
-HIGH_MEM_SIZE = 0x2_F800_0000  # PHYS_BASE + HIGH_SHIFT .. 0x3faf04000
+# --high-memory: the whole layout moved up by HIGH_SHIFT, into the DRAM above 4 GiB. That is one piece up to HIGH_ENDS[GiB of
+# the board]. 16: measured (docs/rk3588/evidence/m1-2026-12-20-orangepi5plus.log); the chip has a hole there. 8: by the same map, in
+# which the last 256 MiB always lie 3.75 GiB higher, where the devices are not in the way. Not seen on a board yet.
+HIGH_SHIFT = 0xC000_0000
+HIGH_ENDS = {8: 0x2_0000_0000, 16: 0x3_FC00_0000}
+HIGH_END = HIGH_ENDS[16]
+HIGH_SPARE = 0x10F_C000  # left free below the end
+HIGH_MEM_SIZE = HIGH_END - HIGH_SPARE - PHYS_BASE - HIGH_SHIFT  # to 0x3faf04000
 PAGE_BYTES = 0x4000
 GPU_BLOCK = 0x20_0000
 # What is left for the GPU's buffers of the DRAM below 4 GiB: from after the memory that Rockchip's firmware may have closed
@@ -69,19 +73,27 @@ class Board:
 
 
 ORANGEPI_5_PLUS = Board(product_name="Orange Pi 5 Plus", dram_type="LPDDR4X")
+ROCK_5B_PLUS = Board(product_name="Radxa ROCK 5B+", dram_type="LPDDR5")
+BOARDS = {"orangepi-5-plus": ORANGEPI_5_PLUS, "rock-5b-plus": ROCK_5B_PLUS}
 
 
 class LayoutError(ValueError):
     pass
 
 
-def check_layout(mem_size: int, rd_len: int, reserved: list[tuple[int, int]], pa_shift: int = 0) -> None:
+def high_mem_size(ram_gb: int) -> int:
+    """Bytes for the kernel with --high-memory on a board with this much RAM."""
+    return HIGH_ENDS[ram_gb] - HIGH_SPARE - PHYS_BASE - HIGH_SHIFT
+
+
+def check_layout(mem_size: int, rd_len: int, reserved: list[tuple[int, int]], pa_shift: int = 0,
+                 high_end: int = HIGH_END) -> None:
     """Reject a memory size or ramdisk that leaves the low DRAM bank, or a firmware region Malum would overwrite."""
     if mem_size <= 0 or mem_size % PAGE_BYTES:
         raise LayoutError(f"memory size {mem_size:#x} is not a positive multiple of 16 KiB")
     if pa_shift not in (0, HIGH_SHIFT):
         raise LayoutError(f"physical shift {pa_shift:#x} is neither 0 nor {HIGH_SHIFT:#x}")
-    mem_end, bank_end = PHYS_BASE + pa_shift + mem_size, HIGH_END if pa_shift else DRAM_LOW_END
+    mem_end, bank_end = PHYS_BASE + pa_shift + mem_size, high_end if pa_shift else DRAM_LOW_END
     if mem_end > bank_end:
         raise LayoutError(f"kernel memory ends at {mem_end:#x}, past the DRAM bank end {bank_end:#x}")
     if rd_len and RD_PA + pa_shift + rd_len > mem_end:
@@ -94,15 +106,15 @@ def check_layout(mem_size: int, rd_len: int, reserved: list[tuple[int, int]], pa
                               f"{MALUM_LOW + pa_shift:#x}..{mem_end:#x}")
 
 
-def gpu_pool_args(gpu_size: int, borrow: int = 0) -> str:
+def gpu_pool_args(gpu_size: int, borrow: int = 0, mem_size: int = HIGH_MEM_SIZE) -> str:
     """Boot-args for the memory of the GPU's buffers (mali_rk3588.cpp), with --high-memory: DRAM below 4 GiB, which macOS does
     not have, and as much as `borrow` bytes of macOS's when that is used up. low_memory.py lets macOS map the former
     write-combined."""
     size = gpu_size // GPU_BLOCK * GPU_BLOCK
     if not 0 < size <= GPU_MEMORY:
         raise LayoutError(f"{gpu_size:#x} bytes for the GPU do not fit in {GPU_POOL:#x}..{GPU_POOL_END:#x}")
-    if not 0 <= borrow <= HIGH_MEM_SIZE * 3 // 4:
-        raise LayoutError(f"the GPU cannot borrow {borrow:#x} bytes of {HIGH_MEM_SIZE:#x}")
+    if not 0 <= borrow <= mem_size * 3 // 4:
+        raise LayoutError(f"the GPU cannot borrow {borrow:#x} bytes of {mem_size:#x}")
     above = min(size, GPU_POOL_END - GPU_GAP_END)
     base = GPU_GAP_END if above == size else GPU_GAP - (size - above)
     args = f"malum_mali_pool={base:#x} malum_mali_pool_size={GPU_GAP_END + above - base:#x} malum_mali_borrow={borrow:#x}"

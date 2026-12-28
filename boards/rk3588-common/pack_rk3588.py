@@ -307,10 +307,13 @@ def main(argv: list[str] | None = None) -> int:
                     help="with --system-root: also trust this ad hoc signed program (apfs_grow); repeatable")
     ap.add_argument("--kernel", type=Path, default=harness.KC_IMG,
                     help=f"translated kernel, e.g. with build_malum_kext.py --nvme-only (default {harness.KC_IMG})")
+    ap.add_argument("--board", choices=sorted(rk.BOARDS), default="orangepi-5-plus")
+    ap.add_argument("--ram-gb", type=int, choices=sorted(rk.HIGH_ENDS), default=16, help="how much the board has (default 16)")
     ap.add_argument("--mem-size", type=lambda s: int(s, 0))
     ap.add_argument("--high-memory", action="store_true",
-                    help=f"16 GB boards: run the kernel from the DRAM above 4 GiB, with "
-                         f"{rk.HIGH_MEM_SIZE / 2**30:.1f} instead of {rk.MEM_SIZE / 2**30:.1f} GiB of memory")
+                    help="run the kernel from the DRAM above 4 GiB, with "
+                         + " or ".join(f"{rk.high_mem_size(gb) / 2**30:.1f} GiB of memory on a board with {gb}" for gb in sorted(rk.HIGH_ENDS))
+                         + f", instead of {rk.MEM_SIZE / 2**30:.1f}")
     ap.add_argument("--gpu-memory", type=lambda s: int(s, 0), default=0, metavar="BYTES",
                     help=f"with --high-memory: this much of the DRAM below 4 GiB for the Mali's buffers, at most {rk.GPU_MEMORY:#x}")
     ap.add_argument("--gpu-borrow", type=lambda s: int(s, 0), default=0, metavar="BYTES",
@@ -349,7 +352,7 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--a55 4 needs --no-monitor: both want the core that hands off")
     shift = rk.HIGH_SHIFT if args.high_memory else 0
     if args.mem_size is None:
-        args.mem_size = rk.HIGH_MEM_SIZE if args.high_memory else rk.MEM_SIZE
+        args.mem_size = rk.high_mem_size(args.ram_gb) if args.high_memory else rk.MEM_SIZE
     if args.trust_tool and not args.system_root:
         ap.error("--trust-tool needs --system-root")
 
@@ -362,11 +365,12 @@ def main(argv: list[str] | None = None) -> int:
     ramdisk = harness.RD_IMG.read_bytes() if args.with_ramdisk else None
     rd_len = len(ramdisk) if ramdisk is not None else 0
     try:
-        rk.check_layout(args.mem_size, rd_len, args.reserved, shift)
+        high_end = rk.HIGH_ENDS[args.ram_gb]
+        rk.check_layout(args.mem_size, rd_len, args.reserved, shift, high_end)
         if args.gpu_memory:
             if not args.high_memory:
                 raise rk.LayoutError("--gpu-memory needs --high-memory")
-            args.extra_args += " " + rk.gpu_pool_args(args.gpu_memory, args.gpu_borrow)
+            args.extra_args += " " + rk.gpu_pool_args(args.gpu_memory, args.gpu_borrow, args.mem_size)
         if args.apple_usb:
             args.extra_args += " malum_usb=apple"
         tc_blob = (system_root.build_trustcache(args.system_root, args.trust_tool) if args.system_root
@@ -378,7 +382,7 @@ def main(argv: list[str] | None = None) -> int:
             kernel = gicv3_affinity.patch_image(kernel)
         kernel = (console_16550.patch_image_ring(el1_fatal_report.patch_image(kernel), kernel_va(RAMLOG_TEXT_PA))
                   if args.ramlog else console_16550.patch_image(kernel))
-        dt_blob = rk.build_device_tree(rk.DT_IN.read_bytes(), rk.ORANGEPI_5_PLUS, args.mem_size, len(tc_blob), rd_len,
+        dt_blob = rk.build_device_tree(rk.DT_IN.read_bytes(), rk.BOARDS[args.board], args.mem_size, len(tc_blob), rd_len,
                                        cpus=rk.A76_CORES + (1, 2, 3, 0)[:args.a55] if args.a76 else rk.A55_CORES,
                                        root_matching=system_root.ROOT_MATCH_SYSTEM if args.system_root else None,
                                        pa_shift=shift, boot_uuid=args.boot_uuid, dram_vendor=args.dram_vendor,
@@ -393,7 +397,7 @@ def main(argv: list[str] | None = None) -> int:
         stub = build_el2_stub(target, work, ramlog=args.ramlog,
                               wdt_deadline_s=args.wdt_deadline if args.ramlog else None,
                               heartbeat_s=args.heartbeat if args.ramlog else None,
-                              monitor=args.ramlog and not args.no_monitor, pa_shift=shift)
+                              monitor=args.ramlog and not args.no_monitor, pa_shift=shift, dram_end=high_end)
         payloads = standard_payloads(stub, tc_blob, kernel, dt_blob, boot_args, ramdisk)
         if args.ramlog:
             payloads.append(ramlog_payload())

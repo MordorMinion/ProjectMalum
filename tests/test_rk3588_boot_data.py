@@ -36,6 +36,17 @@ class Layout(unittest.TestCase):
             with self.subTest(size=size, shift=shift), self.assertRaises(rk.LayoutError):
                 rk.check_layout(size, 0, [], shift)
 
+    def test_high_memory_of_each_board(self):
+        """16 GB: the values that the Orange Pi 5 Plus runs with. 8 GB: all in the bank from 4 to 8 GiB."""
+        self.assertEqual((rk.high_mem_size(16), rk.HIGH_MEM_SIZE, rk.HIGH_END), (0x2_F800_0000, 0x2_F800_0000, 0x3_FC00_0000))
+        self.assertEqual(rk.high_mem_size(8), 0xFC00_0000)
+        rk.check_layout(rk.high_mem_size(8), RD_LEN, [], rk.HIGH_SHIFT, rk.HIGH_ENDS[8])
+        with self.assertRaisesRegex(rk.LayoutError, "past the DRAM bank end 0x200000000"):
+            rk.check_layout(rk.high_mem_size(16), RD_LEN, [], rk.HIGH_SHIFT, rk.HIGH_ENDS[8])
+        rk.gpu_pool_args(rk.GPU_MEMORY, 0x4000_0000, rk.high_mem_size(8))
+        with self.assertRaisesRegex(rk.LayoutError, "cannot borrow"):
+            rk.gpu_pool_args(rk.GPU_MEMORY, 0x1_8000_0000, rk.high_mem_size(8))
+
     def test_gpu_pool_is_outside_the_kernels_memory(self):
         block = rk.GPU_BLOCK
         for want in (0x4000_0000, 0x7000_1234, 0x8000_0000, 0x8000_0000 + block, 0xA000_0000, rk.GPU_MEMORY):
