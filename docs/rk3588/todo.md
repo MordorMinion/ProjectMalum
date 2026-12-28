@@ -12,7 +12,10 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
         to do, and the game waits. Without the HUD all of six starts went well
 - [ ] **A kernel panic does not restart the board.** It stands still with the last picture until somebody switches the power ("Nested panic stall" on the serial
       console), which nobody can from afar. The watchdog that test images have could be started in the panic
-- [ ] Offer `FRINT32Z` to the main project by itself, without the veneers, as Cam396 asked in #64
+- [ ] **The main project's new folders** (`docs/BOARDS.md` there, 28 December). The merge of v0.3.5 is its step 1 for older branches; the other steps move this
+      branch's files to `drivers/experimental/rk3588/`, `boards/experimental/orange-pi-5-plus/` and `core/`
+  - [ ] Its order for the RK3588 is small parts: interrupts and serial output, then a disk, then network and USB, then HDMI, the GPU last. The first two have
+        only this project's own code here ([licensing.md](licensing.md)). Who opens the first one is to be said in #57 before
 - [ ] One ray in a few 100,000 of `tests/rays.m` hits another triangle than in the calculation, or none, in random scenes: 4 of 48 runs, with this driver
       and the one before. Whether it goes along an edge, where both are right
 - [ ] **Games are slower than in Linux** (60 to 99 %, [performance.md](performance.md)). vkQuake is the game to measure Metal with: it is the
@@ -73,6 +76,7 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
       without any driver of the RK3588. Tested there with the project's checks, and on the Orange Pi as part of this branch; not on a Raspberry Pi.
       This branch keeps them too, as it needs them.
   - `general/faster-instruction-emulation`, five commits: `LDRAA`, `LDAPUR`, `STLUR`, `EOR3`, `BCAX`, `CFINV`, `RMIF`, and `FRINT32Z` in JavaScript
+  - `general/frint32z-in-javascript`, [#66](https://github.com/Cam396/ProjectMalum/pull/66): `FRINT32Z` by itself on the main project's new folders, without the veneers, as Cam396 asked in #64
   - `general/nvram-boot-disk`: NVRAM variables were only saved at shutdown when macOS is on APFS
   - `general/sound-late-writes`: Safari's long writes counted as late
   - `general/qemu-boot`: `boot_vma2_qemu.py` runs again
