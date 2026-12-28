@@ -1,0 +1,85 @@
+Patch to Mesa dba445e0f6bb2e3c8b271dbe20f0bb782d1b920c (MIT) for ../../rwa/build_rwa_software.sh with MALI_TOOLS. Apply with
+`patch -p1` in the Mesa source, after 0017.
+
+Why: a shader that needs memory besides its registers has a stack for each thread the GPU can run, 76 MB together on an RK3588.
+Mesa makes such a buffer for every batch and keeps it for later ones, but does not take one that the GPU still uses. A game with
+50 batches in a picture had several of them, more than all the freed memory that is kept (0014), and every small buffer was given
+back to the kernel and made again: half of the time that the driver's thread had. Total War: ATTILA's benchmark, all settings at
+their lowest, went from about 14 pictures a second to about 20.
+- The next batch gets the buffer while the last one still uses it. A batch ends with a wait for all its jobs, so two of a queue
+  never overlap; and a thread has its place in the buffer by the core and the slot it runs in, so that jobs which do overlap,
+  as those of one batch, can share it if the places are of the same size. ../../programs/tests/stacks.m checks the results.
+- Buffers of less than 16 KiB were never used again on macOS, whose pages are larger than what Mesa counted with.
+
+--- a/src/gallium/drivers/panfrost/pan_bo.c
++++ b/src/gallium/drivers/panfrost/pan_bo.c
+@@ -207,9 +207,15 @@
+       if (panfrost_bo_size(entry) < size || entry->flags != flags)
+          continue;
+ 
++      /* Project Malum: see PAN_BO_STACKS */
++      const bool stacks = flags & PAN_BO_STACKS;
++
++      if (stacks && panfrost_bo_size(entry) != size)
++         continue;
++
+       /* If the oldest BO in the cache is busy, likely so is
+        * everything newer, so bail. */
+-      if (!panfrost_bo_wait(entry, dontwait ? 0 : INT64_MAX, true))
++      if (!stacks && !panfrost_bo_wait(entry, dontwait ? 0 : INT64_MAX, true))
+          break;
+ 
+       /* This one works, splice it out of the cache */
+@@ -385,7 +391,14 @@
+    assert(size > 0);
+ 
+    /* To maximize BO cache usage, don't allocate tiny BOs */
++#ifdef __APPLE__
++   /* Project Malum: the kernel gives whole pages, of 16 KiB here. A BO of 4 KiB
++    * went into the bucket of its real size when it was freed, and the next one
++    * was looked for in that of the size asked for. */
++   size = ALIGN_POT(size, 16384);
++#else
+    size = ALIGN_POT(size, 4096);
++#endif
+ 
+    /* GROWABLE BOs cannot be mmapped */
+    if (flags & PAN_BO_GROWABLE)
+--- a/src/gallium/drivers/panfrost/pan_bo.h
++++ b/src/gallium/drivers/panfrost/pan_bo.h
+@@ -43,6 +43,12 @@
+  * Ignored if the kernel driver has no such mappings. */
+ #define PAN_BO_CACHED (1 << 6)
+ 
++/* Project Malum: the stacks of the shaders' threads. Every thread that the GPU
++ * runs at a time has a place of its own in there, whatever job it belongs to,
++ * so the next batch can have the buffer while the last one still uses it, if
++ * the places are of the same size: one buffer, not one of 76 MB per batch. */
++#define PAN_BO_STACKS (1 << 7)
++
+ struct panfrost_device;
+ 
+ struct panfrost_bo {
+--- a/src/gallium/drivers/panfrost/pan_job.c
++++ b/src/gallium/drivers/panfrost/pan_job.c
+@@ -460,7 +460,8 @@
+       assert(panfrost_bo_size(batch->scratchpad) >= size);
+    } else {
+       batch->scratchpad =
+-         panfrost_batch_create_bo(batch, size, PAN_BO_INVISIBLE,
++         panfrost_batch_create_bo(batch, size,
++                                  PAN_BO_INVISIBLE | PAN_BO_STACKS,
+                                   MESA_SHADER_VERTEX, "Thread local storage");
+ 
+       if (batch->scratchpad)
+--- a/src/gallium/drivers/panfrost/pan_device.h
++++ b/src/gallium/drivers/panfrost/pan_device.h
+@@ -60,7 +60,7 @@
+ 
+ /* Project Malum: each size has buckets by the flags of the BOs. Only one with
+  * the same flags will do, and there can be hundreds of the others before it. */
+-#define NR_BO_CACHE_KINDS 128
++#define NR_BO_CACHE_KINDS 256
+ 
+ struct panfrost_precomp_cache;
+ 

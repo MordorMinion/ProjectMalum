@@ -59,7 +59,7 @@ They run on the board, after the driver was installed or with `MALUM_PROGRAM_DRI
 | `mtlfetch` | Shaders that read the framebuffer, front faces, strips with restarts, the position of a fragment |
 | `blocks` | BC, EAC, ETC2 and ASTC textures, every level of them, against other decoders: `blocks FILE`, with a file that `blocks_reference.py FILE` writes |
 | `inflight` | Command buffers that overlap with each other and with the program's own work: order, results, and what they cost |
-| `visible` | Visibility results: samples that pass the depth test, counted for a program |
+| `visible` | Visibility results: samples that pass the depth test, counted for a program, and read by a kernel or a copy in the same command buffer and the next |
 | `heaps` | Buffers and textures of a heap, its count, fences |
 | `parallel` | Several encoders of one pass, on several threads; a store action set late |
 | `icb` | Indirect command buffers encoded by the processor and by a kernel: draws, dispatches, ranges, reset, copies |
@@ -79,6 +79,12 @@ They run on the board, after the driver was installed or with `MALUM_PROGRAM_DRI
 | `pace` | How many pictures a second a window takes with and without vsync, and that the last one stays, in the session of the logged in user |
 | `compressed` | Colour buffers that a shader could write to, too, keep every bit when they are drawn, copied, drawn into in part and written by a kernel; what a copy takes |
 | `keptstencil` | Depth and stencil that a pass only tests and does not store are there in the next pass, as on Apple's GPUs |
+| `gathercmp` | `gather_compare()`, against the four texels read one by one: all comparison functions, offsets, arrays, cubes |
+| `order` | Command buffers run in the order of `-enqueue`, whoever commits first, and one that is given up holds nobody up |
+| `many` | A shader with 31 textures, as a kernel, a vertex and a fragment function, and with a gap |
+| `wholes` | Fragment functions that return whole numbers, into each kind of target of whole numbers, bit for bit |
+| `stacks` | Shaders with large arrays of their own in 60 jobs: kernels, vertex and fragment functions |
+| `displaylink` | `CAMetalDisplayLink` hands out drawables, also after its window was covered, in the session of the logged in user |
 | `presented` | When each picture of a window was on screen, as `presentedTime` tells the program, in the session of the logged in user |
 | `shown` | The kernel's sign that the GPU still writes to a surface: who waits, for how long, and what a killed program leaves |
 | `primitives` | All ten kinds of primitive of OpenGL, flat and smooth, from arrays and indices, against the same shapes taken apart; depth ranges; polygon modes |

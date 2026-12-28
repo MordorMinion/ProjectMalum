@@ -9,7 +9,7 @@ static NSString *const src =
     @"return float4(i==1?3.0:-1.0,i==2?3.0:-1.0,z,1); } fragment float4 f(){ return float4(1,0,0,1); } "
     @"kernel void copy(device "
     @"ulong*a[[buffer(0)]],device ulong*b[[buffer(1)]],uint i[[thread_position_in_grid]]){ b[i]=a[i]+1000; }";
-enum { SIZE = 256 };
+enum { SIZE = 256, ROUNDS = 5 };
 int main(void) {
     @autoreleasepool {
         id<MTLDevice> d = MTLCreateSystemDefaultDevice();
@@ -33,7 +33,7 @@ int main(void) {
                                                               height:SIZE
                                                            mipmapped:NO];
         t.usage = MTLTextureUsageRenderTarget;
-        id<MTLTexture> color = [d newTextureWithDescriptor:t];
+        id<MTLTexture> color = [d newTextureWithDescriptor:t], other = [d newTextureWithDescriptor:t];
         t.pixelFormat = MTLPixelFormatDepth32Float;
         t.storageMode = MTLStorageModePrivate;
         id<MTLTexture> depth = [d newTextureWithDescriptor:t];
@@ -61,9 +61,9 @@ int main(void) {
         };
         const uint64_t want[] = {5021, 600, 0, 1, 77, 50};
         int bad = 0;
-        id<MTLCommandBuffer> flying[3];
-        id<MTLBuffer> results[3], copies[3];
-        for (int round = 0; round < 3; round++) {
+        id<MTLCommandBuffer> flying[ROUNDS];
+        id<MTLBuffer> results[ROUNDS], copies[ROUNDS];
+        for (int round = 0; round < ROUNDS; round++) {
             results[round] = [d newBufferWithLength:4096 options:0];
             copies[round] = [d newBufferWithLength:4096 options:0];
             for (int i = 0; i < 8; i++)
@@ -96,13 +96,30 @@ int main(void) {
                 [k dispatchThreads:MTLSizeMake(6, 1, 1) threadsPerThreadgroup:MTLSizeMake(6, 1, 1)];
                 [k endEncoding];
             }
+            /* a blit reads them, there and in the next command buffer; or one that has nothing to do with them */
+            if (round == 4) {
+                [c commit];
+                c = flying[round] = [q commandBuffer];
+            }
+            if (round >= 2) {
+                id<MTLBlitCommandEncoder> b = [c blitCommandEncoder];
+                if (round == 3) [b copyFromTexture:color toTexture:other];
+                [b copyFromBuffer:round == 3 ? copies[0] : results[round]
+                         sourceOffset:0
+                             toBuffer:copies[round]
+                    destinationOffset:0
+                                 size:48];
+                [b endEncoding];
+            }
             [c commit];
         }
-        for (int round = 0; round < 3; round++) {
+        for (int round = 0; round < ROUNDS; round++) {
+            const bool copying = round == 1 || round == 2 || round == 4;
+            const uint64_t more = round == 1 ? 1000 : 0;
             [flying[round] waitUntilCompleted];
             const uint64_t *got = results[round].contents, *copied = copies[round].contents;
             for (int i = 0; i < 6; i++)
-                if (got[i] != want[i] || (round == 1 && copied[i] != want[i] + 1000)) {
+                if (got[i] != want[i] || (copying && copied[i] != want[i] + more)) {
                     printf("FAIL round %d, result %d: %llu for %llu, the GPU read %llu\n", round, i, got[i],
                            want[i], copied[i]);
                     bad++;
