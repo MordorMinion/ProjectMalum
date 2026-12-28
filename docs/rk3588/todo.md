@@ -5,8 +5,8 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
 
 ## Next
 
-- [ ] **Two other games made for Apple silicon, from Steam:** Total War: ATTILA and Potion Explosion. Those that draw with Metal are measured with its
-      HUD ([HOWTO](HOWTO.md#how-fast-is-a-game))
+- [ ] **Total War: ATTILA, made for Apple silicon, from Steam.** The download waits for its owner to accept SEGA's agreement. If it draws with Metal, its
+      speed comes from the HUD ([HOWTO](HOWTO.md#how-fast-is-a-game)). The other game of its kind, Potion Explosion, runs with 60 pictures a second
 - [ ] **Games are slower than in Linux** (60 to 99 %, [performance.md](performance.md)). vkQuake is the game to measure Metal with: it is the
       same source on both systems and works the GPU. To find out, in this order:
   - [ ] The OpenGL games: Doom 3 95 of 138, OpenArena 142 of 173, Luanti 142 of 202. The thread that translates OpenGL to Metal sets
