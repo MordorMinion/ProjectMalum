@@ -208,7 +208,8 @@ constexpr Insn classify(uint32_t w) noexcept {
     /* What the shim's own rewrites leave behind: NOP, RET, ISB, BLR/BR Xn, MOV Xt,XZR, MRS CNTVCT/CNTPCT. */
     if (w == 0xd503201fu || w == 0xd65f03c0u || w == 0xd5033fdfu || is(w, 0xfffffc1fu, 0xd63f0000u) ||
         is(w, 0xfffffc1fu, 0xd61f0000u) || is(w, 0xffffffe0u, 0xaa1f03e0u) ||
-        is(w, 0xffffffe0u, 0xd53be040u) || is(w, 0xffffffe0u, 0xd53be020u))
+        is(w, 0xffffffe0u, 0xd53be040u) || is(w, 0xffffffe0u, 0xd53be020u) ||
+        is(w, 0xfffffc00u, 0x1e620000u))
         return Insn::kNative;
     if (is(w, 0xffff0000u, 0u)) return Insn::kUdf;
     if (is(w, 0xfffff800u, 0x00201000u)) return Insn::kApple;
