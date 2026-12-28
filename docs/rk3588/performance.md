@@ -92,6 +92,11 @@ What was not:
   now takes back what the window server has passed over (`malum-metal/programs/present.m`): a window that is only cleared went from
   120 to 4300 a second, vkQuake from 100 to 116, and from 113 to 260 without ambient occlusion. With vsync it stays at 60. A window
   with two pictures stays at 60, too, as one of them is on the screen; vkQuake asks for two.
+- **Total War: ATTILA**, whose benchmark is not in the table as there is no version for Linux on ARM: 20.4 pictures a second at 1280x720 with all
+  settings at their lowest, 3.1 at 1920x1080 with nearly all at their highest, where the GPU needs more than 200 ms for each. At the lowest
+  the driver's thread was busy all the time and half of that with buffers that it gave back and made again. A shader with more numbers
+  than registers has a stack for each thread of the GPU, 76 MB together, and each of 50 batches in a picture had its own. They
+  share one now (`malum-metal/drm-mali/mesa-patches/0018-one-buffer-of-stacks.patch`), and it is 20 instead of about 14.
 - With four samples it has 45. Multisampling alone costs 6 %; together with ambient occlusion and sorted transparency, which break up
   the pass, all samples go to memory and back several times.
 - **SuperTuxKart with Vulkan** waits for its pictures. Its main thread needs 7.6 ms of processor time for each in macOS and 6.95

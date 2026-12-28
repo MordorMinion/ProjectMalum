@@ -5,8 +5,13 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
 
 ## Next
 
-- [ ] **Total War: ATTILA, made for Apple silicon, from Steam.** The download waits for its owner to accept SEGA's agreement. If it draws with Metal, its
-      speed comes from the HUD ([HOWTO](HOWTO.md#how-fast-is-a-game)). The other game of its kind, Potion Explosion, runs with 60 pictures a second
+- [ ] **Total War: ATTILA (arm64, Metal) from Steam** starts, looks right and goes through its benchmark, a battle around a town
+      ([performance.md](performance.md)). Not tried: a whole battle or campaign, sound, online.
+  - [ ] At the highest settings 1920x1080 has 3 pictures a second, with more than 200 ms of the GPU for each. Which of the settings cost that
+  - [ ] With Metal's performance HUD switched on for all programs, about one start in three stays at the first picture: the driver has nothing left
+        to do, and the game waits. Without the HUD all of six starts went well
+- [ ] One ray in a few 100,000 of `tests/rays.m` hits another triangle than in the calculation, or none, in random scenes: 4 of 48 runs, with this driver
+      and the one before. Whether it goes along an edge, where both are right
 - [ ] **Games are slower than in Linux** (60 to 99 %, [performance.md](performance.md)). vkQuake is the game to measure Metal with: it is the
       same source on both systems and works the GPU. To find out, in this order:
   - [ ] The OpenGL games: Doom 3 95 of 138, OpenArena 142 of 173, Luanti 142 of 202. The thread that translates OpenGL to Metal sets
