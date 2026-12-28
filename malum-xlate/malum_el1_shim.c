@@ -223,11 +223,17 @@ struct shim_note {
 typedef void (*trap_census_fn_t)(uint64_t pc, uint32_t insn, uint32_t disp, uint32_t detail);
 typedef _Bool (*frint_fn_t)(uint64_t pc, uint64_t pa, uint64_t kva);
 
-static inline void census_record(uint64_t pc, const struct shim_note *note, int rc) {
+/* The kext's function that word `index` of the ABI points to, or 0. */
+static __attribute__((noinline)) uint64_t kext_function(uint32_t index) {
     const volatile uint64_t *abi = (const volatile uint64_t *)TRAP_ABI_VA;
-    if (abi[0] != TRAP_ABI_MAGIC) return;
-    uint64_t fn = abi[1];
-    if (fn - TRAP_KEXT_RX_VA >= TRAP_KEXT_RX_MAX) return; /* null, or not kext code */
+    if (abi[0] != TRAP_ABI_MAGIC) return 0;
+    const uint64_t fn = abi[index];
+    return fn - TRAP_KEXT_RX_VA < TRAP_KEXT_RX_MAX ? fn : 0ULL; /* null, or not kext code */
+}
+
+static inline void census_record(uint64_t pc, const struct shim_note *note, int rc) {
+    const uint64_t fn = kext_function(1u);
+    if (fn == 0ULL) return;
     uint32_t disp = note->disp;
     if (rc == SHIM_DATA_ABORT)
         disp = CENSUS_DATA_ABORT;
@@ -240,6 +246,12 @@ static inline void census_record(uint64_t pc, const struct shim_note *note, int 
 static inline uint64_t abi_flags(void) {
     const volatile uint64_t *abi = (const volatile uint64_t *)TRAP_ABI_VA;
     return abi[0] == TRAP_ABI_MAGIC ? abi[2] : 0ULL;
+}
+
+/* Has the kext put another instruction in the place of the FRINT32Z at pc? Not for x86 programs: their code is never replaced. */
+static __attribute__((noinline, cold)) int frint_replaced(uint64_t pc, uint64_t pa, uint64_t kva) {
+    const uint64_t fn = current_thread_translated() ? 0ULL : kext_function(TRAP_ABI_FRINT);
+    return fn != 0ULL && ((frint_fn_t)fn)(pc, pa, kva);
 }
 
 /* FEAT_FlagM sites (malum_flagm_patch=2, TRAP_ABI_FLAG_FLAGM_NOP).
@@ -289,9 +301,9 @@ static __attribute__((noinline)) uint64_t user_kva(uint64_t va) {
  * compared and swapped with what only the kext can have put there, a number that is another one after each start. */
 #define VENEER_LATER 1u
 static uint32_t flagm_veneer_branch(uint64_t pc, uint32_t w) {
-    const uint64_t fn = ((const volatile uint64_t *)TRAP_ABI_VA)[TRAP_ABI_VENEER_SLOT];
+    const uint64_t fn = kext_function(TRAP_ABI_VENEER_SLOT);
     uint64_t code[TRAP_ABI_VENEER_WORDS]; /* the veneer, and what is in its place now */
-    if (fn - TRAP_KEXT_RX_VA >= TRAP_KEXT_RX_MAX) return 0u;
+    if (fn == 0ULL) return 0u;
     const uint64_t at = ((uint64_t (*)(uint64_t, uint32_t, uint64_t *))fn)(pc, w, code);
     if (at <= VENEER_LATER) return (uint32_t)at;
     volatile uint64_t *to = (volatile uint64_t *)user_kva(at);
@@ -411,11 +423,7 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
     note->disp = CENSUS_EMUL_TIER3;
     if (fp_fast_emulate(ss, w) == SHIM_HANDLED) {
         /* FRINT32Z Dd, Dn: the kext may put a SCVTF there that does as well (malum-kext/frint_site.h). */
-        if ((w & 0xfffffc00u) == 0x1e684000u && abi_flags() != 0ULL) {
-            const uint64_t fn = ((const volatile uint64_t *)TRAP_ABI_VA)[TRAP_ABI_FRINT];
-            if (fn - TRAP_KEXT_RX_VA < TRAP_KEXT_RX_MAX && ((frint_fn_t)fn)(pc, pa, kva))
-                note->disp = CENSUS_WORD_REWRITE;
-        }
+        if ((w & 0xfffffc00u) == 0x1e684000u && frint_replaced(pc, pa, kva)) note->disp = CENSUS_WORD_REWRITE;
         return SHIM_HANDLED;
     }
     const uint32_t cpsr_before = ss->cpsr;

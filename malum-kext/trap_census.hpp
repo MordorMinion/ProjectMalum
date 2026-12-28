@@ -85,13 +85,15 @@ struct Abi {
  *   1  emulate in the EL0 vector (malum-xlate/flagm_fast.S) the traps it can do without XNU: CFINV RMIF SETF8
  *      SETF16 AXFLAG XAFLAG (Rosetta 2) and FJCVTZS FRINT32Z/32X/64Z/64X (JavaScript JITs)
  *   2  replace each FlagM instruction whose flags are dead by a NOP the first time it traps
- *      (malum-xlate/flagm_sites.h), and each FRINT32Z in what JavaScriptCore generates in Apple's programs by a SCVTF
- *      (malum-kext/frint_site.h, jit_code.hpp)
- *   4  replace a CFINV or RMIF that is left in code that a native program can write to by a branch to instructions
+ *      (malum-xlate/flagm_sites.h)
+ *   4  replace each FRINT32Z in what JavaScriptCore generates in Apple's programs by a SCVTF (frint_site.h,
+ *      jit_code.hpp)
+ *   8  replace a CFINV or RMIF that is left in code that a native program can write to by a branch to instructions
  *      that do the same (flagm_veneer.h, flagm_veneers.hpp); needs 2
  * Other bits are ignored. */
-inline constexpr uint32_t kFlagmPatchDefault = 7u;
-inline constexpr uint32_t kFlagmPatchVeneers = 4u;
+inline constexpr uint32_t kFlagmPatchDefault = 15u;
+inline constexpr uint32_t kFlagmPatchFrint = 4u;
+inline constexpr uint32_t kFlagmPatchVeneers = 8u;
 constexpr uint32_t flagm_patch_arg(bool has_arg, uint32_t arg) noexcept {
     return has_arg ? arg : kFlagmPatchDefault;
 }

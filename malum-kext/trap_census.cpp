@@ -177,7 +177,8 @@ uint64_t configure_shim() noexcept {
     uint32_t flagm_arg = 0u;
     const bool has_flagm = kpi_PE_parse_boot_argn("malum_flagm_patch", &flagm_arg, sizeof(flagm_arg)) != 0;
     uint64_t flagm = flagm_policy(has_flagm, flagm_arg);
-    if ((flagm & kFlagFlagmNop) != 0u) {
+    bool frint = (flagm_patch_arg(has_flagm, flagm_arg) & kFlagmPatchFrint) != 0u;
+    if ((flagm & kFlagFlagmNop) != 0u || frint) {
         /* The shim remembers the sites it has looked at and kept, so it analyses each one only once. */
         constexpr size_t kKeptBytes = kFlagmKeptSlots * sizeof(uint64_t);
         auto *kept = static_cast<uint64_t *>(kpi_IOMallocData(kKeptBytes));
@@ -186,6 +187,7 @@ uint64_t configure_shim() noexcept {
             __atomic_store_n(&malum_trap_census_abi.flagm_kept, kept, __ATOMIC_RELEASE);
         } else {
             flagm &= ~kFlagFlagmNop;
+            frint = false;
         }
     }
     const bool veneers = (flagm & kFlagFlagmNop) != 0u &&
@@ -194,7 +196,7 @@ uint64_t configure_shim() noexcept {
     __atomic_store_n(&malum_trap_census_abi.veneer_slot, veneers ? &flagm_veneers::slot : nullptr,
                      __ATOMIC_RELEASE);
     /* Without it a FRINT32Z in generated JavaScript is emulated every time (frint_site.h). */
-    const bool frint = (flagm & kFlagFlagmNop) != 0u && jit_code::start(malum_trap_census_abi.flagm_kept);
+    frint = frint && jit_code::start(malum_trap_census_abi.flagm_kept);
     __atomic_store_n(&malum_trap_census_abi.frint, frint ? &jit_code::replace_frint : nullptr,
                      __ATOMIC_RELEASE);
     uint32_t rosetta_arg = 0u;
@@ -208,9 +210,9 @@ uint64_t configure_shim() noexcept {
     g_flagm_default = !has_flagm;
     g_rosetta_default = !has_rosetta;
     g_shim_configured = true;
-    klog("[malum:trap] flagm: fast=%u nop=%u veneers=%u (malum_flagm_patch=%u%s)\n",
-         (flags & kFlagFlagmFast) ? 1u : 0u, (flags & kFlagFlagmNop) ? 1u : 0u, veneers ? 1u : 0u,
-         g_flagm_patch, has_flagm ? "" : ", default");
+    klog("[malum:trap] flagm: fast=%u nop=%u frint=%u veneers=%u (malum_flagm_patch=%u%s)\n",
+         (flags & kFlagFlagmFast) ? 1u : 0u, (flags & kFlagFlagmNop) ? 1u : 0u, frint ? 1u : 0u,
+         veneers ? 1u : 0u, g_flagm_patch, has_flagm ? "" : ", default");
     if (has_rosetta)
         klog("[malum:trap] x86_64 threads run on CPU %u, or the highest present below it "
              "(malum_rosetta_cpu)\n",
