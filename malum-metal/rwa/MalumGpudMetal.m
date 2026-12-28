@@ -796,6 +796,13 @@ typedef struct {
 /* =========================================================================
  * Encoders, CommandBuffer, CommandQueue
  * ========================================================================= */
+/* Blocks that a command buffer is to call. There may be any number: CoreAnimation adds one for each picture it is done with, to
+ * give back the texture in it. A fixed eight, with the others forgotten, lost 10 textures with every picture. */
+struct malum_handlers {
+    id *list;
+    int count, room;
+};
+
 @interface MalumV3DMTLCommandBuffer : NSObject {
   @public
     MalumV3DMTLDevice *_device;
@@ -803,10 +810,7 @@ typedef struct {
     NSUInteger _status;
     double _gpuDurationSec;
     NSString *_label;
-    id _schedHandlers[8];
-    int _schedCount;
-    id _doneHandlers[8];
-    int _doneCount;
+    struct malum_handlers _scheduled, _done;
     MalumV3DMTLTexture *_presentTex;
     uint32_t _gpuPresentEpoch;
     id _userDict;
@@ -5716,6 +5720,30 @@ static int malum_gpu_present(MalumV3DMTLTexture *tex, uint32_t epoch) {
 }
 @end
 
+static void malum_handlers_add(struct malum_handlers *h, id block) {
+    if (h->count == h->room) {
+        const int room = h->room ? 2 * h->room : 8;
+        id *list = malloc((size_t)room * sizeof *list);
+        if (!list) return;
+        if (h->count) memcpy(list, h->list, (size_t)h->count * sizeof *list);
+        free(h->list);
+        h->list = list;
+        h->room = room;
+    }
+    h->list[h->count++] = [block copy];
+}
+/* Calls them with the command buffer, or only gives them back if that is nil. A block may add another one, which is for a later
+ * call: the list is taken first. */
+static void malum_handlers_finish(struct malum_handlers *h, id buffer) {
+    const struct malum_handlers now = *h;
+    *h = (struct malum_handlers){NULL, 0, 0};
+    for (int i = 0; i < now.count; ++i) {
+        if (buffer) malum_invoke_block1(now.list[i], buffer);
+        [now.list[i] release];
+    }
+    free(now.list);
+}
+
 @implementation MalumV3DMTLCommandBuffer
 MALUM_RESOLVE_FALLBACK
 /* For pictures that nobody may record. There are none, as nothing here has a protected path. */
@@ -5723,10 +5751,8 @@ MALUM_RESOLVE_FALLBACK
     (void)options;
 }
 - (void)dealloc {
-    for (int i = 0; i < _schedCount; ++i)
-        if (_schedHandlers[i]) [_schedHandlers[i] release];
-    for (int i = 0; i < _doneCount; ++i)
-        if (_doneHandlers[i]) [_doneHandlers[i] release];
+    malum_handlers_finish(&_scheduled, nil);
+    malum_handlers_finish(&_done, nil);
     if (_label) [_label release];
     if (_presentTex) {
         [_presentTex release];
@@ -5858,7 +5884,7 @@ static int gMalumCommitLog = 0;
         malum_invoke_block1((id)block, self);
         return;
     }
-    if (_schedCount < 8) _schedHandlers[_schedCount++] = [(id)block copy];
+    malum_handlers_add(&_scheduled, (id)block);
 }
 - (void)addCompletedHandler:(void (^)(id))block {
     MALUM_TRACE("cb addDone blk=%p st=%lu", block, (unsigned long)_status);
@@ -5867,7 +5893,7 @@ static int gMalumCommitLog = 0;
         malum_invoke_block1((id)block, self);
         return;
     }
-    if (_doneCount < 8) _doneHandlers[_doneCount++] = [(id)block copy];
+    malum_handlers_add(&_done, (id)block);
 }
 - (void)addCommittedHandler:(void (^)(id))block {
     [self addCompletedHandler:block];
@@ -5898,23 +5924,10 @@ static int gMalumCommitLog = 0;
 - (void)commit {
     [self retain];
     int logIdx = (gMalumCommitLog < 8) ? ++gMalumCommitLog : 0;
-    id localSched[8];
-    int nSched = _schedCount;
-    for (int i = 0; i < nSched; ++i) {
-        localSched[i] = _schedHandlers[i];
-        _schedHandlers[i] = nil;
-    }
-    _schedCount = 0;
-    id localDone[8];
-    int nDone = _doneCount;
-    for (int i = 0; i < nDone; ++i) {
-        localDone[i] = _doneHandlers[i];
-        _doneHandlers[i] = nil;
-    }
-    _doneCount = 0;
     if (logIdx) {
         char tmp[128];
-        snprintf(tmp, sizeof(tmp), "commit #%d start sched=%d done=%d", logIdx, nSched, nDone);
+        snprintf(tmp, sizeof(tmp), "commit #%d start sched=%d done=%d", logIdx, _scheduled.count,
+                 _done.count);
         malum_public_log(tmp);
     }
     int hasPresent = _presentTex && _presentTex->_contents && _presentTex->_width && _presentTex->_height;
@@ -5924,19 +5937,9 @@ static int gMalumCommitLog = 0;
         (void)malum_gpu_present(_presentTex, _gpuPresentEpoch);
     }
     _status = 3;
-    for (int i = 0; i < nSched; ++i) {
-        if (localSched[i]) {
-            malum_invoke_block1(localSched[i], self);
-            [localSched[i] release];
-        }
-    }
+    malum_handlers_finish(&_scheduled, self);
     _status = 4;
-    for (int i = 0; i < nDone; ++i) {
-        if (localDone[i]) {
-            malum_invoke_block1(localDone[i], self);
-            [localDone[i] release];
-        }
-    }
+    malum_handlers_finish(&_done, self);
     if (logIdx) {
         char tmp[96];
         snprintf(tmp, sizeof(tmp), "commit #%d OK", logIdx);

@@ -33,6 +33,7 @@
 #include "util/ralloc.h"
 #include "malum_gpu_proto.h"
 #include "pipeline_text.h"
+#include "xr10.h"
 #include "ycbcr_pass.h"
 #ifdef GALLIUM_PANFROST
 #include "xf86drm.h" /* ../drm-mali */
@@ -369,7 +370,7 @@ static struct tex *tex_add(uint64_t id, struct rwa_texture *t, unsigned w, unsig
 static struct rwa_texture *texture_make(unsigned w, unsigned h, unsigned fmt, unsigned levels, char *why,
                                         size_t ws) {
     struct rwa_texture_shape sh = {
-        .pixel_format = fmt,
+        .pixel_format = fmt == XR10_FORMAT ? XR10_KEPT_AS : fmt,
         .type = 2,
         .width = w,
         .height = h,
@@ -573,14 +574,18 @@ static void on_pass(const struct mg_pass *m, const uint8_t *init) {
         struct rwa_texture *const col[1] = {e->t};
         float c4[1][4] = {{0}};
         if (clear) memcpy(c4[0], m->clear, sizeof c4[0]);
+        if (m->fmt == XR10_FORMAT) c4[0][3] = 1.0f;
         if (rwa_clear_pass_levels(col, &l, NULL, 1, 1, c4, NULL, NULL, NULL, why, sizeof why))
             printf("pass clear: %s\n", why);
         dirty_since_finish = 1;
     }
     if (has_init && !(level == 0 && m->load == 2)) {
         unsigned o3[3] = {0, 0, 0}, s3[3] = {m->w, m->h, 1};
-        if (rwa_texture_write(e->t, 0, 0, o3, s3, init, m->pitch, why, sizeof why))
+        uint8_t *kept = m->fmt == XR10_FORMAT ? xr10_rows(init, m->w, m->h, m->pitch) : NULL;
+        if (rwa_texture_write(e->t, 0, 0, o3, s3, kept ? kept : init, kept ? m->w * 4 : m->pitch, why,
+                              sizeof why))
             printf("pass init: %s\n", why);
+        free(kept);
     }
 }
 
@@ -590,7 +595,7 @@ static int on_surface(const struct mg_surface *m, int target) {
     char why[600] = "";
     struct tex *e = tex_find(m->id);
     if (e) tex_drop(e);
-    if (ntex >= TEXTURES) return -1;
+    if (ntex >= TEXTURES || m->fmt == XR10_FORMAT) return -1; /* others would read Apple's bits there */
     const struct rwa_texture_shape sh = {
         .pixel_format = m->fmt, .type = 2, .width = m->w, .height = m->h, .usage = target ? 1 | 4 : 1};
     malum_drm_surface_owner(m->pid);
@@ -638,8 +643,10 @@ static void on_tex(const struct mg_tex *m, const uint8_t *bytes) {
     for (unsigned l = 0; l < levels; l++) {
         const unsigned w = m->w >> l ? m->w >> l : 1, h = m->h >> l ? m->h >> l : 1;
         const unsigned pitch = l ? w * fmt_bpp(m->fmt) : m->pitch, o3[3] = {0, 0, 0}, s3[3] = {w, h, 1};
-        unsigned char *baked = bake ? bake_swizzle(bytes, m->fmt, w, h, pitch, m->sw) : NULL;
-        if (bake && !baked) return;
+        unsigned char *baked = bake                    ? bake_swizzle(bytes, m->fmt, w, h, pitch, m->sw)
+                               : m->fmt == XR10_FORMAT ? xr10_rows(bytes, w, h, pitch)
+                                                       : NULL;
+        if (!baked && (bake || m->fmt == XR10_FORMAT)) return;
         if (rwa_texture_write(e->t, l, 0, o3, s3, baked ? baked : bytes, baked ? w * 4 : pitch, why,
                               sizeof why))
             note("texture write", why);
@@ -760,6 +767,13 @@ static void build_pipeline(struct rcache *rc) {
     const char *label = pe->label;
     struct rwa_render_shape shape = pe->shape;
     shape.color_format[0] = rc->fmt;
+    if (rc->fmt == XR10_FORMAT) { /* the alpha of what it is kept as stays 1 */
+        shape.color_format[0] = XR10_KEPT_AS;
+        if (!shape.color_blend_count)
+            shape.color_blend[0] = (struct rwa_color_blend){.write_mask = XR10_COLOURS};
+        shape.color_blend_count = 1;
+        shape.color_blend[0].write_mask &= XR10_COLOURS;
+    }
     double t0 = now_ms();
     rc->r = rwa_render_create(dev, pe->v->bc, pe->v->bcsize, entry_name(pe->v), pe->fs->bc, pe->fs->bcsize,
                               entry_name(pe->fs), &shape, &rc->info, rc->why, sizeof rc->why);
