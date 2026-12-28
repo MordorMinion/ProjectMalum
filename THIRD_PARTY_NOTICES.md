@@ -122,9 +122,10 @@ written anew before anything of them goes into ProjectMalum.
 ## Rockchip MPP (fetched) and WebKit's declarations
 
 [`malum-video/build_mpp.sh`](malum-video/build_mpp.sh) fetches Rockchip's
-[MPP](https://github.com/rockchip-linux/mpp/tree/9b56348cc61393c84662e6d6dd78feae67773a36), Copyright Rockchip Electronics Co., Ltd., under
-`Apache-2.0 OR MIT`, and builds its decoders into `MalumVideoDecoder.bundle`. `malum-video/mpp-macos.patch` is under the same licences.
-Whoever distributes the bundle has to include MPP's notice.
+[MPP](https://github.com/rockchip-linux/mpp/tree/9b56348cc61393c84662e6d6dd78feae67773a36), Copyright Rockchip Electronics Co., Ltd., and builds
+its decoders into `MalumVideoDecoder.bundle`. About half of its files are under `Apache-2.0`, the others under `Apache-2.0 OR MIT`.
+`malum-video/mpp-macos.patch` changes one file of the first kind, `h264d_init.c`, and three of the second, which are used under MIT; what the patch
+adds is MIT. Whoever distributes the bundle has to include the Apache-2.0 licence and MPP's notices.
 
 [`malum-video/vt_decoder_spi.h`](malum-video/vt_decoder_spi.h) follows declarations in WebKit (`CMBaseObjectSPI.h`,
 `VTVideoDecoderSPI.h`), Copyright (C) 2018-2020 Apple Inc., under the 2-clause BSD licence in that file.
@@ -144,7 +145,7 @@ and are not part of the Pi 5's Metal plug-in. `malum-metal/air/airspec.c` is Mal
 DarwinTV's `tools/gpu/metal/` (`DtvMetalDevice.m`, `drawable.m`, `drawable.h`), from the same commit, is under the
 Apple Public Source License 2.0 (`APSL-2.0`), copyright HakiOS and DarwinTV contributors.
 [`malum-metal/programs/build_programs.sh`](malum-metal/programs/build_programs.sh) fetches it and applies
-`malum-metal/programs/dtv-metal.patch`, which is under `APSL-2.0` too. Whoever distributes the resulting
+`malum-metal/programs/dtv-metal.patch`, which is under `APSL-2.0` too; the lines that it adds may by themselves be used under MIT as well. Whoever distributes the resulting
 `MalumMaliMetal` has to offer its source, which is those files with the patch, under that license.
 
 The experimental `malum-metal/rwa/` tree, which is outside the build, compiles the
@@ -313,6 +314,7 @@ patch's context lines do not change the result. Summary:
 | `tools/prepare-mac-v80-backport.py` | `APSL-2.0` |
 | `malum-metal/mesa/patches/*.patch`, `malum-metal/drm-xnu/mesa-patches/*.patch` (Mesa, applied at build time) | `MIT` |
 | `malum-metal/rwa/patches/*.patch`, `malum-metal/drm-mali/mesa-patches/*.patch` (Mesa, applied at build time) | `MIT` |
+| `malum-video/mpp-macos.patch` (Rockchip MPP, applied at build time) | `Apache-2.0 AND MIT` |
 | `boards/rk3588-common/u-boot/*.patch` (U-Boot, applied at build time) | `GPL-2.0-only` |
 | `malum-xlate/rpi5/syscnt.patch` (TF-A, applied at build time) | `BSD-3-Clause AND MIT` |
 

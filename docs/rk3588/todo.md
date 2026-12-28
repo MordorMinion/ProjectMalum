@@ -90,7 +90,7 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
     not read it writes the code from that. The description and who did what go into the repository. The three RK3588 ports
     can do this for each other. The assistant that wrote the drivers here has read their sources, so it can describe, not write
   - [x] Which files are concerned: [licensing.md](licensing.md) (28 December). Twelve parts need a clean-room version, six a source that may be used, and
-        the Metal driver for programs is a question for Cam396, as it changes files under Apple's licence
+        two questions are for Cam396: the Metal driver for programs, as it changes files under Apple's licence, and Rockchip's MPP, half of it Apache-2.0 only
 - [ ] **Get ready for the original project's new order,** as Cam396 [announced it on 27 December](https://github.com/Cam396/ProjectMalum/pull/57#issuecomment-8129637764):
       shared code in one place, drivers of a chip in another, and a board picks the drivers it needs. The RK3588 is to be the first chip added
       that way, as experimental, and who has a board does the testing.

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Rockchip's MPP (Apache-2.0 OR MIT) for macOS, only its decoders for H.264, HEVC and VP9 on the RK3588's VDPU381:
+# Rockchip's MPP (Apache-2.0, in part also MIT) for macOS, only its decoders for H.264, HEVC and VP9 on the RK3588's VDPU381:
 #
 #   MACOS_SDK=<MacOSX.sdk> ./build_mpp.sh WORK        # WORK/libmpp.a
 #

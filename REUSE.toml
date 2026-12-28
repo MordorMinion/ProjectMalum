@@ -121,12 +121,12 @@ precedence = "override"
 SPDX-FileCopyrightText = ["Mesa contributors", "2026 MordorMinion"]
 SPDX-License-Identifier = "MIT"
 
-# Rockchip's MPP, changed for macOS.
+# Rockchip's MPP, changed for macOS. h264d_init.c is Apache-2.0 only, the other files "Apache-2.0 OR MIT", used under MIT.
 [[annotations]]
 path = "malum-video/mpp-macos.patch"
 precedence = "override"
 SPDX-FileCopyrightText = ["Rockchip Electronics Co., Ltd.", "2026 MordorMinion"]
-SPDX-License-Identifier = "Apache-2.0 OR MIT"
+SPDX-License-Identifier = "Apache-2.0 AND MIT"
 
 # DarwinTV's Metal driver (elkir0/darwintv, tools/gpu/metal), changed for the RK3588.
 [[annotations]]

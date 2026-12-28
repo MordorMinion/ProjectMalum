@@ -48,22 +48,22 @@ have many of the registers of parts 1 and 2: what can be taken from it needs no 
 
 | What | Licence | |
 |---|---|---|
-| `malum-metal/programs/dtv-metal.patch`: the Metal driver for all programs | APSL-2.0 | **Does not comply.** It changes DarwinTV's `DtvMetalDevice.m`, which a script fetches, with about 4,800 lines of this port. Ways out: HakiOS and DarwinTV give it out under MIT, a driver on top of this project's `MalumV3DMetal.m`, or it stays outside, fetched as now. A question for Cam396 |
+| `malum-metal/programs/dtv-metal.patch`: the Metal driver for all programs | APSL-2.0 | **Does not comply.** It changes DarwinTV's `DtvMetalDevice.m`, which a script fetches, with about 4,800 lines of this port. These lines by themselves may be used under MIT as well. Ways out: HakiOS and DarwinTV give it out under MIT, a driver on top of this project's `MalumV3DMetal.m`, or it stays outside, fetched as now. A question for Cam396 |
 | `malum-kext/mali_*` (but `mali_supply_rk3588.cpp`), `malum-metal/drm-mali/malum_drm_mali.c`, `mali_selftest.c` | BSD-2-Clause-Patent | After Ken-u's driver, and after Panthor, which is "GPL-2.0 or MIT" and used under MIT here. Complies with both notices kept |
 | `malum-kext/vop_scale.hpp` | MIT | After `rockchip_drm_vop2.c`, "GPL-2.0+ or MIT". Complies with the notice |
 | `malum-kext/vdec_rk3588.cpp`, the decoder's own registers | MIT | After Rockchip's `mpp_rkvdec2.c`, "GPL-2.0+ or MIT". Complies with the notice |
 | `malum-kext/scmi_rk3588.hpp` | BSD-3-Clause | After TF-A's `scmi-msg`. Complies with the notice |
-| `malum-video/mpp-macos.patch` | Apache-2.0 or MIT | Complies; to be used under MIT |
+| Rockchip's MPP, which `malum-video/build_mpp.sh` fetches, and `mpp-macos.patch` for it | Apache-2.0; about half of the files also MIT | The patch changes one file that is Apache-2.0 only (`h264d_init.c`). Free, but not MIT: a question for Cam396, as it stays outside and is fetched |
 | `malum-video/vt_decoder_spi.h` | BSD-2-Clause | From WebKit. Complies |
-| `malum-usb2/`, `malum-kext/usb2_uapi.h` | BSD-2-Clause-Patent | This port's own code, written after the EHCI and OHCI specifications. It can simply become MIT, if its owner wants that |
 | `boards/rk3588-common/u-boot/*.patch` | GPL-2.0-only | Patches for U-Boot, which may stay GPL as long as they stay apart |
 | `malum-metal/rwa/patches/`, `drm-mali/mesa-patches/` | MIT | For Mesa and HakiOS' shader reader. Complies |
 
 ## 4. MIT, this port's own
 
-Everything else: starting the kernel (`boards/rk3588-common/`, `bringup/`, `malum-xlate/`), the display's side towards macOS (`iomfb_rk3588.cpp`, `accel_*`), Apple's
+The owner's rule (28 December 2026): what is this port's own is MIT. That is everything else: starting the kernel (`boards/rk3588-common/`, `bringup/`, `malum-xlate/`), the display's side towards macOS (`iomfb_rk3588.cpp`, `accel_*`), Apple's
 USB stack on these controllers, the cores, the clock at the start, the instructions that this processor lacks, `malum_gpud` and WindowServer's plug-in, the video
-plug-in, and the tests of all of these. Addresses and interrupts of devices are from Linux' device trees, which are "GPL-2.0+ or MIT". The SD card's driver is Sven
+plug-in, and the tests of all of these. The driver for the USB 2 ports (`malum-usb2/`, `usb2_uapi.h`) was under BSD-2-Clause-Patent until then; no other
+driver for EHCI or OHCI served as its source. Addresses and interrupts of devices are from Linux' device trees, which are "GPL-2.0+ or MIT". The SD card's driver is Sven
 Guenther's, MIT.
 
 ## What follows from it
