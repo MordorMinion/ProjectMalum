@@ -7,7 +7,7 @@ DeviceTree.vma2macosap.bin of macOS 27.2.1 (26B131). The physical layout is Malu
 the EL2 stub hard-codes it; only the memory size differs: on the RK3588 the DRAM below 4 GiB ends at
 0xf0000000, where the peripheral window starts, so Malum's default size would run into MMIO.
 
-Addresses are from the RK3588 TRM and Linux rk3588-base.dtsi, as summarised in
+Addresses are from Linux' rk3588-base.dtsi (GPL-2.0+ or MIT), as summarised in
 docs/rk3588/M-1-unixnu-evaluation.md. The firmware's reserved memory (bringup/hello-el2 prints it) is passed
 with --reserved and must not overlap what Malum loads or the kernel manages.
 """

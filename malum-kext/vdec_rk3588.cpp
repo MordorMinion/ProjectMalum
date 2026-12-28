@@ -2,7 +2,8 @@
  * mean is the program's business (Rockchip's MPP, Apache-2.0). It can only reach its own buffers: every address in them goes
  * through the IOMMU.
  *
- * Addresses, clocks and bits: RK3588 TRM, and the device tree and register names of Linux and of Rockchip's kernel. */
+ * Power, clocks and resets: Linux, pm-domains.c, clk-rk3588.c, rst-rk3588.c (GPL-2.0; docs/rk3588/licensing.md). The core's registers:
+ * Rockchip's kernel, mpp_rkvdec2.c (GPL-2.0+ or MIT, used under MIT). */
 
 #include "vdec_rk3588.hpp"
 #include "irq_kernel.hpp"

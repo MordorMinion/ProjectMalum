@@ -2,8 +2,8 @@
 #pragma once
 #include <stdint.h>
 
-/* The clock chip HYM8563, a PCF8563 by another maker: seconds to years as decimal digits, in UTC as Linux keeps it. Registers:
- * the PCF8563's data sheet. */
+/* The clock chip HYM8563, a PCF8563 by another maker: seconds to years as decimal digits, in UTC as Linux keeps it. The registers
+ * are those of the PCF8563, not compared with its data sheet yet (docs/rk3588/licensing.md). */
 namespace malum::rtc {
 
 /* Days since 1970 of a date from 2000 to 2099, where every fourth year has a 29 February. */

@@ -1,5 +1,6 @@
 #pragma once
-/* The registers of Rockchip's IOMMU, as the video decoder and the display controller have it. Its tables: vdec_mmu.hpp. */
+/* The registers of Rockchip's IOMMU, as the video decoder and the display controller have it. Its tables: vdec_mmu.hpp.
+ * Registers and the order of the steps: Linux, rockchip-iommu.c (GPL-2.0; docs/rk3588/licensing.md). */
 
 #include "malum_platform.hpp"
 

@@ -1,6 +1,7 @@
 #pragma once
 /* Page tables of Rockchip's IOMMU version 2, which the video decoder and the display controller have: two levels of 1024 words, for
- * 32 bits of address and 40 of memory. Without I/O, so that tests/vdec_mmu_driver.cpp can run it. */
+ * 32 bits of address and 40 of memory. Without I/O, so that tests/vdec_mmu_driver.cpp can run it.
+ * Format of the entries: Linux, rockchip-iommu.c (GPL-2.0; docs/rk3588/licensing.md). */
 
 #include <stddef.h>
 #include <stdint.h>

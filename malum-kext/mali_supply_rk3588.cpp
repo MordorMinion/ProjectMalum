@@ -1,4 +1,5 @@
-/* Clock and power domain of the RK3588's GPU. Sequence: see mali_rk3588.cpp. */
+/* Clock and power domain of the RK3588's GPU. Sequence: see mali_rk3588.cpp, whose source names Rockchip's
+ * pm_domains.c for this part (GPL-2.0; docs/rk3588/licensing.md). */
 
 #include "mali_rk3588.hpp"
 #include "malum_platform.hpp"

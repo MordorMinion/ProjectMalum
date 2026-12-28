@@ -8,7 +8,7 @@
  * (Rd, 5.1 kOhm) pulls it down. Which of the two pins that is tells how the plug is turned. The 5 V may only be there while a
  * device is. No power delivery messages are sent, so a device gets 5 V and what USB allows it to take.
  *
- * Registers: onsemi's FUSB302B data sheet. Times: USB Type-C specification 2.x, 4.11.2 (tCCDebounce 100 to 200 ms). */
+ * Registers: onsemi's FUSB302B, not compared with its data sheet yet (docs/rk3588/licensing.md). Times: USB Type-C specification 2.x, 4.11.2 (tCCDebounce 100 to 200 ms). */
 namespace malum::usb_c {
 
 constexpr uint8_t kAddress = 0x22u;

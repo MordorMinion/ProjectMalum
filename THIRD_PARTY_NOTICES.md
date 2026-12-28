@@ -104,6 +104,21 @@ and both projects' MIT notices.
 `malum-kext/dwmmc_rk3588.cpp`, `malum-kext/dwmmc_proto.hpp` and `tests/dwmmc_proto_driver.cpp` come from Sven Guenther's port of this project
 to the Radxa ROCK 5B ([0x6e3078/ProjectMalum](https://github.com/0x6e3078/ProjectMalum), commit `9a80710`), under this project's MIT license.
 
+## Linux and TF-A in the RK3588's drivers
+
+Of files that are "GPL-2.0 or MIT", used under MIT:
+
+- Panthor ([notice](malum-kext/rk3588-notices.txt)): what the Mali's firmware and driver share, page tables, tiler heaps and the order of groups, in
+  `malum-kext/mali_*`, partly by way of Ken-u's driver (below)
+- `rockchip_drm_vop2.c` ([notice](malum-kext/rk3588-notices.txt)): the calculation in `malum-kext/vop_scale.hpp`
+- Rockchip's `mpp_rkvdec2.c` ([notice](malum-kext/rk3588-notices.txt)): the registers of the decoder's core in `malum-kext/vdec_rk3588.cpp`
+
+`malum-kext/scmi_rk3588.hpp` follows TF-A's `drivers/scmi-msg`, copyright Arm Limited and Contributors and Linaro Limited, under the
+[BSD-3-Clause license](malum-xlate/rpi5/tf-a.txt).
+
+Some drivers have values and steps from files that are GPL-2.0 only. They are listed in [licensing.md](docs/rk3588/licensing.md), and are to be
+written anew before anything of them goes into ProjectMalum.
+
 ## Rockchip MPP (fetched) and WebKit's declarations
 
 [`malum-video/build_mpp.sh`](malum-video/build_mpp.sh) fetches Rockchip's
@@ -217,7 +232,7 @@ so anyone who shares one must follow those terms.
    - License: MIT License (Copyright Broadcom / Intel / Mesa contributors).
    - Generated V3D 7.1 CLE packet packing headers (`v3d_packet_v71_pack.h`, `v3d_packet_helpers.h`) and offline QPU shader generation (`malum-metal/shaders/compile.cpp`, `malum-air2v3d`) use Mesa's MIT-licensed Broadcom V3D 7.1 compiler and CLE definitions.
 
-7. **Ken-u/Mali and Ken-u/MaliMetal (`malum-kext/mali_rk3588.cpp`, `mali_supply_rk3588.cpp`, `mali_uapi.h`; `malum-metal/drm-mali/malum_drm_mali.c`, `mali_selftest.c`)**
+7. **Ken-u/Mali and Ken-u/MaliMetal (`malum-kext/mali_rk3588.cpp` and the files split off from it, `mali_memory.*`, `mali_pool.*`, `mali_service.cpp`, `mali_state.hpp`, `mali_regs.hpp`, `mali_supply_rk3588.cpp`, `mali_uapi.h`; `malum-metal/drm-mali/malum_drm_mali.c`, `mali_selftest.c`)**
    - Upstream repositories: `https://github.com/Ken-u/Mali`, `https://github.com/Ken-u/MaliMetal`
    - Ported from `Mali.cpp` and `mali_uapi.h` of Mali at commit `7167b67`: the power-up, firmware, page table and command stream sequences, the interface and the self-test programs. `malum_drm_mali.c` is derived from `darwin-drm/drm_darwin.c` of MaliMetal at commit `ed4d549`.
    - License: `BSD-2-Clause-Patent`:

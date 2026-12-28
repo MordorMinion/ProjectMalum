@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 /* The clock chip of RK3588 boards (see rtc_rk3588.hpp). The pins and the controller are those of the boards' device trees:
- * i2c6m0, GPIO 0 D0 and C7. Without a battery at the board's connector the chip knows the time only while the board has power. */
+ * i2c6m0, GPIO 0 D0 and C7. Without a battery at the board's connector the chip knows the time only while the board has power.
+ * The clocks' gates: Linux, clk-rk3588.c (GPL-2.0; docs/rk3588/licensing.md). */
 
 #include "rtc_rk3588.hpp"
 #include "i2c_rk3588.hpp"

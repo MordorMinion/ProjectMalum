@@ -16,7 +16,7 @@ namespace malum::usb2 {
 namespace {
 
 constexpr uint32_t kServiceSize = 0x180u, kClientSize = 0x200u;
-/* RK3588 TRM, USB2HOST_0 and _1 */
+/* EHCI and OHCI of the two ports; Linux, rk3588-base.dtsi (GPL-2.0+ or MIT) */
 constexpr uint64_t kRegisters[2u * USB2_PORTS] = {0xfc800000u, 0xfc840000u, 0xfc880000u, 0xfc8c0000u};
 
 CustomMetaClass g_service_meta{}, g_client_meta{};

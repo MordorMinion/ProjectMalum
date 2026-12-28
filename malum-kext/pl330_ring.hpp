@@ -2,7 +2,8 @@
 #pragma once
 /* A program for Arm's PL330 DMA controller (DDI 0424) that feeds a peripheral's FIFO from a ring in memory without end, or
  * the ring from the FIFO,
- * and the few numbers of Rockchip's clocks that go with it. Pure code, tested by tests/pl330_ring_driver.cpp. */
+ * and the few numbers of Rockchip's clocks that go with it. Pure code, tested by tests/pl330_ring_driver.cpp.
+ * Written with Linux' pl330.c and clk-pll.c at hand (GPL-2.0), not compared with the manual yet (docs/rk3588/licensing.md). */
 
 #include <stdint.h>
 

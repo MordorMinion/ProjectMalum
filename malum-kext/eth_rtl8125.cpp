@@ -5,7 +5,9 @@
  * empties the receive ring; without it, or when it gets lost, the thread looks by itself. PCIe DMA is not coherent on the
  * RK3588, so the descriptor rings are uncached, and every frame is copied between an mbuf and a fixed DMA buffer: the chip
  * wants 8-byte aligned buffers, XNU a 4-byte aligned IP header. The chip does the checksums.
- */
+ *
+ * Registers, descriptors and the order of the chip's start: U-Boot's rtl8169.c, Linux v6.18, r8169_main.c and
+ * pcie-dw-rockchip.c (GPL-2.0; docs/rk3588/licensing.md). */
 
 #include "eth_rtl8125.hpp"
 #include "eth_checksum.hpp"
