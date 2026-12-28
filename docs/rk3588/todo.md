@@ -29,11 +29,11 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
       `LDAPUR`, `STLUR`, `EOR3` and `BCAX` are done ([README](../../malum-xlate/README.md)). Not counted: LibreOffice, video, compiling, copying
       large files, pages with much JavaScript. Spotlight's `corespotlightd` uses `SHA512H` and others of that kind for its index.
 - [ ] **The Witcher 2 (arm64, OpenGL) from Steam** starts, plays its videos, looks right and can be played, with medium settings. Menu 57 to 59
-      pictures a second, the first view of the tutorial 18.6 at 1280x720:
+      pictures a second, the first view of the tutorial 18.9 at 1280x720:
   - [ ] **The GPU sets the pace.** A recording of one picture at 1280x720 has 69 passes: with a wait after each, 12.4 ms of the processor and 55.6 of the GPU
         (65 before colour buffers were compressed). 14 of them are the scene, 794 draws with 675,000 vertices and four targets, 5.6 the lights, 3.6
         what is transparent, 3.0 the shadows, 2.7 a count of brightness in 21,600 points. Nothing sticks out any more. The R32F picture of
-        the depth is not compressed, as Mesa has no such format; 1920x1080 has not been measured since
+        the depth is not compressed, as Mesa has no such format. 1920x1080 has 9.2 pictures a second, for 2.25 times the pixels
   - [ ] OpenGL's thread waits for handlers in `-commit` for 16 % of the time, which leaves the GPU without work now and then
   - [ ] Sound, and a longer game. Metal's HUD does not appear, as the game draws with OpenGL: the kernel's count of new surfaces tells the rate
 - [ ] **Other games made for Apple silicon, from Steam,** that its data marks `macosapplesilicon`: Total War: ATTILA, Potion Explosion.
@@ -51,7 +51,6 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
       saves the UEFI's 10 s and is the way for boards that have nothing there.
 - [x] **macOS's picture directly on the display,** without the kernel's copy of it (27 December, [performance.md](performance.md)). Left:
   - [ ] The main project's displays have the same copy. What of this is of use there: WindowServer's two switches
-  - [ ] `malum_gpud` needs 14 to 18 percent of a core for a moving window instead of 10 to 13, now that WindowServer takes the display for a real one
   - [ ] The pointer as a layer of the display controller: 0.1 ms less for each picture
 - [ ] **A check of what the desktop looks like** after each change of the GPU driver: login window, Dock and widgets against a picture that
       was right. The clock and the widgets' text were missing for three commits while all tests passed.
