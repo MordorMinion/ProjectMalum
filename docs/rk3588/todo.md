@@ -17,6 +17,8 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
   - [ ] Its order for the RK3588 is small parts: interrupts and serial output, then a disk, then network and USB, then HDMI, the GPU last. Cam396 and
         kuudori agreed in #57 that this port does the first two, and that the Orange Pi 5 Plus is its board
     - [x] Part 1, [#72](https://github.com/Cam396/ProjectMalum/pull/72) (28 December): kernel, serial console and interrupts, run on the board
+          Cam396 made it the shared base for all RK3588 boards on 29 December (in #74). Their order: #72, #73 (0x6e3078's hooks in `core/`), the ROCK 5B as a small
+          board on top of #72, more cores, RAM above 4 GiB, 0x6e3078's SD driver. When #73 is in and has run on a board, its console and timer replace #72's
     - [ ] Before part 2: `klog()`'s part for numbers in `core/`, [#75](https://github.com/Cam396/ProjectMalum/pull/75)
     - [ ] Before part 2: the NVMe driver without the Pi's chip in `core/`, [#76](https://github.com/Cam396/ProjectMalum/pull/76). The code is only moved,
           and 92 of its 94 functions are the same
