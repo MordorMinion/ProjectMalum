@@ -202,7 +202,6 @@ one), clock chip, SD slot, first HDMI output, power chip RK806 with the GPU's su
 - [ ] The SD card: writing (`malum_sd_rw=1`, not tried), cards put in or pulled out while macOS runs, DMA (reading keeps one core busy), UHS speeds
 - [ ] eMMC, Wi-Fi in the M.2 slot for it, the 40-pin header, speaker, infrared, power button, LED
 - [ ] The NPU, and the chip's encoders for H.264 and HEVC
-- [ ] Video: Safari refuses HEVC of level 5.1 (3840x2160 at 60); macOS has to hear that the decoder can do it
 - [ ] Video: use the decoder's second core ([limits](../../malum-video/README.md#limits))
 - [ ] More than 340 MHz of pixel clock: 4K at 60 Hz
 - [ ] `install.sh` leaves out [malum_usb2d](../../malum-usb2/README.md), which the USB 2 ports need
