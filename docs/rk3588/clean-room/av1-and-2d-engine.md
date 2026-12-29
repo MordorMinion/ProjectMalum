@@ -4,7 +4,7 @@ For a writer who has not seen the code that this replaces. Read [README.md](READ
 
 **Written by** Claude (Anthropic), the assistant that wrote the old version and has read Linux's `pm-domains.c`, `clk-rk3588.c` and `rst-rk3588.c`. What is below comes
 from the manual, with its page, from measurements on an Orange Pi 5 Plus, marked **[M]**, or is a wish of the software around it, marked **[S]**.
-Nothing is here because one of those drivers does it that way.
+Nothing is here because one of those drivers does it that way. Where the describer knew a fact from somewhere else before it was measured, it says so.
 
 **Why it is rewritten:** the old version has its registers from the manual, but its order of steps from an older file of the same author, and that one had it from GPL drivers.
 
@@ -52,8 +52,8 @@ and nobody else does before `on()` has returned null.
 Wishes and measurements:
 
 - **[S]** Switch on only the domains that the part needs. Others that are on stay on, and are not reset
-- **[S]** Speeds: AV1's `aclk` at 396 MHz, its `pclk` from the 200 MHz source; RGA3_0's core clock at 750 MHz. **[M]** That has run on the board, with its supplies, since 29 December
-- **[M]** The boot loader leaves GPLL at 1188 MHz and CPLL at 1500. The code does not change or check them
+- **[S]** Speeds: AV1's `aclk` at 396 MHz, its `pclk` from the 200 MHz source; RGA3_0's core clock at 750 MHz. That is what the registers have after a reset ([R] pp. 90, 108). **[M]** It has run on the board, with its supplies, since 29 December
+- **[M]** The boot loader leaves GPLL at 1188 MHz and CPLL at 1500, read from their registers ([R] pp. 54-57, 359). Known before from U-Boot's clock header (GPL-2.0+). The code does not change or check them
 - **[S]** `CRU_CLKSEL_CON100`, `CRU_GATE_CON45` and `CRU_SOFTRST_CON45` have other parts' bits as well (RGA2, IEP, JPEG). Leave those as they are
 - **[S]** Other code may change other bits of the same registers at the same time: the other decoder has a job, or a restart of its own, while one of these two restarts. The upper half of these registers says
   which of the lower bits a write changes. Nobody calls two functions for the same part at once
