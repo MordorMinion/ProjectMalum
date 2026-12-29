@@ -130,12 +130,13 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
         one task for each part
     - [x] The video decoder: [written, tried and compared](clean-room/video-decoder.md) (29 December)
     - [x] The AV1 decoder and the 2D engine: [written, tried and compared](clean-room/av1-and-2d-engine.md) (29 December)
-    - [ ] HDMI sound: [task](clean-room/sound.md) written, waits for the owner to start a writer (29 December)
+    - [ ] HDMI sound: [task](clean-room/sound.md) written, and delivered by the writer. It works on the board (all three rates, 4.5 minutes under load, the monitor replugged) but for one
+          read of a register that can only be written, which stops the kernel. The writer changes that (29 December)
     - [ ] Tasks to be written: the headphone jack, power-off, USB-C. Others write new ones for the main project: kuudori the GPU's power, HDMI and the clock chip, 0x6e3078 the network
           ([#98](https://github.com/Cam396/ProjectMalum/pull/98), the same chip as here) and the fan
   - [ ] **The video decoder for the main project,** as Cam396 said in #57 on 29 December: MPP may be fetched as Mesa is, if its licence text and notices get next to the plug-in on the disk and into `THIRD_PARTY_NOTICES.md`.
         Needs there first: RAM above 4 GiB and more cores on the Orange Pi 5 Plus, and the display. The owner keeps the clean-room session's log
-    - [ ] Part 1, power, clocks and memory unit with the clean-room notes: [#113](https://github.com/Cam396/ProjectMalum/pull/113) (29 December)
+    - [x] Part 1, power, clocks and memory unit with the clean-room notes: [#113](https://github.com/Cam396/ProjectMalum/pull/113), merged on 29 December
     - [ ] Part 2, the driver that starts the jobs: H.264, HEVC and VP9. Its parts without macOS are ready and tested here (`rk3588_vdec_jobs.hpp`, `rk3588_vdec_space.hpp`). AV1 and the 2D engine
           can follow, as their power is clean-room now too. **Needs an accelerator service
           in `main`:** macOS decodes in a process whose sandbox opens nothing else. That is in kuudori's GPU driver
@@ -148,7 +149,7 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
   - [ ] **Mali graphics.** [Compared with kuudori's](mali-comparison.md) (29 December): theirs is the base for the main project, and kuudori does the GPU's kernel driver and HDMI there. Left for this port:
     - [ ] Offer the changes to Mesa that both need (0015, 0010, 0018, 0014, 0008), when kuudori's part is in
     - [ ] Compare the two schedulers on a board: one client's fault, two programs at once, WindowServer beside a game
-    - [ ] Take this fork over to that driver when it can do what the one here can
+    - [ ] **Bring that driver to the level of the one here, for games and the desktop, and take this fork over to it.** The owner's wish of 29 December. [The plan](graphics-plan.md)
   - Fine: datasheets and the TRM, own measurements, code under MIT or BSD with its notice, and Linux files that are "GPL-2.0 or MIT", as
     some of Panthor's, under MIT. Patches for U-Boot can stay GPL, apart, if nothing of them gets into Malum's own code
   - Not fine: code, tables or sequences of steps copied or translated from GPL drivers of Linux or U-Boot, whatever the header says
