@@ -17,11 +17,13 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
   - [ ] Its order for the RK3588 is small parts: interrupts and serial output, then a disk, then network and USB, then HDMI, the GPU last. Cam396 and
         kuudori agreed in #57 that this port does the first two, and that the Orange Pi 5 Plus is its board
     - [x] Part 1, [#72](https://github.com/Cam396/ProjectMalum/pull/72) (28 December): kernel, serial console and interrupts, run on the board
-    - [ ] Before part 2: `klog()`'s part for numbers in `core/`, on `general/log-helper-in-core`. Cam396 asked for the pull request in #72
-    - [ ] Before part 2: the NVMe driver without the Pi's chip in `core/`, on `general/nvme-core`. Agreed in #72. The code is only moved, and 92 of its 94
-          functions are the same
-    - [ ] Before part 2: barriers, locks, waits and the memory for DMA out of the Pi's `malum_platform.hpp`. The NVMe driver needs them on every chip
-    - [ ] Part 2: NVMe on the Orange Pi 5 Plus. What the driver in `core/` still has from the Pi: `kMaxDramPhys` (16 GiB), and the time the PCIe controller
+    - [ ] Before part 2: `klog()`'s part for numbers in `core/`, [#75](https://github.com/Cam396/ProjectMalum/pull/75)
+    - [ ] Before part 2: the NVMe driver without the Pi's chip in `core/`, [#76](https://github.com/Cam396/ProjectMalum/pull/76). The code is only moved,
+          and 92 of its 94 functions are the same
+    - [ ] Before part 2: barriers, locks, waits and the memory for DMA out of the Pi's `malum_platform.hpp`. Ready on
+          `general/platform-helpers`, on top of #76; to be offered when #75 and #76 are in. The Pi's kernel is the same with it
+    - [ ] Part 2: NVMe on the Orange Pi 5 Plus. A trial build links with 70 lines for the chip; the board also has to say which drive it starts from
+          (`boot_device.hpp`: two functions). Not run yet. What the driver in `core/` still has from the Pi: `kMaxDramPhys` (16 GiB), and the time the PCIe controller
           gets for the last writes
     - [ ] x86 programs on the A55 cores: they have 4 KiB pages, where `IC IVAU` of the kernel's address may miss (see the log of 29 December). Our shim has
           `IC IALLUIS`; not tried, as Rosetta is not installed on the board
