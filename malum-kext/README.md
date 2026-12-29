@@ -19,7 +19,7 @@ IOKit drivers for the Pi 5's BCM2712 and RP1 hardware. We build them as freestan
 | `hdmi_ddc.cpp` | The HDMI ports' control buses: EDID reads and SCDC writes, one transfer at a time. |
 | `fan_pi5.cpp`, `fan_control.hpp` | The fan (RP1 PWM1 channel 3 on GPIO45, 50 MHz crystal clock) and its policy: modes, curve, target temperature, stall and temperature-failure handling. |
 | `fan_rk3588.cpp`, `fan_rk3588.hpp` | The same policy for the fan of an RK3588 board (`malum_fan_pwm`): the hottest of the chip's seven sensors decides. The bootloader starts the PWM output and the sensors; the reset when the chip gets too hot stays as it was set there. These fans have no tachometer, so a fan that does not turn is not noticed. |
-| `vdec_rk3588.cpp`, `vdec_mmu.hpp`, `rockchip_iommu.hpp`, `vdec_uapi.h` | The RK3588's video decoder VDPU381: power, clocks, jobs, and an address space per program in its IOMMU. The registers of a job come from the program ([malum-video](../malum-video/README.md)). |
+| `vdec_rk3588.cpp`, `vdec_mmu.hpp`, `rk3588_iommu.hpp`, `rk3588_vdec_power.hpp`, `vdec_uapi.h` | The RK3588's video decoder VDPU381: power, clocks, jobs, and an address space per program in its IOMMU. The registers of a job come from the program ([malum-video](../malum-video/README.md)). |
 | `av1_rk3588.cpp/.hpp` | The RK3588's AV1 decoder VDPU981: power, clocks, jobs, its IOMMU. `vdec_rk3588.cpp` keeps its clients and their buffers |
 | `rga_rk3588.cpp/.hpp` | The first RGA3 core, a 2D engine of the RK3588, for the video decoder's programs: pictures with 10 bits, packed, to 16 bits for each. In the program's own address space |
 | `fair_lock.hpp`, `fair_lock_kernel.hpp` | A lock for work of some milliseconds: whoever came first is next |

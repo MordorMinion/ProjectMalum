@@ -14,11 +14,11 @@ Tables g_tables{g_words, 0x1'2340'0000u, {}};
 /* As the hardware walks: the memory address, 0 without a valid entry */
 template <class Entries = RockchipEntries> uint64_t walk(uint32_t directory, uint32_t va) {
     const uint32_t first = g_words[directory * kTableWords + (va >> 22)];
-    if ((first & 0xfu) != Entries::kTable) return 0u;
+    if ((first & 0xfu) != Entries::table(0u)) return 0u;
     const uint64_t table = Entries::address(first);
     if (table < g_tables.pa || table >= g_tables.pa + sizeof g_words || table % kPageBytes != 0u) return 0u;
     const uint32_t second = g_words[(table - g_tables.pa) / 4u + (va >> 12 & 0x3ffu)];
-    return (second & 7u) == Entries::kPage ? Entries::address(second) + (va & 0xfffu) : 0u;
+    return (second & 7u) == Entries::page(0u) ? Entries::address(second) + (va & 0xfffu) : 0u;
 }
 int fail(const char *what) {
     std::printf("FAIL %s\n", what);
@@ -28,13 +28,14 @@ int fail(const char *what) {
 } // namespace
 
 int main() {
-    for (const uint64_t pa : {uint64_t{0x0a000000}, uint64_t{0x3'fbff'f000}, uint64_t{0xff'ffff'f000}})
-        if (entry_address(entry_for(pa, 7u)) != pa) return fail("40 bits of address");
-    if (entry_for(0x12'3456'7000u, 1u) != 0x34567211u) return fail("where the upper bits go");
+    /* the words themselves: tests/rk3588_vdec_test.cpp */
+    if (mmu_map(g_tables, table_take(g_tables), 0u, 0x3'ffff'f000u, 0x2000u)) return fail("memory past 2^34");
+    mmu_free(g_tables, 0u);
     using Other = VeriSiliconEntries;
     for (const uint64_t pa : {uint64_t{0x0a000000}, uint64_t{0x3'fbff'f000}, uint64_t{0xff'ffff'f000}})
-        if (Other::address(Other::make(pa, 5u)) != pa) return fail("40 bits of address, VeriSilicon");
-    if (Other::make(0x12'3456'7000u, 5u) != 0x34567125u) return fail("where VeriSilicon's upper bits go");
+        if (Other::address(Other::page(pa)) != pa || Other::address(Other::table(pa)) != pa)
+            return fail("40 bits of address, VeriSilicon");
+    if (Other::page(0x12'3456'7000u) != 0x34567125u) return fail("where VeriSilicon's upper bits go");
     const uint32_t v = table_take(g_tables);
     if (!mmu_map<Other>(g_tables, v, 0x003ff000u, 0x3'0000'0000u, 0x2000u) ||
         walk<Other>(v, 0x003ff000u) != 0x3'0000'0000u || walk<Other>(v, 0x00400004u) != 0x3'0000'1004u ||

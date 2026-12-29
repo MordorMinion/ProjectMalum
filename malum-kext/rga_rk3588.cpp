@@ -3,7 +3,8 @@
 #include "rga_rk3588.hpp"
 #include "irq_kernel.hpp"
 #include "malum_platform.hpp"
-#include "rockchip_iommu.hpp"
+#include "rk3588_env.hpp"
+#include "rk3588_iommu.hpp"
 #include "vma2_kpi.hpp"
 
 namespace malum::rga {
@@ -87,11 +88,12 @@ bool start() noexcept {
     return true;
 }
 
-bool unpack(uint32_t directory, const Picture &from, const Picture &to, uint32_t width,
+bool unpack(uint64_t directory, const Picture &from, const Picture &to, uint32_t width,
             uint32_t height) noexcept {
     if (!g_alive || !possible(from, to, width, height)) return false;
-    if (!iommu::start(g_regs, kMmu, directory)) {
-        klog("[MALUM-RGA] the IOMMU does not answer: 0x%x\n", g_regs.rd32(kMmu + iommu::kStatus));
+    KernelEnv env;
+    if (!iommu::start(g_regs, kMmu, directory, env)) {
+        klog("[MALUM-RGA] the IOMMU does not answer: 0x%x\n", g_regs.rd32(kMmu + iommu::reg::status));
         reset();
         return false;
     }
@@ -133,8 +135,12 @@ bool unpack(uint32_t directory, const Picture &from, const Picture &to, uint32_t
     static uint32_t told;
     if (told < 20u) {
         ++told;
-        klog("[MALUM-RGA] a picture of %ux%u failed: events 0x%x, IOMMU 0x%x at 0x%x\n", width, height, ended,
-             g_regs.rd32(kMmu + iommu::kRaw), g_regs.rd32(kMmu + iommu::kFault));
+        const iommu::Fault fault = iommu::take_fault(g_regs, kMmu);
+        klog("[MALUM-RGA] a picture of %ux%u failed: events 0x%x, %s 0x%x\n", width, height, ended,
+             fault.page  ? "no page at"
+             : fault.bus ? "a bus error of the IOMMU"
+                         : "IOMMU fine",
+             fault.address);
     }
     reset();
     return false;

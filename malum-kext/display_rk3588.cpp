@@ -16,7 +16,8 @@
 #include "hdmi_rk3588.hpp"
 #include "iomfb_rk3588.hpp"
 #include "malum_platform.hpp"
-#include "rockchip_iommu.hpp"
+#include "rk3588_env.hpp"
+#include "rk3588_iommu.hpp"
 #include "vdec_mmu.hpp"
 #include "vma2_kpi.hpp"
 #include "vop_scale.hpp"
@@ -118,13 +119,12 @@ bool resize(uint32_t width, uint32_t height, uint32_t &stride) noexcept {
 void report_faults() noexcept {
     static uint32_t reports = 0u;
     for (uint32_t at : kIommu) {
-        const uint32_t raw = g_vop.rd32(at + iommu::kRaw);
-        if (raw == 0u) continue;
-        g_vop.wr32(at + iommu::kClear, raw);
+        const iommu::Fault fault = iommu::take_fault(g_vop, at);
+        if (!fault.page && !fault.bus) continue;
         if (reports >= 8u) continue;
         ++reports;
-        klog("[MALUM-RKDISP] IOMMU 0x%x: 0x%x at 0x%x, status 0x%x\n", at, raw,
-             g_vop.rd32(at + iommu::kFault), g_vop.rd32(at + iommu::kStatus));
+        klog("[MALUM-RKDISP] IOMMU 0x%x: %s at 0x%x, status 0x%x\n", at,
+             fault.page ? "no page" : "a bus error", fault.address, g_vop.rd32(at + iommu::reg::status));
     }
 }
 
@@ -179,11 +179,11 @@ bool start_iommu(uint64_t shown, uint64_t shown_bytes, uint64_t frames_bytes) no
         !vdec::mmu_map(*g_tables, g_directory, g_base, g_base, frames_bytes))
         return false;
     platform::dsb_sy();
-    const uint32_t entry =
-        vdec::entry_for(g_tables->pa + uint64_t{g_directory} * vdec::kPageBytes, vdec::kValid);
+    const uint64_t table = g_tables->pa + uint64_t{g_directory} * vdec::kPageBytes;
+    KernelEnv env;
     for (uint32_t at : kIommu)
-        if (!iommu::start(g_vop, at, entry)) {
-            klog("[MALUM-RKDISP] no IOMMU at 0x%x: status 0x%x\n", at, g_vop.rd32(at + iommu::kStatus));
+        if (!iommu::start(g_vop, at, table, env)) {
+            klog("[MALUM-RKDISP] no IOMMU at 0x%x: status 0x%x\n", at, g_vop.rd32(at + iommu::reg::status));
             return false;
         }
     return true;
@@ -198,7 +198,7 @@ bool pages(uint32_t index, uint32_t offset, uint64_t pa, uint32_t size) noexcept
 void pages_set() noexcept {
     platform::dsb_sy();
     for (uint32_t at : kIommu)
-        iommu::zap(g_vop, at);
+        iommu::forget(g_vop, at);
 }
 
 /* The monitor's name, size and colours for macOS */

@@ -2,8 +2,8 @@
  * mean is the program's business (Rockchip's MPP, Apache-2.0). It can only reach its own buffers: every address in them goes
  * through the IOMMU.
  *
- * Power, clocks and resets: Linux, pm-domains.c, clk-rk3588.c, rst-rk3588.c (GPL-2.0; docs/rk3588/licensing.md). The core's registers:
- * Rockchip's kernel, mpp_rkvdec2.c (GPL-2.0+ or MIT, used under MIT). */
+ * Power, clocks, resets and the IOMMU: rk3588_vdec_power.hpp and rk3588_iommu.hpp, a clean-room version
+ * (docs/rk3588/clean-room/video-decoder.md). The core's registers: Rockchip's kernel, mpp_rkvdec2.c (GPL-2.0+ or MIT, used under MIT). */
 
 #include "vdec_rk3588.hpp"
 #include "av1_rk3588.hpp"
@@ -12,7 +12,9 @@
 #include "malum_platform.hpp"
 #include "mali_surface.hpp"
 #include "rga_rk3588.hpp"
-#include "rockchip_iommu.hpp"
+#include "rk3588_env.hpp"
+#include "rk3588_iommu.hpp"
+#include "rk3588_vdec_power.hpp"
 #include "vdec_mmu.hpp"
 #include "vdec_uapi.h"
 #include "vma2_kpi.hpp"
@@ -25,23 +27,8 @@ using mali::Surface;
 using platform::dsb_sy;
 using platform::wait_us_until;
 
-constexpr uint64_t kPmuPhys = 0xfd8d8000u, kCruPhys = 0xfd7c0000u, kCorePhys = 0xfdc38000u;
-/* PMU. The decoder's domain is inside of two others, "vcodec" and "vdpu". The upper half-word enables the write. */
-constexpr uint32_t kPmuIdleReq = 0x10cu, kPmuIdleAck = 0x118u, kPmuIdle = 0x120u, kPmuGate = 0x14cu;
-constexpr uint32_t kPmuStatus = 0x180u, kPmuRepair = 0x290u;
-struct Domain {
-    const char *name;
-    uint32_t gate, off, on,
-        idle; /* bits: `off` of kPmuStatus or `on` of kPmuRepair tells, `idle` of the bus requests */
-};
-constexpr Domain kDomains[] = {{"vcodec", 1u << 2, 1u << 2, 0u, 0u},
-                               {"vdpu", 1u << 10, 0u, 1u << 9, 1u << 8},
-                               {"rkvdec0", 1u << 8, 0u, 1u << 7, 1u << 6}};
-/* CRU. GPLL runs at 1188 MHz, CPLL at 1500. */
-constexpr uint32_t kSel89 = 0x464u, kSel90 = 0x468u, kSel91 = 0x46cu, kSel98 = 0x488u, kGate40 = 0x8a0u,
-                   kGate44 = 0x8b0u, kReset40 = 0xaa0u;
-constexpr uint32_t kCoreResets = 0x3f8u; /* bits 3 to 9: both buses, their interfaces and the three cores */
-constexpr uint32_t kCoreMhz = 594u;
+constexpr uint64_t kPmuPhys = 0xfd8d0000u, kCruPhys = 0xfd7c0000u, kCorePhys = 0xfdc38000u;
+constexpr uint32_t kCoreMhz = 594u; /* for who asks: rk3588_vdec_power.hpp sets it */
 /* The core: registers, its caches, two IOMMUs. */
 constexpr uint32_t kRegs = 0x100u, kStatus = kRegs + VDEC_STATUS * 4u;
 constexpr uint32_t kCacheClear[] = {0x610u, 0x650u, 0x690u}, kCacheMode[] = {0x61cu, 0x65cu, 0x69cu};
@@ -74,6 +61,7 @@ struct State {
     Buffer buffer[kBuffers];
     uint32_t directory; /* 1 + the one the IOMMUs have */
     bool powered;
+    bool broken; /* restart() failed: the old job may still write, and only restart() may be tried again */
 };
 
 MmioRegion g_core{}, g_pmu{}, g_cru{}, g_av1_tables{};
@@ -121,37 +109,29 @@ void on_interrupt(OSObject *, void *, IOService *, int) noexcept {
     g_interrupt.signal();
 }
 
-bool domain_on(const Domain &domain) noexcept {
-    const auto is_on = [&] {
-        return domain.off != 0u ? (g_pmu.rd32(kPmuStatus) & domain.off) == 0u
-                                : (g_pmu.rd32(kPmuRepair) & domain.on) != 0u;
-    };
-    if (!is_on()) g_pmu.wr32(kPmuGate, domain.gate << 16);
-    bool ok = wait_us_until(10000u, 10u, is_on);
-    if (ok && domain.idle != 0u) {
-        g_pmu.wr32(kPmuIdleReq, domain.idle << 16);
-        /* Reading a register while the bus is still idle would hang the CPU. */
-        ok = wait_us_until(10000u, 10u, [&] {
-            return ((g_pmu.rd32(kPmuIdleAck) | g_pmu.rd32(kPmuIdle)) & domain.idle) == 0u;
-        });
-    }
-    if (!ok)
-        klog("[MALUM-VDEC] no power for %s: gates 0x%x, off 0x%x, on 0x%x, idle 0x%x\n", domain.name,
-             g_pmu.rd32(kPmuGate), g_pmu.rd32(kPmuStatus), g_pmu.rd32(kPmuRepair), g_pmu.rd32(kPmuIdle));
-    return ok;
+/* After a job that went wrong nothing of it may write any more, and the next has to work. If that fails, the memory of all programs stays
+ * where it is (keep_all()), and each new job tries again. */
+void reset() noexcept {
+    const ScopedMask mask;
+    __atomic_store_n(&g_alive, false, __ATOMIC_RELEASE);
+    KernelEnv env;
+    const char *what = vdec_power::restart(g_pmu, g_cru, env);
+    if (what) klog("[MALUM-VDEC] no restart: %s\n", what);
+    g->directory = 0u;
+    g->broken = what != nullptr;
+    g->powered = what == nullptr;
+    if (g->powered) g_core.wr32(kStatus, 0u);
+    __atomic_store_n(&g_alive, g->powered, __ATOMIC_RELEASE);
 }
 
 bool power_on() noexcept {
-    if (g->powered) return true;
-    /* the buses' clocks from CPLL / 2 = 750 MHz, the bitstream units and the core from GPLL / 2 = 594 */
-    g_cru.wr32(kSel98, 0x0600u << 16 | 0x007fu << 16 | 1u << 5 | 1u);
-    g_cru.wr32(kSel89, 0xffffu << 16 | 1u << 14 | 1u << 9 | 1u << 7 | 1u << 2);
-    g_cru.wr32(kSel90, 0x1fffu << 16 | 1u << 11 | 1u << 6 | 1u);
-    g_cru.wr32(kSel91, 0x003fu << 16 | 1u);
-    g_cru.wr32(kGate44, 0x00ffu << 16);
-    g_cru.wr32(kGate40, 0x03ffu << 16);
-    for (const Domain &domain : kDomains)
-        if (!domain_on(domain)) return false;
+    if (g->broken) reset();
+    if (g->powered || g->broken) return g->powered;
+    KernelEnv env;
+    if (const char *what = vdec_power::on(g_pmu, g_cru, env)) {
+        klog("[MALUM-VDEC] off: %s\n", what);
+        return false;
+    }
     g->powered = true;
     g_core.wr32(kStatus, 0u);
     __atomic_store_n(&g_alive, true, __ATOMIC_RELEASE);
@@ -163,37 +143,14 @@ bool power_on() noexcept {
     return true;
 }
 
-/* After a job that went wrong nothing of it may write any more, and the next has to work: the domain goes off, with its buses at rest
- * and all of it in reset, and on again. A reset alone left the core without an answer to any job. */
-void reset() noexcept {
-    const Domain &core = kDomains[2];
-    const ScopedMask mask;
-    __atomic_store_n(&g_alive, false, __ATOMIC_RELEASE);
-    g_pmu.wr32(kPmuIdleReq, core.idle << 16 | core.idle);
-    if (!wait_us_until(10000u, 10u,
-                       [&] { return (g_pmu.rd32(kPmuIdleAck) & g_pmu.rd32(kPmuIdle) & core.idle) != 0u; }))
-        klog("[MALUM-VDEC] the bus does not come to rest\n");
-    g_cru.wr32(kReset40, kCoreResets << 16 | kCoreResets);
-    g_pmu.wr32(kPmuGate, core.gate << 16 | core.gate);
-    (void)wait_us_until(10000u, 10u, [&] { return (g_pmu.rd32(kPmuRepair) & core.on) == 0u; });
-    udelay(10u);
-    g_pmu.wr32(kPmuGate, core.gate << 16);
-    (void)wait_us_until(10000u, 10u, [&] { return (g_pmu.rd32(kPmuRepair) & core.on) != 0u; });
-    g_cru.wr32(kReset40, kCoreResets << 16);
-    udelay(10u);
-    g->directory = 0u;
-    g->powered = domain_on(core);
-    if (g->powered) g_core.wr32(kStatus, 0u);
-    __atomic_store_n(&g_alive, g->powered, __ATOMIC_RELEASE);
-}
-
 bool mmu_use(uint32_t directory) noexcept {
     const bool same = g->directory == directory + 1u;
-    const uint32_t entry = entry_for(g->tables.pa + uint64_t{directory} * kPageBytes, kValid);
+    const uint64_t table = g->tables.pa + uint64_t{directory} * kPageBytes;
+    KernelEnv env;
     for (uint32_t mmu : kMmu) {
         if (same)
-            iommu::zap(g_core, mmu);
-        else if (!iommu::start(g_core, mmu, entry))
+            iommu::forget(g_core, mmu);
+        else if (!iommu::start(g_core, mmu, table, env))
             return false;
     }
     g->directory = directory + 1u;
@@ -278,10 +235,25 @@ IOReturn client_open(const void *owner) noexcept {
     return kIOReturnSuccess;
 }
 
+/* True: the decoder may still write to the memory of its last job, so none is given back. Else it is quiet now. */
+bool keep_all() noexcept {
+    if (g->broken) reset();
+    return g->broken;
+}
+
+const char g_kept = 0; /* owns what a program has left behind while keep_all() */
+
 void client_gone(const void *owner) noexcept {
     const ScopedAll all;
     Client *client = client_of(owner);
     if (!client) return;
+    if (keep_all()) {
+        for (Buffer &buffer : g->buffer)
+            if (buffer.owner == owner) buffer.owner = &g_kept;
+        client->owner = &g_kept;
+        klog("[MALUM-VDEC] the decoder does not stop: a program's buffers are kept\n");
+        return;
+    }
     for (Buffer &buffer : g->buffer)
         if (buffer.owner == owner) buffer_free(buffer, *client);
     /* the IOMMUs may still have its directory: the next job sets another */
@@ -334,8 +306,7 @@ IOReturn run(const void *owner, const vdec_job &job, vdec_result &result) noexce
     if (!power_on()) return kIOReturnNotReady;
     if (!mmu_use(client->directory)) {
         reset();
-        klog("[MALUM-VDEC] the IOMMU does not answer: 0x%x 0x%x\n", g_core.rd32(kMmu[0] + iommu::kStatus),
-             g_core.rd32(kMmu[1] + iommu::kStatus));
+        klog("[MALUM-VDEC] the IOMMU does not answer\n");
         return kIOReturnIOError;
     }
     for (uint32_t cache : kCacheMode)
@@ -359,10 +330,11 @@ IOReturn run(const void *owner, const vdec_job &job, vdec_result &result) noexce
     static uint32_t told;
     if (told < 40u) {
         ++told;
-        klog("[MALUM-VDEC] a job %s: status 0x%x, IOMMUs 0x%x at 0x%x, 0x%x at 0x%x\n",
-             done ? "failed" : "did not end", status, g_core.rd32(kMmu[0] + iommu::kRaw),
-             g_core.rd32(kMmu[0] + iommu::kFault), g_core.rd32(kMmu[1] + iommu::kRaw),
-             g_core.rd32(kMmu[1] + iommu::kFault));
+        klog("[MALUM-VDEC] a job %s: status 0x%x\n", done ? "failed" : "did not end", status);
+        for (uint32_t mmu : kMmu)
+            if (const iommu::Fault fault = iommu::take_fault(g_core, mmu); fault.page || fault.bus)
+                klog("[MALUM-VDEC] IOMMU 0x%x: %s at 0x%x\n", mmu, fault.page ? "no page" : "a bus error",
+                     fault.address);
     }
     reset();
     return done ? kIOReturnSuccess : kIOReturnIOError; /* the status tells of errors in the stream */
@@ -375,8 +347,8 @@ IOReturn unpack(const void *owner, const vdec_unpack &job) noexcept {
     const FairTurn lock(g_unpack_lock);
     const Client *client = client_of(owner);
     if (!client) return kIOReturnNotOpen;
-    const uint32_t entry = entry_for(g->tables.pa + uint64_t{client->directory} * kPageBytes, kValid);
-    return rga::unpack(entry, from, to, job.width, job.height) ? kIOReturnSuccess : kIOReturnUnsupported;
+    const uint64_t table = g->tables.pa + uint64_t{client->directory} * kPageBytes;
+    return rga::unpack(table, from, to, job.width, job.height) ? kIOReturnSuccess : kIOReturnUnsupported;
 }
 
 /* Tables in the AV1 decoder's form for all that the program has */
@@ -500,6 +472,7 @@ IOReturn client_method(void *self, uint32_t selector, IOExternalMethodArguments 
         Buffer *found = buffer_of(self, buffer.handle);
         const Client *client = client_of(self);
         if (!found || !client) return kIOReturnNotFound;
+        if (keep_all()) return kIOReturnBusy;
         buffer_free(*found, *client);
         return kIOReturnSuccess;
     }
@@ -565,7 +538,7 @@ bool start() noexcept {
     g_nap = kpi_IOLockAlloc();
     g = static_cast<State *>(kpi_IOMallocData(sizeof(State)));
     if (!g_lock.init() || !g_unpack_lock.init() || !g_av1_lock.init() || !g_nap || !g ||
-        !g_core.map(kCorePhys, 0x1000u) || !g_pmu.map(kPmuPhys, 0x400u) || !g_cru.map(kCruPhys, 0x1000u) ||
+        !g_core.map(kCorePhys, 0x1000u) || !g_pmu.map(kPmuPhys, 0x10000u) || !g_cru.map(kCruPhys, 0x1000u) ||
         !g_table_memory.alloc(kTables * kPageBytes, 0x4000u)) {
         klog("[MALUM-VDEC] no memory\n");
         return false;
