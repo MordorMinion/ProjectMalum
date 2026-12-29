@@ -1,4 +1,6 @@
-/* Power, clocks and resets: Rockchip's manual (RK3588 TRM V1.0, Part 1, CRU and PMU). Starting a job and its end: Rockchip's kernel,
+/* Registers of power, clocks and resets: Rockchip's manual (RK3588 TRM V1.0, Part 1, CRU and PMU). The order of steps in power_on() and
+ * reset() follows an older version of vdec_rk3588.cpp, which had it from GPL drivers, and is to be written anew
+ * (docs/rk3588/clean-room/av1-and-2d-engine.md). Starting a job and its end: Rockchip's kernel,
  * mpp_av1dec.c (GPL-2.0+ or MIT, used under MIT). The IOMMU: VeriSilicon's hantro_mmu.c (MIT or GPL, used under MIT;
  * docs/rk3588/licensing.md). */
 
@@ -15,7 +17,7 @@ using platform::dsb_sy;
 using platform::wait_us_until;
 
 constexpr uint64_t kPmuPhys = 0xfd8d8000u, kCruPhys = 0xfd7c0000u, kPhys = 0xfdc70000u;
-/* PD_AV1 is a domain of its own. The upper half-word enables the write. */
+/* PD_AV1 lies inside of PD_VDPU, which the other decoder has switched on before. The upper half-word enables the write. */
 constexpr uint32_t kPmuIdleReq = 0x10cu, kPmuIdleAck = 0x118u, kPmuIdle = 0x120u, kPmuGate = 0x14cu,
                    kPmuUp = 0x290u;
 constexpr uint32_t kIdleBit = 1u << 9, kGateBit = 1u << 12, kUpBit = 1u << 11;
