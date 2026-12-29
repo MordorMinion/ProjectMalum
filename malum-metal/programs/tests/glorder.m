@@ -1,7 +1,8 @@
 /* glorder: an OpenGL window whose every picture shows its number in the colours of three columns: each has 6 bits of it, the
  * lowest on the left, as 4 steps of red, green and blue. It is drawn slowly, in 40 bands over a red ground. On the screen, or in
  * a recording of it, no column may have two colours, and no picture an older number than the one before: the window server
- * would have shown a surface that the GPU was not done with. glorder [work per pixel] [seconds]
+ * would have shown a surface that the GPU was not done with. glorder [work per pixel] [seconds] [pause]: with
+ * pause, as in mtlorder, only every 21st picture is that heavy, and has to be on the screen for the second after it.
  *
  * SPDX-License-Identifier: MIT */
 #import <Cocoa/Cocoa.h>
@@ -22,6 +23,7 @@ int main(int argc, char **argv) {
     @autoreleasepool {
         const int work = argc > 1 ? atoi(argv[1]) : 400;
         const double most = argc > 2 ? atof(argv[2]) : 8;
+        const BOOL pause = argc > 3 && !strcmp(argv[3], "pause");
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(200, 200, SIDE, SIDE)
@@ -58,7 +60,7 @@ int main(int argc, char **argv) {
         GLuint array;
         glGenVertexArrays(1, &array);
         glBindVertexArray(array);
-        glUniform1i(glGetUniformLocation(p, "work"), work);
+        const GLint heavy = glGetUniformLocation(p, "work");
         const GLint number = glGetUniformLocation(p, "number"), band = glGetUniformLocation(p, "band");
         const double start = seconds();
         int n = 0;
@@ -68,12 +70,14 @@ int main(int argc, char **argv) {
                 glClearColor(1, 0, 0, 1);
                 glClear(GL_COLOR_BUFFER_BIT);
                 glUniform1i(number, n);
+                glUniform1i(heavy, pause && n % 21 != 20 ? 5 : work);
                 for (int i = 0; i < BANDS; i++) {
                     glUniform2f(band, (float)i * 2 / BANDS - 1, (float)(i + 1) * 2 / BANDS - 1);
                     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
                 }
                 [c flushBuffer];
                 n++;
+                if (pause && n % 21 == 0) usleep(1000000);
                 for (NSEvent *e; (e = [NSApp nextEventMatchingMask:NSEventMaskAny
                                                          untilDate:nil
                                                             inMode:NSDefaultRunLoopMode
