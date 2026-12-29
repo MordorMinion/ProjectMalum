@@ -4,11 +4,11 @@
 
 ![fastfetch in a terminal of Weston: Debian, Linux 7.3.11, the same board](images/fastfetch-linux.webp)
 
-Pictures per second, 26 December 2026, the same 16 GB board with a heatsink and a fan, the GPU at 1000 MHz on both:
+Pictures per second, 26 December 2026 (Doom 3 in macOS: 29 December), the same 16 GB board with a heatsink and a fan, the GPU at 1000 MHz on both:
 
 | Game | Window | Linux | macOS | macOS / Linux |
 |---|---|---|---|---|
-| Doom 3's demo, a recorded tour of 28 places (dhewm3 1.5.5) | 1280x720 | 138 | 95 | 69 % |
+| Doom 3's demo, a recorded tour of 28 places (dhewm3 1.5.5) | 1280x720 | 138 | 102 | 74 % |
 | OpenArena, recorded match, OpenGL 1 renderer | 1280x720 | 172.9 | 142 | 82 % |
 | OpenArena, recorded match, OpenGL 2 renderer | 1280x720 | 61.2 | 51.9 | 85 % |
 | SuperTuxKart 1.5, its benchmark, Vulkan | 1280x720 | 105 | 82 | 78 % |
@@ -51,6 +51,11 @@ What was not:
   (`malum-metal/programs/gldrawable.m`; not with `MALUM_GL_THREAD=0` in the environment): Doom 3 went from 81 to 93, OpenArena from
   120 to 130, Luanti from 119 to 131, SuperTuxKart stayed at 40. In Doom 3 that thread is now the slower one, and the game waits for
   it once in each picture, in `glGetError()`. The profiles below are from before.
+- **A third picture on its way** since 29 December, while they follow each other within 12 ms: Doom 3 96 to 102 (four runs each). An OpenGL
+  window had two, and its OpenGL thread waited for the GPU an eighth of the time. OpenArena stays at 143 and 144. `tests/glorder.m` finds no
+  mixed picture and none that is older than the one before, at 360 to 890 pictures a second. Of what is left of that thread, 61 % is in
+  `glDrawElements()`, most of it Apple's; 4 to 6 % asks WindowServer for each picture whether the window is opaque, and 6 % gives
+  memory to the GPU.
 - **WindowServer's part** is smaller since 26 December. It copied the picture of every window with the CPU, `malum_gpud` copied it
   again, and at the end of its own picture it waited for the GPU. Now the GPU reads the picture where the program drew it, and the
   display waits. Beside Doom 3 WindowServer takes 21 % of a core instead of 40 and `malum_gpud` 5 instead of 16, and 551 of 600

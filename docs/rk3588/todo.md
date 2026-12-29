@@ -24,16 +24,13 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
     - [x] Part 1, [#72](https://github.com/Cam396/ProjectMalum/pull/72) (28 December): kernel, serial console and interrupts, run on the board
           Cam396 made it the shared base for all RK3588 boards on 29 December (in #74). Their order: #72, #73 (0x6e3078's hooks in `core/`), the ROCK 5B as a small
           board on top of #72, more cores, RAM above 4 GiB, 0x6e3078's SD driver. When #73 is in and has run on a board, its console and timer replace #72's
-    - [ ] Before part 2: `klog()`'s part for numbers in `core/`, [#75](https://github.com/Cam396/ProjectMalum/pull/75)
-    - [ ] Before part 2: the NVMe driver without the Pi's chip in `core/`, [#76](https://github.com/Cam396/ProjectMalum/pull/76). The code is only moved,
-          and 92 of its 94 functions are the same
-    - [ ] Before part 2: barriers, locks, waits and the memory for DMA out of the Pi's `malum_platform.hpp`. Ready on
-          `general/platform-helpers`, on top of #76; to be offered when #75 and #76 are in. The Pi's kernel is the same with it
-    - [ ] Part 2: NVMe on the Orange Pi 5 Plus. On 29 December the driver in `core/` read the drive for the first time, with 70 lines for the chip, in a trial kernel
-          that lets nothing but reading through. Still to do: say which drive the board starts from (`boot_device.hpp`: two functions); start macOS from it, on a
-          drive that can be lost; the start log says "PCIe1 Gen0 x0" where nothing is known; macOS cuts its requests to the 128 KiB that this Intel
-          drive takes, which made it 447 MB/s instead of 1200 in our branch. From the Pi are also `kMaxDramPhys` (16 GiB, enough here) and the time the PCIe
-          controller gets for the last writes
+    - [x] Before part 2: `klog()`'s part for numbers, the NVMe driver and its helpers in `core/`
+          ([#75](https://github.com/Cam396/ProjectMalum/pull/75), [#76](https://github.com/Cam396/ProjectMalum/pull/76),
+          [#84](https://github.com/Cam396/ProjectMalum/pull/84)): merged
+    - [ ] Part 2: NVMe on the Orange Pi 5 Plus, read-only. The switch for it is [#89](https://github.com/Cam396/ProjectMalum/pull/89); the board's part is ready on
+          `port/orange-pi-5-plus-nvme`, to be offered when that is in. [#87](https://github.com/Cam396/ProjectMalum/pull/87) changes the same entry file
+    - [ ] Part 3: writing to it, on a drive that can be lost. Still to do: the drive's vendor and device number; macOS cuts its requests to the 128 KiB that this
+          Intel drive takes, which made it 447 MB/s instead of 1200 in our branch; the time the PCIe controller gets for the last writes
     - [ ] **No `malum_sd_rw=1` until this is done:** 0x6e3078's SD driver, which this branch has too (`malum-kext/dwmmc_rk3588.cpp`), does not look at the card's
           error bits after a write, so a write that the card refused can count as done (Cam396 in #77, 29 December; the same here). Without that boot-arg the
           card is read-only. Take the corrected version over from #77, also if parts are written again because of the question about their source
@@ -46,9 +43,10 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
       `frint_site.h` does not recognise. `%` (222 ns) has no conversion before it, so it needs another idea
 - [ ] One ray in a few 100,000 of `tests/rays.m` hits another triangle than in the calculation, or none, in random scenes: 4 of 48 runs, with this driver
       and the one before. Whether it goes along an edge, where both are right
+- [ ] At the login window `audiomxd` takes 75 % of a core and `configd` 25, for as long as nobody logs in. After that both are at rest
 - [ ] **Games are slower than in Linux** (60 to 99 %, [performance.md](performance.md)). vkQuake is the game to measure Metal with: it is the
       same source on both systems and works the GPU. To find out, in this order:
-  - [ ] The OpenGL games: Doom 3 95 of 138, OpenArena 142 of 173, Luanti 142 of 202. The thread that translates OpenGL to Metal sets
+  - [ ] The OpenGL games: Doom 3 102 of 138, OpenArena 143 of 173, Luanti 142 of 202. The thread that translates OpenGL to Metal sets
         the pace in Doom 3: 91 % busy, half of it Apple's own code. This port's driver is 26 %, spread thinly: recording a draw 9,
         `-commit` 6, buffers over the program's memory 3 (an import into the GPU for each)
   - [ ] vkQuake without ambient occlusion: 273 of 391
