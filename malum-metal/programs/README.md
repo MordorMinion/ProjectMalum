@@ -147,6 +147,8 @@ Apple's OpenGL draws with Metal (AppleMetalOpenGLRenderer), and here it does so 
   caller, `-[NSIOAccelSurface frontBuffer]` with its size in 26B131: another macOS version may need another number, and until
   then the program waits as before. It also does when its pictures take more than 40 ms (`-dtvPictureTook:`): two of them are more
   than the 50 ms, and then an older picture would come after a newer one.
+  A single picture that took longer is drawn once more when it is done, or a program that stops after it would leave an older one on the
+  screen (`malum_watch_opengl()` in `present.m`: the window's layer is found by its `NSOpenGLContext`, which draws with `-flushBuffer`).
 - `-commit` returns before Mesa has the work: a thread of its own hands it over (`rw_commit_thread()`), and what comes while the
   GPU is busy goes to it together (`-dtvStaysOpen`). `MALUM_METAL_SYNC=1` in the environment does it in `-commit`.
 - The GPU does all of a program's work in one order, so a queue that is far ahead would hold up the others. `-commit` waits when

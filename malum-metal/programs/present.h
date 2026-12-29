@@ -11,3 +11,7 @@ bool malum_presents_unsynced(void);
  * so long that the window server has not waited (malum_gpud.c), the window is drawn once more. */
 void malum_picture_begins(unsigned surface);
 void malum_picture_done(unsigned surface);
+/* The same for an OpenGL window. The first once per program, before its first picture; the second in place of malum_picture_begins(),
+ * while AppKit shows the picture. */
+void malum_watch_opengl(void);
+void malum_opengl_picture_begins(unsigned surface);

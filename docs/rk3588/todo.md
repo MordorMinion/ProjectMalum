@@ -178,9 +178,6 @@ one), clock chip, SD slot, first HDMI output, power chip RK806 with the GPU's su
 
 ## Known faults
 
-- [ ] **An OpenGL program that stops drawing after one very slow picture** (more than 50 ms, after quick ones) keeps the picture before it on the screen until
-      it draws again: 8 of 8 times with 110 ms (`tests/glorder.m`, `pause`), none with 28 ms. The window server waits 50 ms and does not look again. For Metal
-      windows the driver has it drawn once more (`present.m`); for OpenGL it does not know the window's layer yet
 - [ ] **At the login window `audiomxd` and `configd` keep more than one core busy** until somebody logs in. macOS's sound service asks the
       one for Bluetooth headphones, which wants to know who is logged in, takes "nobody" for a crash of that service and asks again, 950
       times a second. There is no setting for it (`BTAudioRoutingRequest isSupported` is a constant).
