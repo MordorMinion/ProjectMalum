@@ -136,6 +136,9 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
     - [ ] Part 1, power, clocks and memory unit with the clean-room notes: [#113](https://github.com/Cam396/ProjectMalum/pull/113) (29 December)
     - [ ] Part 2, the driver that starts the jobs: H.264, HEVC and VP9. AV1 and the 2D engine stay out, as the steps of their power and reset still follow GPL drivers. **Needs an accelerator service
           in `main`:** macOS decodes in a process whose sandbox opens nothing else. That is in kuudori's GPU driver
+          Cam396 in #113: the first lines of the file with SPDX MIT, Rockchip's copyright and what came from it; an entry in `THIRD_PARTY_NOTICES.md` with repository, path, full commit and
+          copyright line; the line for 2020 in `rockchip.txt`; the same for every other file. Checked on 29 December: all of Rockchip's `drivers/video/rockchip/mpp/` is "GPL-2.0+ or MIT",
+          copyright 2019 (Fuzhou Rockchip), 2020 (`mpp_rkvdec2.c`) and 2021 (`mpp_rkvdec2.h`, `mpp_rkvdec2_link.*`, `mpp_av1dec.c`), at commit `77168c8d5ab82399f65a80e9f807b50ba37cf483`
     - [ ] Part 3, VideoToolbox. The licence texts are in the bundle now (29 December)
   - [x] The Metal driver for programs does not go into the main project (Cam396, same place). A Mali part behind its `MalumV3DMetal.m` does, after they have split off the shared part: do not start on that before.
     - [x] [What a Mali needs from the shared part](mali-comparison.md#what-a-mali-needs-from-the-shared-metal-driver), for Cam396 (29 December)
