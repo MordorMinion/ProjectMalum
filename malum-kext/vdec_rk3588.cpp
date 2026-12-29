@@ -6,9 +6,11 @@
  * Rockchip's kernel, mpp_rkvdec2.c (GPL-2.0+ or MIT, used under MIT). */
 
 #include "vdec_rk3588.hpp"
+#include "fair_lock_kernel.hpp"
 #include "irq_kernel.hpp"
 #include "malum_platform.hpp"
 #include "mali_surface.hpp"
+#include "rga_rk3588.hpp"
 #include "rockchip_iommu.hpp"
 #include "vdec_mmu.hpp"
 #include "vdec_uapi.h"
@@ -71,7 +73,12 @@ struct State {
 
 MmioRegion g_core{}, g_pmu{}, g_cru{};
 platform::UncachedDmaRegion g_table_memory{};
-IOLock *g_lock = nullptr, *g_nap = nullptr;
+FairLock
+    g_lock{}; /* while the decoder works for a program, and for all that is said of programs and their buffers here */
+IOLock *g_nap = nullptr;
+/* While the 2D engine works for a program (rga_rk3588.hpp). Who changes the programs and their buffers has this one too, after g_lock:
+ * so a picture can be decoded and another one unpacked at the same time, and no memory goes away under either. */
+FairLock g_unpack_lock{};
 State *g = nullptr;
 
 DeviceInterrupt g_interrupt{};
@@ -216,7 +223,7 @@ void buffer_free(Buffer &buffer, uint32_t directory) noexcept {
 }
 
 IOReturn buffer_add(const void *owner, Surface &memory, vdec_buffer &out) noexcept {
-    const platform::ScopedIoLock lock(g_lock);
+    const FairTurn lock(g_lock), unpack_lock(g_unpack_lock);
     const Client *client = client_of(owner);
     uint32_t i = 0u;
     while (i < kBuffers && g->buffer[i].owner)
@@ -242,8 +249,9 @@ IOReturn buffer_add(const void *owner, Surface &memory, vdec_buffer &out) noexce
 }
 
 IOReturn client_open(const void *owner) noexcept {
-    const platform::ScopedIoLock lock(g_lock);
+    const FairTurn lock(g_lock), unpack_lock(g_unpack_lock);
     if (!power_on()) return kIOReturnNotReady;
+    (void)rga::start(); /* without it, VDEC_UNPACK is not supported */
     Client *client = client_of(nullptr);
     if (!client) return kIOReturnBusy;
     const uint32_t directory = table_take(g->tables);
@@ -253,7 +261,7 @@ IOReturn client_open(const void *owner) noexcept {
 }
 
 void client_gone(const void *owner) noexcept {
-    const platform::ScopedIoLock lock(g_lock);
+    const FairTurn lock(g_lock), unpack_lock(g_unpack_lock);
     Client *client = client_of(owner);
     if (!client) return;
     for (Buffer &buffer : g->buffer)
@@ -301,7 +309,7 @@ bool finished(uint32_t &status) noexcept {
 }
 
 IOReturn run(const void *owner, const vdec_job &job, vdec_result &result) noexcept {
-    const platform::ScopedIoLock lock(g_lock);
+    const FairTurn lock(g_lock);
     const Client *client = client_of(owner);
     if (!client) return kIOReturnNotOpen;
     if (!power_on()) return kIOReturnNotReady;
@@ -341,6 +349,17 @@ IOReturn run(const void *owner, const vdec_job &job, vdec_result &result) noexce
     return done ? kIOReturnSuccess : kIOReturnIOError; /* the status tells of errors in the stream */
 }
 
+IOReturn unpack(const void *owner, const vdec_unpack &job) noexcept {
+    const rga::Picture from{job.from_luma, job.from_chroma, job.from_stride},
+        to{job.to_luma, job.to_chroma, job.to_stride};
+    if (!rga::possible(from, to, job.width, job.height)) return kIOReturnUnsupported;
+    const FairTurn lock(g_unpack_lock);
+    const Client *client = client_of(owner);
+    if (!client) return kIOReturnNotOpen;
+    const uint32_t entry = entry_for(g->tables.pa + uint64_t{client->directory} * kPageBytes, kValid);
+    return rga::unpack(entry, from, to, job.width, job.height) ? kIOReturnSuccess : kIOReturnUnsupported;
+}
+
 /* ---- the service ---- */
 
 constexpr uint32_t kClientSize = 0x200u;
@@ -372,7 +391,7 @@ IOReturn client_close(void *self) noexcept {
 IOReturn client_memory(void *self, uint32_t type, IOOptionBits *options,
                        IOMemoryDescriptor **memory) noexcept {
     if (!options || !memory) return kIOReturnBadArgument;
-    const platform::ScopedIoLock lock(g_lock);
+    const FairTurn lock(g_lock);
     const Buffer *buffer = buffer_of(self, type);
     if (!buffer) return kIOReturnNotFound;
     kpi_OSObject_retain(reinterpret_cast<const OSObject *>(buffer->memory.memory));
@@ -403,7 +422,7 @@ IOReturn client_method(void *self, uint32_t selector, IOExternalMethodArguments 
     switch (selector) {
     case VDEC_INFO: {
         if (!has_output<vdec_info>(args)) return kIOReturnBadArgument;
-        const platform::ScopedIoLock lock(g_lock);
+        const FairTurn lock(g_lock);
         return output(args, vdec_info{g_core.rd32(kRegs), kCoreMhz}, kIOReturnSuccess);
     }
     case VDEC_BUFFER_CREATE: {
@@ -428,7 +447,7 @@ IOReturn client_method(void *self, uint32_t selector, IOExternalMethodArguments 
     }
     case VDEC_BUFFER_DESTROY: {
         if (!input(args, buffer)) return kIOReturnBadArgument;
-        const platform::ScopedIoLock lock(g_lock);
+        const FairTurn lock(g_lock), unpack_lock(g_unpack_lock);
         Buffer *found = buffer_of(self, buffer.handle);
         const Client *client = client_of(self);
         if (!found || !client) return kIOReturnNotFound;
@@ -441,6 +460,10 @@ IOReturn client_method(void *self, uint32_t selector, IOExternalMethodArguments 
         if (!input(args, job) || !has_output<vdec_result>(args)) return kIOReturnBadArgument;
         const IOReturn ran = run(self, job, result);
         return output(args, result, ran);
+    }
+    case VDEC_UNPACK: {
+        vdec_unpack job{};
+        return input(args, job) ? unpack(self, job) : kIOReturnBadArgument;
     }
     default:
         return kIOReturnUnsupported;
@@ -478,11 +501,11 @@ IOReturn open_client(void *self, task_t task, void *security, uint32_t type, OSD
 bool start() noexcept {
     uint32_t on = 0u;
     if (!kpi_PE_parse_boot_argn("malum_vdec", &on, sizeof(on)) || on != 1u) return false;
-    g_lock = kpi_IOLockAlloc();
     g_nap = kpi_IOLockAlloc();
     g = static_cast<State *>(kpi_IOMallocData(sizeof(State)));
-    if (!g_lock || !g_nap || !g || !g_core.map(kCorePhys, 0x1000u) || !g_pmu.map(kPmuPhys, 0x400u) ||
-        !g_cru.map(kCruPhys, 0x1000u) || !g_table_memory.alloc(kTables * kPageBytes, 0x4000u)) {
+    if (!g_lock.init() || !g_unpack_lock.init() || !g_nap || !g || !g_core.map(kCorePhys, 0x1000u) ||
+        !g_pmu.map(kPmuPhys, 0x400u) || !g_cru.map(kCruPhys, 0x1000u) ||
+        !g_table_memory.alloc(kTables * kPageBytes, 0x4000u)) {
         klog("[MALUM-VDEC] no memory\n");
         return false;
     }

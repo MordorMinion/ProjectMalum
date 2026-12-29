@@ -112,6 +112,26 @@ void malum_video_release(int handle) {
     (void)call(VDEC_BUFFER_DESTROY, &buffer, sizeof buffer, NULL, 0);
 }
 
+static bool within(const struct malum_picture *p, size_t height) {
+    const size_t size = p->handle > 0 && p->handle < HANDLES ? g_buffer[p->handle].size : 0;
+    return p->stride && height <= size / p->stride && p->luma <= size - p->stride * height &&
+           p->chroma <= size && p->stride * (height / 2) <= size - p->chroma;
+}
+bool malum_video_unpack(const struct malum_picture *from, const struct malum_picture *to, size_t width,
+                        size_t height) {
+    if (!within(from, height) || !within(to, height)) return false;
+    const uint32_t in = g_buffer[from->handle].address, out = g_buffer[to->handle].address;
+    const struct vdec_unpack job = {.from_luma = in + (uint32_t)from->luma,
+                                    .from_chroma = in + (uint32_t)from->chroma,
+                                    .from_stride = (uint32_t)from->stride,
+                                    .to_luma = out + (uint32_t)to->luma,
+                                    .to_chroma = out + (uint32_t)to->chroma,
+                                    .to_stride = (uint32_t)to->stride,
+                                    .width = (uint32_t)width,
+                                    .height = (uint32_t)height};
+    return call(VDEC_UNPACK, &job, sizeof job, NULL, 0) == KERN_SUCCESS;
+}
+
 /* Write-combined unless the group was made with MPP_BUFFER_FLAGS_CACHABLE: MPP writes what the decoder reads, and reads back next to
  * nothing. */
 static MPP_RET memory_alloc(void *ctx, MppBufferInfo *info) {

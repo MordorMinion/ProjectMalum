@@ -112,6 +112,7 @@ SOURCES = [
     "mali_service.cpp",
     "mali_supply_rk3588.cpp",
     "vdec_rk3588.cpp",
+    "rga_rk3588.cpp",
     "eth_rtl8125.cpp",
     "rk3588_entry.cpp",
     "hdmi_kms_bcm2712.cpp",

@@ -1,5 +1,5 @@
 /* VideoToolbox's decoder of the RK3588: a plug-in for /Library/Video/Plug-Ins, which macOS loads into VTDecoderXPCService and
- * prefers to its own decoders, as its rating in Info.plist is higher. H.264, HEVC and VP9, 4:2:0, with 8 bits and HEVC with 10. What it
+ * prefers to its own decoders, as its rating in Info.plist is higher. H.264, HEVC and VP9, 4:2:0, with 8 and 10 bits. What it
  * does not take goes to macOS's software.
  *
  * MPP gives the pictures in the order they come in (MPP_DEC_SET_IMMEDIATE_OUT), as VideoToolbox wants them. The decoder writes them
@@ -46,7 +46,7 @@ struct decoder {
     uint64_t supplied;
     int direct;
     CFDataRef sets; /* parameter sets, with start codes */
-    int length_bytes, ten, full_range, attributes_set, sets_sent, stop;
+    int length_bytes, ten, full_range, attributes_set, sets_sent, stop, cannot_unpack;
     pthread_t thread;
     pthread_mutex_t lock;
     pthread_cond_t changed;
@@ -77,10 +77,35 @@ static CFDataRef atom(CMVideoFormatDescriptionRef format, CFStringRef name) {
     return data && CFGetTypeID(data) == CFDataGetTypeID() ? data : NULL;
 }
 
+/* An unsigned Exp-Golomb number of H.264, from bit `*at` on; ~0u if it does not end before `bits` */
+static unsigned golomb(const uint8_t *from, size_t bits, size_t *at) {
+    unsigned zeros = 0, value = 0;
+    while (*at < bits && !(from[*at / 8] >> (7 - *at % 8) & 1))
+        (*at)++, zeros++;
+    if (zeros > 16 || *at + zeros >= bits) return ~0u;
+    for (unsigned i = 0; i <= zeros; i++, (*at)++)
+        value = value << 1 | (from[*at / 8] >> (7 - *at % 8) & 1);
+    return value - 1;
+}
+
+/* What an H.264 sequence parameter set says: 8 or 10 bits for 4:2:0, 0 for all that the decoder does not have */
+static int bits_of_h264(const uint8_t *set, size_t size) {
+    if (size < 5 || (set[0] & 31) != 7) return 0;
+    const uint8_t profile = set[1];
+    if (profile == 66 || profile == 77 || profile == 88) return 8;
+    if (profile != 100 && profile != 110) return 0;
+    size_t at = 32;
+    (void)golomb(set, size * 8, &at); /* its number */
+    const unsigned chroma = golomb(set, size * 8, &at), luma_bits = golomb(set, size * 8, &at),
+                   chroma_bits = golomb(set, size * 8, &at);
+    return chroma == 1 && luma_bits == chroma_bits && (luma_bits == 0 || luma_bits == 2) ? 8 + (int)luma_bits
+                                                                                         : 0;
+}
+
 /* The parameter sets of avcC or hvcC, and how long the lengths are; false if it is not one of the formats the decoder has. */
 static bool parameter_sets(struct decoder *d, CMVideoFormatDescriptionRef format) {
     size_t count = 0;
-    int length = 0;
+    int length = 0, bits = 0;
     CFMutableDataRef sets = CFDataCreateMutable(NULL, 0);
     const bool avc = d->codec == kCMVideoCodecType_H264;
     for (size_t i = 0; i == 0 || i < count; i++) {
@@ -90,6 +115,7 @@ static bool parameter_sets(struct decoder *d, CMVideoFormatDescriptionRef format
             avc ? CMVideoFormatDescriptionGetH264ParameterSetAtIndex(format, i, &set, &size, &count, &length)
                 : CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(format, i, &set, &size, &count, &length);
         if (got || !set) break;
+        if (avc && i == 0) bits = bits_of_h264(set, size);
         CFDataAppendBytes(sets, kStart, sizeof kStart);
         CFDataAppendBytes(sets, set, (CFIndex)size);
     }
@@ -97,10 +123,8 @@ static bool parameter_sets(struct decoder *d, CMVideoFormatDescriptionRef format
     d->length_bytes = length;
     if (count == 0 || CFDataGetLength(sets) == 0) return false;
     if (avc) {
-        /* profile_idc of the avcC: up to High, 8 bits, 4:2:0 */
-        CFDataRef box = atom(format, CFSTR("avcC"));
-        const uint8_t profile = box && CFDataGetLength(box) > 3 ? CFDataGetBytePtr(box)[1] : 0;
-        return profile == 66 || profile == 77 || profile == 88 || profile == 100;
+        d->ten = bits == 10;
+        return bits != 0;
     }
     CFDataRef box = atom(format, CFSTR("hvcC"));
     if (!box || CFDataGetLength(box) < 23) return false;
@@ -238,10 +262,10 @@ static CVPixelBufferPoolRef pool_of(struct decoder *d) {
 
 /* The decoder does not see the processor's caches, nor they its writes. The lock without "read-only" also counts the surface's seed up,
  * by which WindowServer knows a new picture. */
-static bool clean_caches(const struct decoder *d, CVPixelBufferRef picture) {
+static bool clean_caches(CVPixelBufferRef picture, size_t bytes) {
     if (CVPixelBufferLockBaseAddress(picture, 0)) return false;
     const uintptr_t begin = (uintptr_t)CVPixelBufferGetBaseAddressOfPlane(picture, 0);
-    for (uintptr_t line = begin & ~(uintptr_t)63; line < begin + d->stride * d->rows * 3 / 2; line += 64)
+    for (uintptr_t line = begin & ~(uintptr_t)63; line < begin + bytes; line += 64)
         __asm__ volatile("dc civac, %0" : : "r"(line) : "memory");
     __asm__ volatile("dsb sy" ::: "memory");
     CVPixelBufferUnlockBaseAddress(picture, 0);
@@ -295,7 +319,7 @@ static bool lend(struct decoder *d, CVPixelBufferRef picture) {
         s->handle = handle > 0 ? handle : 0; /* the kernel has cleaned the caches */
         s->id = id;
         if (!s->handle) return false;
-    } else if (IOSurfaceGetSeed(surface) != s->seed && !clean_caches(d, picture)) {
+    } else if (IOSurfaceGetSeed(surface) != s->seed && !clean_caches(picture, d->stride * d->rows * 3 / 2)) {
         return false; /* A program has written to it: that must not land on the next picture. */
     }
     s->seed = IOSurfaceGetSeed(surface);
@@ -348,12 +372,65 @@ static struct surface *lent(struct decoder *d, MppBuffer buffer) {
     return NULL;
 }
 
+/* The chip's 2D engine makes 16 bits out of the 10. False: copy_picture() has to, also if this has begun. */
+static bool unpack_picture(struct decoder *d, MppFrame frame, CVPixelBufferRef to) {
+    IOSurfaceRef surface = CVPixelBufferGetIOSurface(to);
+    if (!d->ten || d->cannot_unpack || !surface || IOSurfaceGetPlaneCount(surface) != 2 ||
+        (mpp_frame_get_fmt(frame) & MPP_FRAME_FMT_MASK) != MPP_FMT_YUV420SP_10BIT ||
+        mpp_frame_get_offset_x(frame) != 0 || mpp_frame_get_offset_y(frame) != 0 ||
+        mpp_frame_get_width(frame) != (RK_U32)d->size.width ||
+        mpp_frame_get_height(frame) != (RK_U32)d->size.height)
+        return false;
+    const uintptr_t base = (uintptr_t)IOSurfaceGetBaseAddress(surface);
+    const size_t step = IOSurfaceGetBytesPerRowOfPlane(surface, 0), stride = mpp_frame_get_hor_stride(frame);
+    const size_t w = ((size_t)d->size.width + 3) & ~(size_t)3, h = ((size_t)d->size.height + 1) & ~(size_t)1;
+    if (step != IOSurfaceGetBytesPerRowOfPlane(surface, 1) || w * 2 > step || w / 4 * 5 > stride)
+        return false;
+    const IOSurfaceID id = IOSurfaceGetID(surface);
+    struct surface *s = NULL;
+    for (int i = 0; i < SURFACES; i++) {
+        struct surface *const it = &d->surface[i];
+        if (it->handle && it->id == id) {
+            s = it;
+            break;
+        }
+        if (!s || it->used < s->used) s = it;
+    }
+    if (!s->handle || s->id != id) {
+        if (s->handle) malum_video_release(s->handle);
+        const int handle = malum_video_import(id, 0, IOSurfaceGetAllocSize(surface), NULL, NULL);
+        s->handle = handle > 0 ? handle : 0; /* the kernel has cleaned the caches */
+        s->id = id;
+        if (!s->handle) return false;
+        s->seed = IOSurfaceGetSeed(surface);
+    }
+    s->used = ++d->supplied;
+    const struct malum_picture out = {.handle = s->handle,
+                                      .luma = (uintptr_t)IOSurfaceGetBaseAddressOfPlane(surface, 0) - base,
+                                      .chroma = (uintptr_t)IOSurfaceGetBaseAddressOfPlane(surface, 1) - base,
+                                      .stride = step};
+    const struct malum_picture in = {.handle = mpp_buffer_get_fd(mpp_frame_get_buffer(frame)),
+                                     .chroma = stride * mpp_frame_get_ver_stride(frame),
+                                     .stride = stride};
+    const size_t bytes = out.chroma > out.luma ? out.chroma - out.luma + step * (h / 2) : 0;
+    /* A program that has written to it since: that must not land on the picture later. */
+    if (!bytes || (IOSurfaceGetSeed(surface) != s->seed && !clean_caches(to, bytes))) return false;
+    if (!malum_video_unpack(&in, &out, w, h)) {
+        d->cannot_unpack = 1;
+        os_log(logger(), "the processor unpacks the pictures");
+        return false;
+    }
+    const bool clean = clean_caches(to, bytes);
+    s->seed = IOSurfaceGetSeed(surface);
+    return clean;
+}
+
 /* The picture for the program, with a reference */
 static OSStatus finish(struct decoder *d, MppFrame frame, CVPixelBufferRef *out) {
     MppBuffer buffer = mpp_frame_get_buffer(frame);
     struct surface *const s = lent(d, buffer);
     CVPixelBufferRef there = s ? s->picture : NULL;
-    if (there && !clean_caches(d, there)) return kVTVideoDecoderMalfunctionErr;
+    if (there && !clean_caches(there, d->stride * d->rows * 3 / 2)) return kVTVideoDecoderMalfunctionErr;
     if (there) s->seed = IOSurfaceGetSeed(CVPixelBufferGetIOSurface(there));
     if (there && mpp_frame_get_offset_x(frame) == 0 && mpp_frame_get_offset_y(frame) == 0) {
         mpp_buffer_set_discard(buffer); /* the program has it from now on: not for MPP's next picture */
@@ -362,6 +439,7 @@ static OSStatus finish(struct decoder *d, MppFrame frame, CVPixelBufferRef *out)
     }
     CVPixelBufferPoolRef pool = pool_of(d);
     if (!pool || CVPixelBufferPoolCreatePixelBuffer(NULL, pool, out)) return kVTAllocationFailedErr;
+    if (!there && unpack_picture(d, frame, *out)) return noErr;
     if (there)
         CVPixelBufferLockBaseAddress(there, kCVPixelBufferLock_ReadOnly);
     else
@@ -451,7 +529,10 @@ static OSStatus start(VTVideoDecoderRef object, VTVideoDecoderSession session,
     if (d->codec == kCMVideoCodecType_VP9) {
         CFDataRef box = atom(format, CFSTR("vpcC"));
         const uint8_t *b = box && CFDataGetLength(box) >= 8 ? CFDataGetBytePtr(box) : NULL;
-        if (b && (b[6] >> 4) != 8) return kVTVideoDecoderUnsupportedDataFormatErr;
+        /* bits, then the chroma: 0 and 1 are 4:2:0 */
+        if (b && (((b[6] >> 4) != 8 && (b[6] >> 4) != 10) || (b[6] >> 1 & 7) > 1))
+            return kVTVideoDecoderUnsupportedDataFormatErr;
+        d->ten = b && (b[6] >> 4) == 10;
         if (b) d->full_range = b[6] & 1;
     } else {
         coding = d->codec == kCMVideoCodecType_H264 ? MPP_VIDEO_CodingAVC : MPP_VIDEO_CodingHEVC;
