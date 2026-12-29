@@ -8,9 +8,9 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
 - [ ] **Total War: ATTILA (arm64, Metal) from Steam** starts, looks right and goes through its benchmark, a battle around a town
       ([performance.md](performance.md)). Not tried: a whole battle or campaign, sound, online.
   - [ ] At the highest settings 1920x1080 has 3 pictures a second, with more than 200 ms of the GPU for each. Which of the settings cost that
-  - [ ] With Metal's performance HUD switched on for all programs, about one start in three stays at the first picture: the driver has nothing left
-        to do, and the game waits. Without the HUD all of six starts went well. To be tried again: a thread that the
-        kernel forgot fits this, and that is fixed since 29 December (bringup-log.md)
+  - [ ] With Metal's performance HUD switched on for all programs it often stays at the first picture (29 December: 2 of 2 starts; without the HUD 3 of 3 were fine).
+        What is known: every command buffer that was committed is done, no drawable is taken, the game has made its next command buffer, and its main thread waits
+        for a semaphore of its own. `CAMetalDisplayLink` is silent then, but so it is when all goes well. The fix for `dispatch_sync()` did not change it
 - [x] **A kernel panic restarts the board** (29 December), after 2 s. The kernel had no memory for its report and panicked again while writing it, and its
       boot-arg `debug` had it wait for a debugger. The Raspberry Pi's boot-args have that bit (0x4) too
   - [ ] The report survives the restart in memory ("iBoot didn't extract panic log from previous session crash"), but nobody makes a file of it, as iBoot does on a
@@ -44,7 +44,6 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
       `frint_site.h` does not recognise. `%` (222 ns) has no conversion before it, so it needs another idea
 - [ ] One ray in a few 100,000 of `tests/rays.m` hits another triangle than in the calculation, or none, in random scenes: 4 of 48 runs, with this driver
       and the one before. Whether it goes along an edge, where both are right
-- [ ] At the login window `audiomxd` takes 75 % of a core and `configd` 25, for as long as nobody logs in. After that both are at rest
 - [ ] **Most games are slower than in Linux** (69 to 110 %, [performance.md](performance.md)). vkQuake is the game to measure Metal with: it is the
       same source on both systems and works the GPU. To find out, in this order:
   - [ ] The OpenGL games: Doom 3 101 of 138, OpenArena 143 of 173, Luanti 147 of 202. The thread that translates OpenGL to Metal sets
@@ -179,9 +178,6 @@ one), clock chip, SD slot, first HDMI output, power chip RK806 with the GPU's su
 
 ## Known faults
 
-- [ ] **At the login window `audiomxd` and `configd` keep more than one core busy** until somebody logs in. macOS's sound service asks the
-      one for Bluetooth headphones, which wants to know who is logged in, takes "nobody" for a crash of that service and asks again, 950
-      times a second. There is no setting for it (`BTAudioRoutingRequest isSupported` is a constant).
 - [ ] The first minute and a half after logging in is slow while macOS starts its services: Doom 3 has 49 pictures a second in the first
       half minute, 57 in the second, and its full 94 after that.
 - [ ] LibreOffice Calc is slow to finish a cell, 0.2 s. It loads the pictures of its sidebar again each time and asks macOS about
