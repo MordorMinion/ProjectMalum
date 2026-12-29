@@ -17,7 +17,11 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
   - [ ] Its order for the RK3588 is small parts: interrupts and serial output, then a disk, then network and USB, then HDMI, the GPU last. Cam396 and
         kuudori agreed in #57 that this port does the first two, and that the Orange Pi 5 Plus is its board
     - [x] Part 1, [#72](https://github.com/Cam396/ProjectMalum/pull/72) (28 December): kernel, serial console and interrupts, run on the board
-    - [ ] Part 2: NVMe. Before it, `klog()`'s part for numbers and the shim's `IC IALLUIS` for the Cortex-A55, both in `core/`
+    - [ ] Before part 2: `klog()`'s part for numbers in `core/`. Ready on `general/log-helper-in-core`, offered in #72
+    - [ ] Part 2: NVMe. A port may not include a driver of the Pi, so the part of `nvme_bcm2712.cpp` that knows NVMe and not the chip has to move to `core/`
+          first. The chip's part is small: the start of the PCIe link, the drive's configuration space, stopping its DMA, and the interrupt
+    - [ ] x86 programs on the A55 cores: they have 4 KiB pages, where `IC IVAU` of the kernel's address may miss (see the log of 29 December). Our shim has
+          `IC IALLUIS`; not tried, as Rosetta is not installed on the board
 - [ ] JavaScript's `switch` on numbers that are not whole takes 50 to 106 ns: the same `FRINT32Z`, but `FCMP` has its operands the other way round, which
       `frint_site.h` does not recognise. `%` (222 ns) has no conversion before it, so it needs another idea
 - [ ] One ray in a few 100,000 of `tests/rays.m` hits another triangle than in the calculation, or none, in random scenes: 4 of 48 runs, with this driver
