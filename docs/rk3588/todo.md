@@ -20,9 +20,8 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
     - [ ] Before part 2: `klog()`'s part for numbers in `core/`. Ready on `general/log-helper-in-core`, offered in #72
     - [ ] Part 2: NVMe. A port may not include a driver of the Pi, so the part of `nvme_bcm2712.cpp` that knows NVMe and not the chip has to move to `core/`
           first. The chip's part is small: the start of the PCIe link, the drive's configuration space, stopping its DMA, and the interrupt
-    - [ ] Re-add the change for the slower cores (Cortex-A55) as a pull request for `core/`: `IC IALLUIS` in the shim's `flush_code_word()`, as our branch has
-          it. Dropped on 29 December, as `IC IVAU` works there with macOS's 16 KiB pages (see the log). What is open is x86 programs, which have 4 KiB pages:
-          first show on the board that they need it, which takes Rosetta, and measure what it costs on an A76
+    - [ ] x86 programs on the A55 cores: they have 4 KiB pages, where `IC IVAU` of the kernel's address may miss (see the log of 29 December). Our shim has
+          `IC IALLUIS`; not tried, as Rosetta is not installed on the board
 - [ ] JavaScript's `switch` on numbers that are not whole takes 50 to 106 ns: the same `FRINT32Z`, but `FCMP` has its operands the other way round, which
       `frint_site.h` does not recognise. `%` (222 ns) has no conversion before it, so it needs another idea
 - [ ] One ray in a few 100,000 of `tests/rays.m` hits another triangle than in the calculation, or none, in random scenes: 4 of 48 runs, with this driver
