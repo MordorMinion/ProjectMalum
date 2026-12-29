@@ -10,8 +10,13 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
   - [ ] At the highest settings 1920x1080 has 3 pictures a second, with more than 200 ms of the GPU for each. Which of the settings cost that
   - [ ] With Metal's performance HUD switched on for all programs, about one start in three stays at the first picture: the driver has nothing left
         to do, and the game waits. Without the HUD all of six starts went well
-- [ ] **A kernel panic does not restart the board.** It stands still with the last picture until somebody switches the power ("Nested panic stall" on the serial
-      console), which nobody can from afar. The watchdog that test images have could be started in the panic
+- [x] **A kernel panic restarts the board** (29 December), after 2 s. The kernel had no memory for its report and panicked again while writing it, and its
+      boot-arg `debug` had it wait for a debugger. The Raspberry Pi's boot-args have that bit (0x4) too
+  - [ ] The report survives the restart in memory ("iBoot didn't extract panic log from previous session crash"), but nobody makes a file of it, as iBoot does on a
+        Mac. The loader could
+- [ ] **Night Shift:** the display controller does its part, with the colours that Pectin's tests have for 2700 K, but macOS does not send them. It says itself that
+      televisions and projectors get none, and takes the NanoKVM for one (96 x 54 cm). A kernel that called it a monitor of 27 inches did not change
+      that. `corebrightnessd` also starts before WindowServer here and finds no display until it is restarted. Look again with a real monitor
 - [ ] **The main project's new folders** (`docs/BOARDS.md` there, 28 December). The merge of v0.3.5 is its step 1 for older branches; the other steps move this
       branch's files to `drivers/experimental/rk3588/`, `boards/experimental/orange-pi-5-plus/` and `core/`
   - [ ] Its order for the RK3588 is small parts: interrupts and serial output, then a disk, then network and USB, then HDMI, the GPU last. Cam396 and
@@ -145,7 +150,7 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
     `corecrypto pages: rewrite (malum_pacrw=1 fips_mode=0x4)` here
 - [ ] **Take over from [Pectin](https://github.com/Cosmo/pectin),** the sister project for the Raspberry Pi 5 by Cosmo (MIT), read on 27 December:
   - [ ] its drivers lie in the place of Xsan in the kernel, and no longer in FairPlay's (`8090fa5`)
-  - [ ] Night Shift, Invert Colors, contrast and the colour filters of Accessibility (`2aef36e`, `2f9a18b`, `bc4962e`)
+  - [x] Invert Colors, contrast and the colour filters of Accessibility (`2aef36e`, `2f9a18b`, `bc4962e`), here in the display controller; Night Shift: above
   - [ ] the monotonic clock goes on after a power loss (`37eaf8b`); without it macOS once showed 2029 there
   - [ ] raw reads and writes of any size (`4df8cad`), sound with 5.1 channels and volume keys over HDMI (`d97d442`, `8a4f7f6`)
   - [ ] textures in ETC2, ASTC and PVRTC in Metal (`6932d9a`): compare with what this driver offers
