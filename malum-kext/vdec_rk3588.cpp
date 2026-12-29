@@ -6,9 +6,12 @@
  * Rockchip's kernel, mpp_rkvdec2.c (GPL-2.0+ or MIT, used under MIT). */
 
 #include "vdec_rk3588.hpp"
+#include "av1_rk3588.hpp"
+#include "fair_lock_kernel.hpp"
 #include "irq_kernel.hpp"
 #include "malum_platform.hpp"
 #include "mali_surface.hpp"
+#include "rga_rk3588.hpp"
 #include "rockchip_iommu.hpp"
 #include "vdec_mmu.hpp"
 #include "vdec_uapi.h"
@@ -55,6 +58,8 @@ constexpr uint64_t kMostBytes = 256ull << 20;
 struct Client {
     const void *owner;
     uint32_t directory;
+    uint32_t
+        av1; /* 1 + the directory for the AV1 decoder, which has the same buffers at the same addresses; 0: not used yet */
 };
 struct Buffer {
     const void *owner;
@@ -63,16 +68,29 @@ struct Buffer {
 };
 struct State {
     Tables tables;
+    Tables
+        av1; /* of the AV1 decoder's IOMMU, which finds none above 4 GiB. Without words: malum_av1_tables is not there */
     Client client[kClients];
     Buffer buffer[kBuffers];
     uint32_t directory; /* 1 + the one the IOMMUs have */
     bool powered;
 };
 
-MmioRegion g_core{}, g_pmu{}, g_cru{};
+MmioRegion g_core{}, g_pmu{}, g_cru{}, g_av1_tables{};
 platform::UncachedDmaRegion g_table_memory{};
-IOLock *g_lock = nullptr, *g_nap = nullptr;
+FairLock
+    g_lock{}; /* while the decoder works for a program, and for all that is said of programs and their buffers here */
+IOLock *g_nap = nullptr;
+/* While the 2D engine works for a program (rga_rk3588.hpp). Who changes the programs and their buffers has this one too, after g_lock:
+ * so a picture can be decoded and another one unpacked at the same time, and no memory goes away under either. */
+FairLock g_unpack_lock{};
+FairLock g_av1_lock{}; /* the same for the AV1 decoder, after g_unpack_lock */
 State *g = nullptr;
+
+/* For who changes the programs and their buffers */
+class ScopedAll {
+    const FairTurn decoder_{g_lock}, unpack_{g_unpack_lock}, av1_{g_av1_lock};
+};
 
 DeviceInterrupt g_interrupt{};
 IOService *g_line = nullptr; /* there is an interrupt */
@@ -208,15 +226,26 @@ uint32_t address_for(const void *owner, uint64_t size) noexcept {
     return at + size + kPageBytes <= kAddressEnd ? static_cast<uint32_t>(at) : 0u;
 }
 
-void buffer_free(Buffer &buffer, uint32_t directory) noexcept {
-    mmu_unmap(g->tables, directory, buffer.address, buffer.memory.size);
+template <class Entries> bool buffer_map(Tables &tables, const Buffer &buffer, uint32_t directory) noexcept {
+    uint64_t offset = 0u, pa = 0u, size = 0u;
+    for (; offset < buffer.memory.size; offset += size)
+        if (!mali::surface_piece(buffer.memory, offset, pa, size) ||
+            !mmu_map<Entries>(tables, directory, buffer.address + static_cast<uint32_t>(offset), pa, size))
+            return false;
+    return true;
+}
+
+void buffer_free(Buffer &buffer, const Client &client) noexcept {
+    mmu_unmap(g->tables, client.directory, buffer.address, buffer.memory.size);
+    if (client.av1 != 0u)
+        mmu_unmap<VeriSiliconEntries>(g->av1, client.av1 - 1u, buffer.address, buffer.memory.size);
     dsb_sy();
     mali::surface_close(buffer.memory);
     buffer = {};
 }
 
 IOReturn buffer_add(const void *owner, Surface &memory, vdec_buffer &out) noexcept {
-    const platform::ScopedIoLock lock(g_lock);
+    const ScopedAll all;
     const Client *client = client_of(owner);
     uint32_t i = 0u;
     while (i < kBuffers && g->buffer[i].owner)
@@ -227,14 +256,10 @@ IOReturn buffer_add(const void *owner, Surface &memory, vdec_buffer &out) noexce
         return kIOReturnNoMemory;
     }
     g->buffer[i] = {owner, memory, address};
-    uint64_t offset = 0u, pa = 0u, size = 0u;
-    while (offset < memory.size) {
-        if (!mali::surface_piece(memory, offset, pa, size) ||
-            !mmu_map(g->tables, client->directory, address + static_cast<uint32_t>(offset), pa, size)) {
-            buffer_free(g->buffer[i], client->directory);
-            return kIOReturnNoMemory;
-        }
-        offset += size;
+    if (!buffer_map<RockchipEntries>(g->tables, g->buffer[i], client->directory) ||
+        (client->av1 != 0u && !buffer_map<VeriSiliconEntries>(g->av1, g->buffer[i], client->av1 - 1u))) {
+        buffer_free(g->buffer[i], *client);
+        return kIOReturnNoMemory;
     }
     dsb_sy();
     out = {i + 1u, 0u, memory.size, address, 0u};
@@ -242,25 +267,27 @@ IOReturn buffer_add(const void *owner, Surface &memory, vdec_buffer &out) noexce
 }
 
 IOReturn client_open(const void *owner) noexcept {
-    const platform::ScopedIoLock lock(g_lock);
+    const ScopedAll all;
     if (!power_on()) return kIOReturnNotReady;
+    (void)rga::start(); /* without it, VDEC_UNPACK is not supported */
     Client *client = client_of(nullptr);
     if (!client) return kIOReturnBusy;
     const uint32_t directory = table_take(g->tables);
     if (directory == kTables) return kIOReturnNoMemory;
-    *client = {owner, directory};
+    *client = {owner, directory, 0u};
     return kIOReturnSuccess;
 }
 
 void client_gone(const void *owner) noexcept {
-    const platform::ScopedIoLock lock(g_lock);
+    const ScopedAll all;
     Client *client = client_of(owner);
     if (!client) return;
     for (Buffer &buffer : g->buffer)
-        if (buffer.owner == owner) buffer_free(buffer, client->directory);
+        if (buffer.owner == owner) buffer_free(buffer, *client);
     /* the IOMMUs may still have its directory: the next job sets another */
     if (g->directory == client->directory + 1u) g->directory = 0u;
     mmu_free(g->tables, client->directory);
+    if (client->av1 != 0u) mmu_free<VeriSiliconEntries>(g->av1, client->av1 - 1u);
     *client = {};
 }
 
@@ -301,7 +328,7 @@ bool finished(uint32_t &status) noexcept {
 }
 
 IOReturn run(const void *owner, const vdec_job &job, vdec_result &result) noexcept {
-    const platform::ScopedIoLock lock(g_lock);
+    const FairTurn lock(g_lock);
     const Client *client = client_of(owner);
     if (!client) return kIOReturnNotOpen;
     if (!power_on()) return kIOReturnNotReady;
@@ -341,6 +368,47 @@ IOReturn run(const void *owner, const vdec_job &job, vdec_result &result) noexce
     return done ? kIOReturnSuccess : kIOReturnIOError; /* the status tells of errors in the stream */
 }
 
+IOReturn unpack(const void *owner, const vdec_unpack &job) noexcept {
+    const rga::Picture from{job.from_luma, job.from_chroma, job.from_stride},
+        to{job.to_luma, job.to_chroma, job.to_stride};
+    if (!rga::possible(from, to, job.width, job.height)) return kIOReturnUnsupported;
+    const FairTurn lock(g_unpack_lock);
+    const Client *client = client_of(owner);
+    if (!client) return kIOReturnNotOpen;
+    const uint32_t entry = entry_for(g->tables.pa + uint64_t{client->directory} * kPageBytes, kValid);
+    return rga::unpack(entry, from, to, job.width, job.height) ? kIOReturnSuccess : kIOReturnUnsupported;
+}
+
+/* Tables in the AV1 decoder's form for all that the program has */
+IOReturn av1_open(const void *owner) noexcept {
+    const ScopedAll all;
+    Client *client = client_of(owner);
+    if (!client) return kIOReturnNotOpen;
+    if (!g->av1.words || !av1::start(g->av1.words, g->av1.pa)) return kIOReturnUnsupported;
+    if (client->av1 != 0u) return kIOReturnSuccess;
+    const uint32_t directory = table_take(g->av1);
+    if (directory == kTables) return kIOReturnNoMemory;
+    for (const Buffer &buffer : g->buffer) {
+        if (buffer.owner != owner || buffer_map<VeriSiliconEntries>(g->av1, buffer, directory)) continue;
+        mmu_free<VeriSiliconEntries>(g->av1, directory);
+        return kIOReturnNoMemory;
+    }
+    dsb_sy();
+    client->av1 = directory + 1u;
+    return kIOReturnSuccess;
+}
+
+IOReturn av1_run(const void *owner, const vdec_av1_job &job, vdec_av1_result &result) noexcept {
+    const FairTurn lock(g_av1_lock);
+    const Client *client = client_of(owner);
+    if (!client || client->av1 == 0u) return kIOReturnNotOpen;
+    const uint64_t began = now_usec();
+    const bool ended = av1::run(g->av1.pa + uint64_t{client->av1 - 1u} * kPageBytes, job.reg,
+                                VDEC_AV1_REGISTERS, result.status);
+    result.microseconds = static_cast<uint32_t>(now_usec() - began);
+    return ended ? kIOReturnSuccess : kIOReturnIOError;
+}
+
 /* ---- the service ---- */
 
 constexpr uint32_t kClientSize = 0x200u;
@@ -372,7 +440,7 @@ IOReturn client_close(void *self) noexcept {
 IOReturn client_memory(void *self, uint32_t type, IOOptionBits *options,
                        IOMemoryDescriptor **memory) noexcept {
     if (!options || !memory) return kIOReturnBadArgument;
-    const platform::ScopedIoLock lock(g_lock);
+    const FairTurn lock(g_lock);
     const Buffer *buffer = buffer_of(self, type);
     if (!buffer) return kIOReturnNotFound;
     kpi_OSObject_retain(reinterpret_cast<const OSObject *>(buffer->memory.memory));
@@ -403,7 +471,7 @@ IOReturn client_method(void *self, uint32_t selector, IOExternalMethodArguments 
     switch (selector) {
     case VDEC_INFO: {
         if (!has_output<vdec_info>(args)) return kIOReturnBadArgument;
-        const platform::ScopedIoLock lock(g_lock);
+        const FairTurn lock(g_lock);
         return output(args, vdec_info{g_core.rd32(kRegs), kCoreMhz}, kIOReturnSuccess);
     }
     case VDEC_BUFFER_CREATE: {
@@ -428,11 +496,11 @@ IOReturn client_method(void *self, uint32_t selector, IOExternalMethodArguments 
     }
     case VDEC_BUFFER_DESTROY: {
         if (!input(args, buffer)) return kIOReturnBadArgument;
-        const platform::ScopedIoLock lock(g_lock);
+        const ScopedAll all;
         Buffer *found = buffer_of(self, buffer.handle);
         const Client *client = client_of(self);
         if (!found || !client) return kIOReturnNotFound;
-        buffer_free(*found, client->directory);
+        buffer_free(*found, *client);
         return kIOReturnSuccess;
     }
     case VDEC_RUN: {
@@ -440,6 +508,22 @@ IOReturn client_method(void *self, uint32_t selector, IOExternalMethodArguments 
         vdec_result result{};
         if (!input(args, job) || !has_output<vdec_result>(args)) return kIOReturnBadArgument;
         const IOReturn ran = run(self, job, result);
+        return output(args, result, ran);
+    }
+    case VDEC_UNPACK: {
+        vdec_unpack job{};
+        return input(args, job) ? unpack(self, job) : kIOReturnBadArgument;
+    }
+    case VDEC_AV1_OPEN: {
+        if (!has_output<vdec_info>(args)) return kIOReturnBadArgument;
+        const IOReturn opened = av1_open(self);
+        return output(args, vdec_info{av1::hardware(), av1::mhz()}, opened);
+    }
+    case VDEC_AV1_RUN: {
+        vdec_av1_job job;
+        vdec_av1_result result{};
+        if (!input(args, job) || !has_output<vdec_av1_result>(args)) return kIOReturnBadArgument;
+        const IOReturn ran = av1_run(self, job, result);
         return output(args, result, ran);
     }
     default:
@@ -478,17 +562,28 @@ IOReturn open_client(void *self, task_t task, void *security, uint32_t type, OSD
 bool start() noexcept {
     uint32_t on = 0u;
     if (!kpi_PE_parse_boot_argn("malum_vdec", &on, sizeof(on)) || on != 1u) return false;
-    g_lock = kpi_IOLockAlloc();
     g_nap = kpi_IOLockAlloc();
     g = static_cast<State *>(kpi_IOMallocData(sizeof(State)));
-    if (!g_lock || !g_nap || !g || !g_core.map(kCorePhys, 0x1000u) || !g_pmu.map(kPmuPhys, 0x400u) ||
-        !g_cru.map(kCruPhys, 0x1000u) || !g_table_memory.alloc(kTables * kPageBytes, 0x4000u)) {
+    if (!g_lock.init() || !g_unpack_lock.init() || !g_av1_lock.init() || !g_nap || !g ||
+        !g_core.map(kCorePhys, 0x1000u) || !g_pmu.map(kPmuPhys, 0x400u) || !g_cru.map(kCruPhys, 0x1000u) ||
+        !g_table_memory.alloc(kTables * kPageBytes, 0x4000u)) {
         klog("[MALUM-VDEC] no memory\n");
         return false;
     }
     kpi_bzero(g, sizeof(State));
     g->tables.words = g_table_memory.as<volatile uint32_t>();
     g->tables.pa = g_table_memory.phys;
+    uint64_t av1 = 0u;
+    if (kpi_PE_parse_boot_argn("malum_av1_tables", &av1, sizeof(av1)) && av1 != 0u) {
+        if (av1 % kPageBytes != 0u || av1 + kTables * kPageBytes > 0xf0000000u ||
+            !g_av1_tables.map(av1, kTables * kPageBytes)) {
+            klog("[MALUM-VDEC] malum_av1_tables=0x%llx is not usable\n", av1);
+        } else {
+            g->av1.words = reinterpret_cast<volatile uint32_t *>(const_cast<uint8_t *>(g_av1_tables.raw()));
+            g->av1.pa = av1;
+            g->av1.used[0] = 1u; /* the list of directories (av1_rk3588.cpp) */
+        }
+    }
 
     void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
     const bool ok =

@@ -1,6 +1,6 @@
-/* Decodes a raw stream (Annex B; for VP9 an IVF file) with MPP and prints the CRC-32 of each picture as I420 or P010, as
+/* Decodes a raw stream (Annex B; for VP9 and AV1 an IVF file) with MPP and prints the CRC-32 of each picture as I420 or P010, as
  *   ffmpeg -i FILE -f framecrc -     does not, but   ffmpeg -i FILE -pix_fmt nv12 -f rawvideo   can be compared with -o.
- * vdectest [-o OUT] h264|hevc|vp9 FILE
+ * vdectest [-o OUT] h264|hevc|vp9|av1 FILE
  *
  * SPDX-License-Identifier: MIT */
 #include <mach/mach_time.h>
@@ -32,10 +32,12 @@ int main(int argc, char **argv) {
         out = fopen(argv[2], "wb");
         argc -= 2, argv += 2;
     }
-    if (argc != 3) return fprintf(stderr, "vdectest [-o OUT] h264|hevc|vp9 FILE\n"), 2;
+    if (argc != 3) return fprintf(stderr, "vdectest [-o OUT] h264|hevc|vp9|av1 FILE\n"), 2;
     const MppCodingType coding = !strcmp(argv[1], "h264")   ? MPP_VIDEO_CodingAVC
                                  : !strcmp(argv[1], "hevc") ? MPP_VIDEO_CodingHEVC
+                                 : !strcmp(argv[1], "av1")  ? MPP_VIDEO_CodingAV1
                                                             : MPP_VIDEO_CodingVP9;
+    const int ivf = coding == MPP_VIDEO_CodingVP9 || coding == MPP_VIDEO_CodingAV1;
     FILE *in = fopen(argv[2], "rb");
     if (!in) return perror(argv[2]), 1;
     fseek(in, 0, SEEK_END);
@@ -47,13 +49,13 @@ int main(int argc, char **argv) {
     MppCtx ctx;
     MppApi *mpi;
     if (mpp_create(&ctx, &mpi)) return printf("FAIL mpp_create\n"), 1;
-    RK_U32 split = coding != MPP_VIDEO_CodingVP9;
+    RK_U32 split = !ivf;
     mpi->control(ctx, MPP_DEC_SET_PARSER_SPLIT_MODE, &split);
     if (mpp_init(ctx, MPP_CTX_DEC, coding)) return printf("FAIL mpp_init\n"), 1;
     MppBufferGroup group = NULL;
     if (mpp_buffer_group_get_internal(&group, MPP_BUFFER_TYPE_DRM | MPP_BUFFER_FLAGS_CACHABLE))
         return printf("FAIL group\n"), 1;
-    size_t at = coding == MPP_VIDEO_CodingVP9 ? 32 : 0, pictures = 0, bad = 0;
+    size_t at = ivf ? 32 : 0, pictures = 0, bad = 0;
     int ended = 0, idle = 0;
     mach_timebase_info_data_t base;
     mach_timebase_info(&base);
@@ -61,9 +63,8 @@ int main(int argc, char **argv) {
     while (idle < 2000) {
         int moved = 0;
         if (!ended) {
-            size_t n = coding == MPP_VIDEO_CodingVP9 && at + 12 <= size ? *(uint32_t *)(stream + at) : 65536,
-                   skip = 0;
-            if (coding == MPP_VIDEO_CodingVP9) skip = 12;
+            size_t n = ivf && at + 12 <= size ? *(uint32_t *)(stream + at) : 65536, skip = 0;
+            if (ivf) skip = 12;
             if (at + skip + n > size) n = at + skip < size ? size - at - skip : 0;
             MppPacket packet;
             mpp_packet_init(&packet, stream + at + skip, n);
@@ -91,7 +92,9 @@ int main(int argc, char **argv) {
                 const uint8_t *p = mpp_buffer_get_ptr(mpp_frame_get_buffer(frame));
                 uint32_t c = 0;
                 mpp_buffer_sync_ro_begin(mpp_frame_get_buffer(frame));
-                const uint32_t bytes = mpp_frame_get_fmt(frame) == MPP_FMT_YUV420SP ? w : w * 10 / 8;
+                const uint32_t bytes = mpp_frame_get_fmt(frame) == MPP_FMT_YUV420SP ? w
+                                       : coding == MPP_VIDEO_CodingAV1              ? w * 2
+                                                                                    : w * 10 / 8;
                 for (uint32_t y = 0; y < h + h / 2; y++) {
                     const uint8_t *row = p + (size_t)stride * (y < h ? y : rows + y - h);
                     c = crc(c, row, bytes);

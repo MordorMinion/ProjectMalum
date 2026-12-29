@@ -1,10 +1,41 @@
-# macOS on the RK3588: Orange Pi 5 Plus
+# macOS on the RK3588: Radxa ROCK 5B+
+
+This branch prepares a second board for the port of macOS 27 to the Rockchip RK3588. **Nobody has started anything on a ROCK 5B+ yet.**
+What works today works on the Orange Pi 5 Plus, which has the same chip: **[its page, with pictures, videos and
+numbers](https://github.com/MordorMinion/ProjectMalum/tree/rk3588)**.
 
 This is a fork of [ProjectMalum](https://github.com/Cam396/ProjectMalum) by Cam396, which runs macOS 27 on the Raspberry Pi 5.
-It adds boards with the Rockchip RK3588. macOS runs on the processor itself, not in a virtual machine. **[How to set it
-up](docs/rk3588/HOWTO.md)** · [The original project's page](#the-original-projects-page) starts further down.
+[The original project's page](#the-original-projects-page) starts further down.
 
-It is an experiment. Some ports have never had a device in them, and you should not trust it with files you need.
+## The board
+
+Orange: there is a driver, which runs on the Orange Pi or waits for its first device there, and nobody has tried it on this board. Blue: no driver.
+
+![The top of the ROCK 5B+: nothing is tested; what has a driver, and what has none](docs/rk3588/images/rock-5b-plus-front.webp)
+![The bottom of the ROCK 5B+: two M.2 slots for SSDs, the SD card slot, the network chip](docs/rk3588/images/rock-5b-plus-back.webp)
+
+<sub>Photos of the board: "Radxa-docs" by Radxa Computer (Shenzhen) Co., Ltd.,
+[docs.radxa.com](https://docs.radxa.com/en/rock5/rock5b/getting-started/introduction), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/);
+changed: Radxa's labels taken out and this project's put in. The labelled pictures are under the same licence.</sub>
+
+## Status, 29 December 2026
+
+**Prepared, and checked without the board**
+
+- The second U-Boot, which leaves the voltages as U-Boot sets them for this board: it builds
+- The kernel image for 8 GB of memory: it packs, and the tests know its layout. macOS gets 3.9 GB, the GPU 3.1 GB and up to 1 GB more
+- A card for the very first start, which reports memory, cores and firmware, and writes to nothing but itself
+
+**Different from the Orange Pi, and so the first to look at**
+
+- Two M.2 slots for SSDs at two controllers, a controller for each USB 3 port, the fan at another pin, LPDDR5 memory
+
+**No driver yet**
+
+- The headphone jack (another sound chip, ES8316), Wi-Fi and Bluetooth, the second HDMI output and the HDMI input, eMMC, the NPU
+
+**[The page for this board](docs/rk3588/rock-5b-plus.md)** has every difference, the wiring of the serial adapter, and the steps at the board in their
+order. [How the Orange Pi is set up](docs/rk3588/HOWTO.md) · [The whole list of what is to do](docs/rk3588/todo.md#radxa-rock-5b)
 
 > [!IMPORTANT]
 > **There is no proprietary Apple software in this repository:** no macOS, no kernel, no firmware, no SDK, and no download of any
@@ -14,71 +45,6 @@ It is an experiment. Some ports have never had a device in them, and you should 
 > Some patches, most of them from the original project, are for source code that Apple has published itself under the Apple
 > Public Source License; [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) lists them. This project is not connected with Apple and not
 > endorsed by it. Apple, macOS and Metal are trademarks of Apple Inc.
-
-## Status, 27 December 2026
-
-macOS 27.2.1 starts from an NVMe SSD to the desktop on an Orange Pi 5 Plus with 16 GB.
-
-| [![From the reset to About This Mac and System Report](docs/rk3588/images/boot.webp)](docs/rk3588/video/boot.mp4) | [![Doom 3 at 60 pictures a second](docs/rk3588/images/doom3.webp)](docs/rk3588/video/doom3.mp4) |
-|---|---|
-| **From reset to desktop**, About This Mac and System Report ([video](docs/rk3588/video/boot.mp4), 83 s; the preview runs four times as fast) | **Doom 3's demo**, loading and running ([video](docs/rk3588/video/doom3.mp4), 77 s; the preview runs twice as fast) |
-
-![The top of the board: which connectors and chips work in macOS](docs/rk3588/images/ports-front.webp)
-![The bottom of the board: the NVMe slot and the network chips work, the SD card starts the board and can be read, and nobody has started on the connectors for a display, touch and a camera](docs/rk3588/images/ports-back.webp)
-
-**Works**
-
-- The desktop, drawn by the Mali-G610 through a Metal driver of this project's; Metal and OpenGL for programs and games
-- All 8 processor cores, 11.9 GB of memory for macOS and 3.1 GB for the GPU, which borrows up to 6 GB more from macOS when it needs them
-- NVMe SSD, network at 1 Gbit/s, keyboard, mouse and storage on the USB 3 ports, one HDMI output with sound
-- The SD card that is in the slot at the start, read-only (driver by [Sven Guenther](https://github.com/0x6e3078))
-- Everyday programs: Safari, Mail (up to the account), Calendar, Photos, Maps, LibreOffice, Steam and some 30 others ([log](docs/rk3588/bringup-log.md))
-- Video in hardware: H.264, HEVC and VP9 in Safari, QuickTime Player and other programs, up to 4K ([numbers](malum-video/README.md))
-
-**Has a driver, but nobody has tried it with a device yet** ([list](docs/rk3588/hands-on.md))
-
-- USB 2 ports, USB-C, the second network port, 2.5 Gbit/s, the headphone jack, the microphone, other monitors
-
-**Not started: no driver yet, and nobody has tried**
-
-- Wi-Fi, the second HDMI output and the HDMI input, DisplayPort over USB-C, eMMC, the 40-pin header
-- The NPU, and AV1 in hardware
-- macOS updates. Do not install them.
-
-**Tried, and does not work**
-
-- Signing in to an Apple Account fails, and so nothing can be installed from the App Store ([why](docs/rk3588/todo.md#next)).
-
-**Not planned**
-
-- Protected video (streaming services). Music and TV open and play what is not protected ([after one setting](docs/rk3588/HOWTO.md#services-to-turn-off)).
-
-### Games, compared with Linux
-
-Pictures per second on the same board, both with the GPU at 1000 MHz and the same settings ([how it was
-measured](docs/rk3588/performance.md)):
-
-| Game | macOS | Linux |
-|---|---|---|
-| Doom 3 (demo), 1280x720 | 95 | 138 |
-| OpenArena, OpenGL 1, 1280x720 | 142 | 173 |
-| OpenArena, OpenGL 2, 1280x720 | 52 | 61 |
-| SuperTuxKart, Vulkan, 1280x720 | 82 | 105 |
-| SuperTuxKart, OpenGL, 1280x720 | 59 | 91 |
-| vkQuake, Vulkan, 1280x720 | 123 | 124 |
-| Luanti, 1024x600 | 142 | 202 |
-
-### To do
-
-- Find out why games are slower in macOS than in Linux
-- Start without an SD card, with the whole system on the M.2 drive
-- The [Radxa ROCK 5B+](docs/rk3588/rock-5b-plus.md): prepared, but not started once; the second HDMI output and the NPU
-- Write anew what was made after GPL drivers, before anything of it can go into ProjectMalum ([which files, and all licences](docs/rk3588/licensing.md))
-
-[The whole list](docs/rk3588/todo.md), with known faults · [What needs somebody at the board](docs/rk3588/hands-on.md)
-
-<sub>Pictures of the board: Shenzhen Xunlong Software (Orange Pi), with this project's labels. Doom 3 is id Software's; its demo is
-not part of this repository.</sub>
 
 ---
 

@@ -10,6 +10,7 @@
  * (the hardware cursor plane), or copied to the scanout buffer as a whole if that is not possible. The cursor is blended
  * into the copy. One picture per HDMI vertical sync. */
 
+#include "display_colors.hpp"
 #include <stdint.h>
 
 namespace malum {
@@ -34,6 +35,9 @@ struct Scanout {
      * 4 KB; a frame has its own at first, and `pa` = 0 gives them back to it. False: it cannot. Null: it never can. */
     bool (*pages)(uint32_t index, uint32_t offset, uint64_t pa, uint32_t size) noexcept;
     void (*pages_set)() noexcept; /* after the last pages(), before flip() */
+    /* Everything on the display gets these colours from the next frame on, without a new picture. Null: it cannot. Called with
+     * `lock` held, as flip() is. */
+    void (*colors)(const colors::Colors &colors) noexcept;
     /* blocks until the next vertical blank; null: pace by the clock */
     bool (*wait_vsync)() noexcept;
     /* null: the output stays on */

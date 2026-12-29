@@ -41,8 +41,10 @@ These files have about 2,800 lines, with much in them that is this project's own
 | `malum-xlate/malum_el2.c`: `MALUM_MON_DEBUG_PA` | A tool for debugging that reads another core's position, after Rockchip's `rockchip_debug.c`. Arm's architecture manual describes these registers |
 | `malum-kext/rtc_hym8563.hpp`, `usb_c_port.hpp` | Written from general knowledge of the chips (NXP PCF8563, onsemi FUSB302B). To be compared with the data sheets |
 
-The RK3588's manual (TRM) was never opened for this port, though three files named it. It is public in part, and should
-have many of the registers of parts 1 and 2: what can be taken from it needs no clean-room.
+The RK3588's manual (TRM V1.0 of 2022) has been open for three things so far, on 29 December: the display controller's colour table (`display_colors.hpp`
+and the registers for it in `display_rk3588.cpp`), all of `rga_rk3588.cpp`, the 2D engine with its power, clocks and reset,
+and power, clocks and reset of the AV1 decoder (`av1_rk3588.cpp`). The display controller's other registers are in it as well, and should have many of those of parts 1 and 2:
+what can be taken from it needs no clean-room.
 
 ## 3. Not MIT, but with a licence of its own
 
@@ -52,6 +54,8 @@ have many of the registers of parts 1 and 2: what can be taken from it needs no 
 | `malum-kext/mali_*` (but `mali_supply_rk3588.cpp`), `malum-metal/drm-mali/malum_drm_mali.c`, `mali_selftest.c` | BSD-2-Clause-Patent | After Ken-u's driver, and after Panthor, which is "GPL-2.0 or MIT" and used under MIT here. Complies with both notices kept |
 | `malum-kext/vop_scale.hpp` | MIT | After `rockchip_drm_vop2.c`, "GPL-2.0+ or MIT". Complies with the notice |
 | `malum-kext/vdec_rk3588.cpp`, the decoder's own registers | MIT | After Rockchip's `mpp_rkvdec2.c`, "GPL-2.0+ or MIT". Complies with the notice |
+| `malum-kext/av1_rk3588.cpp`, starting a job and its end; `kAv1Buffers` in `malum-video/mpp_malum.c` | MIT | After Rockchip's `mpp_av1dec.c`, "GPL-2.0+ or MIT". Complies with the notice |
+| `malum-kext/av1_rk3588.cpp`, the IOMMU's registers; `VeriSiliconEntries` in `vdec_mmu.hpp` | MIT | After VeriSilicon's `hantro_mmu.c` and `hantrommu.h` of 2021, whose notice gives the choice between MIT and GPL ([copy](https://github.com/XUANTIE-RV/vpu-vc8000d-kernel/tree/master/linux/subsys_driver)). Linux's drivers for this IOMMU are GPL only, and were not opened. Complies with the notice |
 | `malum-kext/scmi_rk3588.hpp` | BSD-3-Clause | After TF-A's `scmi-msg`. Complies with the notice |
 | Rockchip's MPP, which `malum-video/build_mpp.sh` fetches, and `mpp-macos.patch` for it | Apache-2.0; about half of the files also MIT | The patch changes one file that is Apache-2.0 only (`h264d_init.c`). Free, but not MIT: a question for Cam396, as it stays outside and is fetched |
 | `malum-video/vt_decoder_spi.h` | BSD-2-Clause | From WebKit. Complies |

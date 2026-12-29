@@ -873,6 +873,70 @@ bool mfb_start_hardware(void *self) noexcept {
 }
 
 /* WindowServer (and start, below) select the output mode by element IDs, colour first. */
+/* The colours of the whole display (display_colors.hpp). Under g_out.lock. */
+colors::Colors g_colors{};
+
+template <class Change> void change_colors(Change change) noexcept {
+    if (g_out.lock) kpi_IOLockLock(g_out.lock);
+    change(g_colors);
+    g_out.colors(g_colors);
+    if (g_out.lock) kpi_IOLockUnlock(g_out.lock);
+}
+
+constexpr uint32_t kMatrixOfDisplay = 9u; /* the only place in the colour pipeline that WindowServer names */
+
+/* Night Shift */
+IOReturn mfb_set_matrix(void *, uint32_t place, const int64_t (*from)[9]) noexcept {
+    colors::Matrix matrix{};
+    if (place != kMatrixOfDisplay || !from) return kIOReturnBadArgument;
+    if (colors::read(*from, matrix)) change_colors([&](colors::Colors &c) { c.night_shift = matrix; });
+    return kIOReturnSuccess;
+}
+
+IOReturn mfb_get_matrix(const void *, uint32_t place, int64_t (*to)[9]) noexcept {
+    if (place != kMatrixOfDisplay || !to) return kIOReturnBadArgument;
+    for (uint32_t i = 0u; i < 9u; ++i)
+        (*to)[i] = g_colors.night_shift.m[i];
+    return kIOReturnSuccess;
+}
+
+/* The Color Filters. What the matrix may add before and behind it is always 0 in 27.2.1. Null: no filter. */
+struct FilterMatrix {
+    int64_t before[3], m[9], behind[3];
+};
+IOReturn mfb_swap_set_color_matrix(void *, const FilterMatrix *from, uint32_t place,
+                                   uint32_t option) noexcept {
+    colors::Matrix matrix{};
+    if (place != 2u || option != 0u) return kIOReturnBadArgument;
+    if (from) {
+        for (uint32_t i = 0u; i < 3u; ++i)
+            if (from->before[i] != 0 || from->behind[i] != 0) return kIOReturnUnsupported;
+        if (!colors::read(from->m, matrix)) return kIOReturnBadArgument;
+    }
+    change_colors([&](colors::Colors &c) { c.filter = matrix; });
+    return kIOReturnSuccess;
+}
+
+IOReturn mfb_set_contrast(void *, const uint32_t *bits) noexcept {
+    uint32_t level = 0u;
+    if (!bits || !colors::read_contrast(*bits, level)) return kIOReturnBadArgument;
+    change_colors([&](colors::Colors &c) { c.contrast = level; });
+    return kIOReturnSuccess;
+}
+
+/* Mode 1 is the classic Invert Colors. */
+IOReturn mfb_set_color_remap_mode(void *, uint32_t mode) noexcept {
+    if (mode > 1u) return kIOReturnUnsupported;
+    change_colors([&](colors::Colors &c) { c.inverted = mode == 1u; });
+    return kIOReturnSuccess;
+}
+
+IOReturn mfb_get_color_remap_mode(const void *, uint32_t *mode) noexcept {
+    if (!mode) return kIOReturnBadArgument;
+    *mode = g_colors.inverted ? 1u : 0u;
+    return kIOReturnSuccess;
+}
+
 IOReturn mfb_set_digital_out_mode(void *self, uint32_t color_id, uint32_t timing_id) noexcept {
     klog("[MALUM-IOMFB] set_digital_out_mode(color %u, timing %u)\n", color_id, timing_id);
     if (color_id != kColorId) return kIOReturnUnsupported;
@@ -1207,6 +1271,8 @@ void publish_attributes(void *self) noexcept {
     OSObject *product = kpi_OSDictionary_withCapacity(6u);
     dstr(product, "ManufacturerID",
          (g_out.manufacturer && g_out.manufacturer[0]) ? g_out.manufacturer : "MLM");
+    /* The maker as a number: the only form that QuartzCore reads (from Pectin, display_bcm2712.cpp, by Cosmo). */
+    if (g_has_edid) dnum(product, "LegacyManufacturerID", static_cast<uint32_t>(g_edid[8]) << 8 | g_edid[9]);
     dnum(product, "ProductID", g_has_edid ? (g_edid[10] | (g_edid[11] << 8)) : 0u);
     dnum(product, "SerialNumber",
          g_has_edid ? (g_edid[12] | (g_edid[13] << 8) | (g_edid[14] << 16) |
@@ -1429,6 +1495,14 @@ IOService *start(IOService *provider, const Scanout &scanout) noexcept {
     set_vslot(g_vptr, kpi::kSlotMfbSurfaceLayerUnmap, mfb_nothing);
     set_vslot(g_vptr, kpi::kSlotMfbGetProtectionOptions, mfb_get_protection_options);
     set_vslot(g_vptr, kpi::kSlotMfbSetDigitalOutMode, mfb_set_digital_out_mode);
+    if (g_out.colors) {
+        set_vslot(g_vptr, kpi::kSlotMfbSetMatrix, mfb_set_matrix);
+        set_vslot(g_vptr, kpi::kSlotMfbGetMatrix, mfb_get_matrix);
+        set_vslot(g_vptr, kpi::kSlotMfbSwapSetColorMatrix, mfb_swap_set_color_matrix);
+        set_vslot(g_vptr, kpi::kSlotMfbSetContrast, mfb_set_contrast);
+        set_vslot(g_vptr, kpi::kSlotMfbSetColorRemapMode, mfb_set_color_remap_mode);
+        set_vslot(g_vptr, kpi::kSlotMfbGetColorRemapMode, mfb_get_color_remap_mode);
+    }
 
     kpi_bzero(g_self, kInstanceSize);
     kpi_IOMobileFramebufferLegacy_ctor(g_self, g_meta.as_meta());

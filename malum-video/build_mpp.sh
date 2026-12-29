@@ -1,5 +1,6 @@
 #!/bin/bash
-# Rockchip's MPP (Apache-2.0, in part also MIT) for macOS, only its decoders for H.264, HEVC and VP9 on the RK3588's VDPU381:
+# Rockchip's MPP (Apache-2.0, in part also MIT) for macOS, only its decoders for H.264, HEVC and VP9 on the RK3588's VDPU381
+# and for AV1 on its VDPU981:
 #
 #   MACOS_SDK=<MacOSX.sdk> ./build_mpp.sh WORK        # WORK/libmpp.a
 #
@@ -24,18 +25,18 @@ rm -rf "$WORK/obj" && mkdir "$WORK/obj" # no object of a file that is not on the
 cd "$SRC"
 mapfile -t FILES < <(
     ls osal/*.c osal/linux/*.c kmpp/base/kmpp_{obj,meta}.c osal/allocator/allocator_std.c osal/driver/mpp_device.c mpp/*.c mpp/base/*.c mpp/codec/mpp_*.c \
-        mpp/codec/dec/{common,h264,h265,vp9}/*.c mpp/hal/{hal_task,mpp_hal}.c mpp/hal/common/*.c mpp/hal/common/h265/*.c \
-        mpp/hal/rkdec/common/*.c mpp/hal/rkdec/{h264d,h265d,vp9d}/*_{com,vdpu34x}.c mpp/vproc/mpp_dec_vproc.c \
+        mpp/codec/dec/{common,h264,h265,vp9,av1}/*.c mpp/hal/{hal_task,mpp_hal}.c mpp/hal/common/*.c mpp/hal/common/{h265,av1}/*.c \
+        mpp/hal/rkdec/common/*.c mpp/hal/rkdec/{h264d,h265d,vp9d}/*_{com,vdpu34x}.c mpp/hal/vpu/av1d/*.c mpp/vproc/mpp_dec_vproc.c \
         2> /dev/null | grep -vE '/(mpp_(dmabuf|eventfd|platform|runtime|sys\.)|mpp_enc_|mpp_rc|mpp_info)[a-z0-9_]*\.?c$|_enc[a-z_]*\.c$'
 )
 INC=() # directories without what is left out would do, but MPP includes across them
 while read -r dir; do INC+=(-I "$dir"); done < <(find inc osal/inc osal osal/driver/inc osal/allocator mpp/inc mpp/base/inc mpp/common \
-    mpp/codec/inc mpp/codec/dec mpp/hal/inc mpp/hal/common mpp/hal/rkdec mpp/vproc/inc mpp/codec/rc mpp/vproc kmpp -type d -not -name test)
+    mpp/codec/inc mpp/codec/dec mpp/hal/inc mpp/hal/common mpp/hal/rkdec mpp/hal/vpu/av1d mpp/vproc/inc mpp/codec/rc mpp/vproc kmpp -type d -not -name test)
 CLANG=${CLANG:-clang}
 compile() {
     local extra=()
     case $1 in osal/linux/*) extra=(-Dlinux) ;; esac
-    "$CLANG" -target arm64-apple-macos15.0 -isysroot "$MACOS_SDK" -O2 -mcpu=cortex-a76 -fPIC -fvisibility=hidden -w -std=gnu11 -DHAVE_H264D=1 -DHAVE_H265D=1 -DHAVE_VP9D=1 \
+    "$CLANG" -target arm64-apple-macos15.0 -isysroot "$MACOS_SDK" -O2 -mcpu=cortex-a76 -fPIC -fvisibility=hidden -w -std=gnu11 -DHAVE_H264D=1 -DHAVE_H265D=1 -DHAVE_VP9D=1 -DHAVE_AV1D=1 \
         -I "$HERE/shim" -include "$HERE/shim/shim.h" -I "$HERE" \
         -Wno-incompatible-function-pointer-types -Wno-int-conversion "${INC[@]}" "${extra[@]}" -I "$HERE/../malum-kext" -c "$1" -o "$2"
 }

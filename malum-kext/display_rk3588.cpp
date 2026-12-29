@@ -30,6 +30,11 @@ constexpr uint32_t kVersion = 0x004u;
 constexpr uint32_t kVp0IntClear = 0x0a4u;
 constexpr uint32_t kVp0IntRaw = 0x0acu;
 constexpr uint32_t kVp0Ctrl = 0xc00u;
+constexpr uint32_t kVp0Table = 0xc10u,
+                   kVp0TableAddress = 0xc20u; // the 3D LUT: its switches, and where it is in memory
+constexpr uint32_t kTableOn = 1u << 0, kTableUpdate = 1u << 2;
+/* Reading tables from memory: a switch of its own, and the number of these reads on the bus, which no window has */
+constexpr uint32_t kTableReads = 0x024u, kTableReadsMask = 0xf3u, kTableReadsOn = 0xdu << 4 | 1u << 0;
 constexpr uint32_t kVp0HTotal = 0xc48u, kVp0VTotal = 0xc50u; // bits 28:16
 constexpr uint32_t kWinCtrl = 0x1810u;                       // bit 0: on, bits 5:1: format, 0 = ARGB8888
 constexpr uint32_t kWinAddress = 0x1814u;
@@ -49,6 +54,10 @@ constexpr uint32_t kVp0Standby = 1u << 31;
 constexpr uint32_t kVp0 = 1u << 0; // in kCfgDone: set until the frame start that takes the settings over
 constexpr uint32_t kCommitVp0 = 1u << 15 | kVp0 << 16 | kVp0;
 constexpr uint64_t kFramesBytes = 48u << 20;
+/* The colour tables lie at the end of the frames' memory, which the IOMMUs show to the controller at its own address. One after
+ * the other, because the controller may still read the last one. */
+constexpr uint32_t kColorTables = 4u, kTableRoom = 0x2000u;
+static_assert(colors::Table::kBytes <= kTableRoom);
 constexpr uint32_t kProviderSize = 0x180u;
 
 MmioRegion g_vop{};
@@ -92,7 +101,7 @@ bool wait_vsync() noexcept {
 bool resize(uint32_t width, uint32_t height, uint32_t &stride) noexcept {
     const uint32_t shown = g_vop.rd32(kWinShown), bytes = (width * 4u + 63u) & ~63u;
     vop::Scale next{};
-    if (static_cast<uint64_t>(bytes) * height > g_frame_bytes ||
+    if (static_cast<uint64_t>(bytes) * height > g_frame_bytes - kColorTables * kTableRoom ||
         !vop::scale(width, height, (shown & 0x1fffu) + 1u, (shown >> 16 & 0x1fffu) + 1u, next))
         return false;
     g_scale = next;
@@ -130,6 +139,27 @@ void flip(uint32_t index) noexcept {
         g_vop.wr32(kWinFactors, g_scale.factors);
     }
     g_vop.wr32(kWinAddress, g_base + index * g_frame_bytes);
+    g_vop.wr32(kCfgDone, kCommitVp0);
+}
+
+volatile uint64_t *g_colors = nullptr;
+uint32_t g_colors_at = 0u, g_colors_next = 0u;
+
+void set_colors(const colors::Colors &wanted) noexcept {
+    if (wanted.plain()) {
+        g_vop.wr32(kVp0Table, 0u);
+    } else {
+        const uint32_t offset = g_colors_next * kTableRoom;
+        g_colors_next = (g_colors_next + 1u) % kColorTables;
+        volatile uint64_t *table = g_colors + offset / sizeof(uint64_t);
+        colors::Table::make(wanted, [&](uint32_t n, uint64_t low, uint64_t high) noexcept {
+            table[2u * n] = low;
+            table[2u * n + 1u] = high;
+        });
+        platform::dsb_sy();
+        g_vop.wr32(kVp0TableAddress, g_colors_at + offset);
+        g_vop.wr32(kVp0Table, kTableOn | kTableUpdate);
+    }
     g_vop.wr32(kCfgDone, kCommitVp0);
 }
 
@@ -273,10 +303,11 @@ bool register_rk3588_display(uint64_t vop, uint64_t frames) noexcept {
     bool two = false;
     if (frames != 0u) {
         two = (frames & 0xffffu) == 0u && frames + kFramesBytes <= 0x100000000ULL &&
-              2ULL * g_frame_bytes <= kFramesBytes;
+              2ULL * (g_frame_bytes + kColorTables * kTableRoom) <= kFramesBytes;
         if (two) {
             g_base = static_cast<uint32_t>(frames);
             g_frame_bytes = static_cast<uint32_t>(kFramesBytes / 2u); /* room for a larger desktop */
+            g_colors_at = static_cast<uint32_t>(frames + kFramesBytes - kColorTables * kTableRoom);
         } else {
             klog("[MALUM-RKDISP] malum_vop_fb=0x%llx is not usable\n",
                  static_cast<unsigned long long>(frames));
@@ -337,6 +368,13 @@ bool register_rk3588_display(uint64_t vop, uint64_t frames) noexcept {
         start_iommu(booted, static_cast<uint64_t>(stride) * height, 2ULL * g_frame_bytes)) {
         so.pages = pages;
         so.pages_set = pages_set;
+    }
+    uint32_t tables = 1u;
+    (void)kpi_PE_parse_boot_argn("malum_vop_colors", &tables, sizeof(tables));
+    if (two && tables != 0u) {
+        g_colors = reinterpret_cast<volatile uint64_t *>(va + (g_colors_at - g_base));
+        g_vop.wr32(kTableReads, (g_vop.rd32(kTableReads) & ~kTableReadsMask) | kTableReadsOn);
+        so.colors = set_colors;
     }
     so.wait_vsync = wait_vsync;
     so.lock = kpi_IOLockAlloc();

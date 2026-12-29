@@ -24,8 +24,8 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "malum-xlate"))
 from appledt import DeviceTree, Property  # noqa: E402
-from malum_pack import (BA_PA, DT_IN, DT_PA, EL2_PA, PHYS_BASE, RD_PA, TC_PA, VIRT_BASE,  # noqa: E402
-                        drop_product_util, set_debug_ack_timeout)
+from malum_pack import (BA_PA, DT_IN, DT_PA, EL2_PA, PANIC_SIZE, PHYS_BASE, RD_PA, TC_PA, VIRT_BASE,  # noqa: E402
+                        drop_product_util, set_debug_ack_timeout, set_panic_region)
 from nvram import NVRAMBootSpec, empty_bank  # noqa: E402
 
 TIMER_HZ = 24_000_000
@@ -62,7 +62,9 @@ DROP_ARM_IO = ("pcie", "aes", "avp-ctrr", "avp-rtc", "avp-sealed-registers", "gf
                "iosurface-mapper", "pl031-rtc")  # malum_pack.py's list
 # The RK3588 has no PL031. Without an RTC the kernel boots, but waits about 60 s for one and starts its
 # clock at 1970-01-01 (measured in QEMU with rk3588_profile_qemu.py).
-BASE_BOOT_ARGS = "debug=0x14e serial=3 -v -noprogressonce keepsyms=1 -vm_compressor_wk_sw"
+# debug: malum_pack.py's 0x14e without 0x4 (DB_NMI). With that bit the kernel waits for a debugger after a panic, and the board stands still
+# until somebody switches it off; without it the board restarts (XNU, osfmk/kern/debug.c: panicDebugging).
+BASE_BOOT_ARGS = "debug=0x14a serial=3 -v -noprogressonce keepsyms=1 -vm_compressor_wk_sw"
 RD_PREBOOT_UUID = b"D10C5F4D-49C2-499F-96A2-16C7463AC473\x00"  # as malum_pack.py
 
 
@@ -94,16 +96,18 @@ def check_layout(mem_size: int, rd_len: int, reserved: list[tuple[int, int]], pa
     if pa_shift not in (0, HIGH_SHIFT):
         raise LayoutError(f"physical shift {pa_shift:#x} is neither 0 nor {HIGH_SHIFT:#x}")
     mem_end, bank_end = PHYS_BASE + pa_shift + mem_size, high_end if pa_shift else DRAM_LOW_END
-    if mem_end > bank_end:
-        raise LayoutError(f"kernel memory ends at {mem_end:#x}, past the DRAM bank end {bank_end:#x}")
+    # The report of a kernel panic lies behind the kernel's memory: RAM that the kernel does not manage (malum_pack.panic_region_layout()
+    # says why). Without it the panic itself faults, over and over, and the board neither reports nor restarts.
+    if mem_end + PANIC_SIZE > bank_end:
+        raise LayoutError(f"kernel memory and the panic log end at {mem_end + PANIC_SIZE:#x}, past the DRAM bank end {bank_end:#x}")
     if rd_len and RD_PA + pa_shift + rd_len > mem_end:
         raise LayoutError(f"ramdisk ends at {RD_PA + pa_shift + rd_len:#x}, past kernel memory end {mem_end:#x}")
     for base, size in reserved:
         if size <= 0 or base < 0:
             raise LayoutError(f"invalid reserved region {base:#x}+{size:#x}")
-        if base < mem_end and base + size > MALUM_LOW + pa_shift:
+        if base < mem_end + PANIC_SIZE and base + size > MALUM_LOW + pa_shift:
             raise LayoutError(f"firmware region {base:#x}..{base + size:#x} overlaps Malum's "
-                              f"{MALUM_LOW + pa_shift:#x}..{mem_end:#x}")
+                              f"{MALUM_LOW + pa_shift:#x}..{mem_end + PANIC_SIZE:#x}")
 
 
 def gpu_pool_args(gpu_size: int, borrow: int = 0, mem_size: int = HIGH_MEM_SIZE) -> str:
@@ -132,9 +136,10 @@ def _drop(dt: DeviceTree, path: str) -> None:
 
 
 # Interrupts (INTIDs, level-high) that the kext takes by the name of a node: lines of the PCIe controllers at 0xfe190000
-# and 0xfe180000 (INTx), EHCI and OHCI of each USB 2 port, and the video decoder's first core. From Linux's rk3588-base.dtsi.
+# and 0xfe180000 (INTx), EHCI and OHCI of each USB 2 port, the video decoder's first core, the
+# first RGA3 core and the AV1 decoder. From Linux's rk3588-base.dtsi, the last two from Rockchip's manual.
 INTERRUPTS = {"malum-eth0": (282,), "malum-eth1": (277,), "malum-usb2": (247, 248, 250, 251),
-              "malum-vdec": (127,)}
+              "malum-vdec": (127,), "malum-rga": (146,), "malum-av1": (140,)}
 
 
 def add_interrupts(dt: DeviceTree) -> None:
@@ -164,7 +169,7 @@ def build_device_tree(stock: bytes, board: Board, mem_size: int, tc_len: int, rd
     dt.set("/device-tree", "platform-name", b"vma2macos\x00")
     chosen = "/device-tree/chosen"
     dt.put_u64(chosen, "dram-base", PHYS_BASE + pa_shift)
-    dt.put_u64(chosen, "dram-size", mem_size)
+    dt.put_u64(chosen, "dram-size", mem_size + PANIC_SIZE)
     dt.put(chosen, "dram-type", board.dram_type.encode() + b"\x00")
     if dram_vendor:
         dt.put(chosen, "dram-vendor", dram_vendor.encode() + b"\x00")
@@ -184,6 +189,7 @@ def build_device_tree(stock: bytes, board: Board, mem_size: int, tc_len: int, rd
     dt.put(chosen, "nvram-current-bank", struct.pack("<I", 0))
     dt.put(chosen, "nvram-total-size", struct.pack("<I", 0x4000))
     dt.set("/device-tree/memory", "reg", struct.pack("<QQ", PHYS_BASE + pa_shift, mem_size))
+    set_panic_region(dt, PHYS_BASE + pa_shift + mem_size)
     dt.put(f"{chosen}/memory-map", "TrustCache", struct.pack("<QQ", TC_PA + pa_shift, tc_len))
     if rd_len:
         dt.put(chosen, "boot-ramdmg-size", struct.pack("<Q", rd_len))
@@ -261,7 +267,7 @@ def build_boot_args(dt_len: int, mem_size: int, rd_len: int = 0, extra: str = ""
     if len(cmdline) > 1023:  # CommandLine is char[1024] at 0x6c
         raise LayoutError(f"boot-args are {len(cmdline)} bytes; XNU's CommandLine holds at most 1023 + NUL")
     ba[0x6C:0x6C + len(cmdline)] = cmdline
-    struct.pack_into("<Q", ba, 0x478, mem_size)
+    struct.pack_into("<Q", ba, 0x478, mem_size + PANIC_SIZE)  # memSizeActual, which has to be dram-size
     return bytes(ba)
 
 

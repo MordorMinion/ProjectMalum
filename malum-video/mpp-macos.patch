@@ -1,3 +1,37 @@
+diff --git a/mpp/codec/dec/av1/av1d_parser.c b/mpp/codec/dec/av1/av1d_parser.c
+index 7f43b52..4e39f5b 100644
+--- a/mpp/codec/dec/av1/av1d_parser.c
++++ b/mpp/codec/dec/av1/av1d_parser.c
+@@ -672,7 +672,8 @@ static MPP_RET set_current_frame(Av1DecCtx *ctx)
+         av1d_frame_unref(ctx, frame);
+ 
+     mpp_frame_set_meta(frame->f, NULL);
+-    mpp_frame_set_width(frame->f, s->frame_width);
++    /* with super-resolution, s->frame_width is what is coded, and smaller */
++    mpp_frame_set_width(frame->f, s->upscaled_width);
+     mpp_frame_set_height(frame->f, s->frame_height);
+ 
+     /*
+@@ -681,9 +682,9 @@ static MPP_RET set_current_frame(Av1DecCtx *ctx)
+      * here should set hor_stride according to 8bit.
+      */
+     if (MPP_FRAME_FMT_IS_YUV_10BIT(ctx->pix_fmt))
+-        mpp_frame_set_hor_stride(frame->f, MPP_ALIGN(s->frame_width * s->bit_depth / 8, 8));
++        mpp_frame_set_hor_stride(frame->f, MPP_ALIGN(s->upscaled_width * 2, 64)); /* hal_av1d_vdpu.c: 16 bits each */
+     else
+-        mpp_frame_set_hor_stride(frame->f, MPP_ALIGN(s->frame_width, 8));
++        mpp_frame_set_hor_stride(frame->f, MPP_ALIGN(s->upscaled_width, 64)); /* as CoreVideo's rows */
+ 
+     mpp_frame_set_ver_stride(frame->f, MPP_ALIGN(s->frame_height, 8));
+     mpp_frame_set_errinfo(frame->f, 0);
+@@ -971,6 +972,7 @@ static MPP_RET av1d_parser2_syntax(Av1DecCtx *ctx)
+ 
+         if (ref_frame->f) {
+             pp->frame_refs[i].width  = mpp_frame_get_width(ref_frame->f);
++            pp->frame_refs[i].coded_width = h->ref_s[is_rk3588 ? ref_idx : i].frame_width;
+             pp->frame_refs[i].height = mpp_frame_get_height(ref_frame->f);;
+         }
+         pp->frame_refs[i].Index  = ref_frame->slot_index;
 diff --git a/mpp/codec/dec/h264/h264d_init.c b/mpp/codec/dec/h264/h264d_init.c
 index 7b4c187..52a2a78 100644
 --- a/mpp/codec/dec/h264/h264d_init.c
@@ -30,6 +64,100 @@ index ed5405c..1fd09de 100644
              if ((ctx->cfg->base.enable_vproc & MPP_VPROC_MODE_DETECTION) &&
                  ctx->width <= 1920 &&  ctx->height <= 1088)
                  mpp_frame_set_mode(frame->frame, MPP_FRAME_FLAG_DEINTERLACED);
+diff --git a/mpp/common/av1d_syntax.h b/mpp/common/av1d_syntax.h
+index c9f281e..c6f391c 100644
+--- a/mpp/common/av1d_syntax.h
++++ b/mpp/common/av1d_syntax.h
+@@ -198,6 +198,7 @@ typedef struct DXVA_PicParams_AV1_t {
+         RK_S32 wmmat[6];
+         RK_S32 wmmat_val[6];
+         RK_U16 alpha, beta, gamma, delta;
++        RK_U32 coded_width; /* before super-resolution; `width` is behind it */
+     } frame_refs[8];
+ 
+     struct {
+diff --git a/mpp/hal/vpu/av1d/hal_av1d_vdpu.c b/mpp/hal/vpu/av1d/hal_av1d_vdpu.c
+index aed6b3e..629d9e0 100644
+--- a/mpp/hal/vpu/av1d/hal_av1d_vdpu.c
++++ b/mpp/hal/vpu/av1d/hal_av1d_vdpu.c
+@@ -908,7 +908,7 @@ static void vdpu_av1d_set_reference_frames(Av1dHalCtx *p_hal, VdpuAv1dRegCtx *ct
+             const RK_S32 is_lst_overlay = (alt_frame_offset_in_lst == gld_frame_offset);
+             if (!is_lst_overlay) {
+                 RK_S32 lst_mi_cols =
+-                    (dxva->frame_refs[lst_buf_idx].width + 7) >> 3;
++                    (dxva->frame_refs[lst_buf_idx].coded_width + 7) >> 3;
+                 RK_S32 lst_mi_rows =
+                     (dxva->frame_refs[lst_buf_idx].height + 7) >> 3;
+                 // TODO(stan): what's the difference btw key_frame and intra_only?
+@@ -926,7 +926,7 @@ static void vdpu_av1d_set_reference_frames(Av1dHalCtx *p_hal, VdpuAv1dRegCtx *ct
+ 
+         if (GetRelativeDist(dxva, bwd_frame_offset, cur_frame_offset) > 0) {
+             RK_S32 bwd_mi_cols =
+-                (dxva->frame_refs[bwd_buf_idx].width + 7) >> 3;
++                (dxva->frame_refs[bwd_buf_idx].coded_width + 7) >> 3;
+             RK_S32 bwd_mi_rows =
+                 (dxva->frame_refs[bwd_buf_idx].height + 7) >> 3;
+             RK_S32 bwd_intra_only = dxva->frame_refs[bwd_buf_idx].intra_only ||
+@@ -941,7 +941,7 @@ static void vdpu_av1d_set_reference_frames(Av1dHalCtx *p_hal, VdpuAv1dRegCtx *ct
+ 
+         if (GetRelativeDist(dxva, alt2_frame_offset, cur_frame_offset) > 0) {
+             RK_S32 alt2_mi_cols =
+-                (dxva->frame_refs[alt2_buf_idx].width + 7) >> 3;
++                (dxva->frame_refs[alt2_buf_idx].coded_width + 7) >> 3;
+             RK_S32 alt2_mi_rows =
+                 (dxva->frame_refs[alt2_buf_idx].height + 7) >> 3;
+             RK_S32 alt2_intra_only =
+@@ -958,7 +958,7 @@ static void vdpu_av1d_set_reference_frames(Av1dHalCtx *p_hal, VdpuAv1dRegCtx *ct
+         if (GetRelativeDist(dxva, alt_frame_offset, cur_frame_offset) > 0 &&
+             ref_stamp >= 0) {
+             RK_S32 alt_mi_cols =
+-                (dxva->frame_refs[alt_buf_idx].width + 7) >> 3;
++                (dxva->frame_refs[alt_buf_idx].coded_width + 7) >> 3;
+             RK_S32 alt_mi_rows =
+                 (dxva->frame_refs[alt_buf_idx].height + 7) >> 3;
+             RK_S32 alt_intra_only = dxva->frame_refs[alt_buf_idx].intra_only ||
+@@ -973,7 +973,7 @@ static void vdpu_av1d_set_reference_frames(Av1dHalCtx *p_hal, VdpuAv1dRegCtx *ct
+ 
+         if (ref_stamp >= 0 && dxva->frame_refs[lst2_buf_idx].Index >= 0) {
+             RK_S32 lst2_mi_cols =
+-                (dxva->frame_refs[lst2_buf_idx].width + 7) >> 3;
++                (dxva->frame_refs[lst2_buf_idx].coded_width + 7) >> 3;
+             RK_S32 lst2_mi_rows =
+                 (dxva->frame_refs[lst2_buf_idx].height + 7) >> 3;
+             RK_S32 lst2_intra_only =
+@@ -1055,7 +1055,7 @@ static void vdpu_av1d_set_reference_frames(Av1dHalCtx *p_hal, VdpuAv1dRegCtx *ct
+             RK_S32 prim_buf_idx = dxva->primary_ref_frame;
+             ctx->resolution_change =
+                 cur_mi_cols !=
+-                (RK_S32)((dxva->frame_refs[prim_buf_idx].width + 7) >>
++                (RK_S32)((dxva->frame_refs[prim_buf_idx].coded_width + 7) >>
+                          3) ||
+                 cur_mi_rows !=
+                 (RK_S32)((dxva->frame_refs[prim_buf_idx].height + 7) >>
+@@ -2153,10 +2153,10 @@ MPP_RET vdpu_av1d_gen_regs(void *hal, HalTaskInfo *task)
+     regs->vdpu_av1d_pp_cfg.swreg322.sw_pp_in_format = 0;
+     regs->vdpu_av1d_pp_cfg.swreg394.sw_pp0_dup_hor = 1;
+     regs->vdpu_av1d_pp_cfg.swreg394.sw_pp0_dup_ver = 1;
+-    regs->vdpu_av1d_pp_cfg.swreg331.sw_pp_in_height = height / 2;
+-    regs->vdpu_av1d_pp_cfg.swreg331.sw_pp_in_width = width / 2;
+-    regs->vdpu_av1d_pp_cfg.swreg332.sw_pp_out_height = height;
+-    regs->vdpu_av1d_pp_cfg.swreg332.sw_pp_out_width = width;
++    regs->vdpu_av1d_pp_cfg.swreg331.sw_pp_in_height = (height + 1) / 2; /* the last row and column of odd sizes, too */
++    regs->vdpu_av1d_pp_cfg.swreg331.sw_pp_in_width = (dxva->upscaled_width + 1) / 2; /* behind the super-resolution */
++    regs->vdpu_av1d_pp_cfg.swreg332.sw_pp_out_height = MPP_ALIGN(height, 2);
++    regs->vdpu_av1d_pp_cfg.swreg332.sw_pp_out_width = MPP_ALIGN(dxva->upscaled_width, 2);
+     regs->vdpu_av1d_pp_cfg.swreg329.sw_pp_out_y_stride = hor_stride;
+     regs->vdpu_av1d_pp_cfg.swreg329.sw_pp_out_c_stride = hor_stride;
+ 
+@@ -2213,6 +2213,8 @@ MPP_RET vdpu_av1d_gen_regs(void *hal, HalTaskInfo *task)
+ 
+         if ((mpp_frame_get_fmt(mframe) & MPP_FRAME_FMT_MASK) == MPP_FMT_YUV420SP)
+             out_fmt = 3;
++        else
++            out_fmt = 1; /* 16 bits for each number, the ten at the top, as CoreVideo has them */
+ 
+         /*
+          * out_fmt:
 diff --git a/osal/mpp_singleton.c b/osal/mpp_singleton.c
 index 57956df..32f1d83 100644
 --- a/osal/mpp_singleton.c

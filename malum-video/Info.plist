@@ -47,6 +47,7 @@
 					<string>avc1</string>
 					<string>hvc1</string>
 					<string>vp09</string>
+					<string>av01</string>
 				</array>
 				<key>VTIsHardwareAccelerated</key>
 				<true/>

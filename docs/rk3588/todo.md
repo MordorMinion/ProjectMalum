@@ -10,19 +10,43 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
   - [ ] At the highest settings 1920x1080 has 3 pictures a second, with more than 200 ms of the GPU for each. Which of the settings cost that
   - [ ] With Metal's performance HUD switched on for all programs, about one start in three stays at the first picture: the driver has nothing left
         to do, and the game waits. Without the HUD all of six starts went well
-- [ ] **A kernel panic does not restart the board.** It stands still with the last picture until somebody switches the power ("Nested panic stall" on the serial
-      console), which nobody can from afar. The watchdog that test images have could be started in the panic
+- [x] **A kernel panic restarts the board** (29 December), after 2 s. The kernel had no memory for its report and panicked again while writing it, and its
+      boot-arg `debug` had it wait for a debugger. The Raspberry Pi's boot-args have that bit (0x4) too
+  - [ ] The report survives the restart in memory ("iBoot didn't extract panic log from previous session crash"), but nobody makes a file of it, as iBoot does on a
+        Mac. The loader could
+- [ ] **Night Shift:** the display controller does its part, with the colours that Pectin's tests have for 2700 K, but macOS does not send them. It says itself that
+      televisions and projectors get none, and takes the NanoKVM for one (96 x 54 cm). A kernel that called it a monitor of 27 inches did not change
+      that. `corebrightnessd` also starts before WindowServer here and finds no display until it is restarted. Look again with a real monitor
 - [ ] **The main project's new folders** (`docs/BOARDS.md` there, 28 December). The merge of v0.3.5 is its step 1 for older branches; the other steps move this
       branch's files to `drivers/experimental/rk3588/`, `boards/experimental/orange-pi-5-plus/` and `core/`
   - [ ] Its order for the RK3588 is small parts: interrupts and serial output, then a disk, then network and USB, then HDMI, the GPU last. Cam396 and
         kuudori agreed in #57 that this port does the first two, and that the Orange Pi 5 Plus is its board
-    - [x] Part 1 on the branch `port/orange-pi-5-plus` (28 December): kernel, serial console and interrupts, run on the board
-    - [ ] Part 2: NVMe. Before it, `klog()`'s part for numbers and the shim's `IC IALLUIS` for the Cortex-A55, both in `core/`
+    - [x] Part 1, [#72](https://github.com/Cam396/ProjectMalum/pull/72) (28 December): kernel, serial console and interrupts, run on the board
+          Cam396 made it the shared base for all RK3588 boards on 29 December (in #74). Their order: #72, #73 (0x6e3078's hooks in `core/`), the ROCK 5B as a small
+          board on top of #72, more cores, RAM above 4 GiB, 0x6e3078's SD driver. When #73 is in and has run on a board, its console and timer replace #72's
+    - [x] Before part 2: `klog()`'s part for numbers, the NVMe driver and its helpers in `core/`
+          ([#75](https://github.com/Cam396/ProjectMalum/pull/75), [#76](https://github.com/Cam396/ProjectMalum/pull/76),
+          [#84](https://github.com/Cam396/ProjectMalum/pull/84)): merged
+    - [ ] Part 2: NVMe on the Orange Pi 5 Plus, read-only. The switch for it is [#89](https://github.com/Cam396/ProjectMalum/pull/89); the board's part is ready on
+          `port/orange-pi-5-plus-nvme`, to be offered when that is in. [#87](https://github.com/Cam396/ProjectMalum/pull/87) changes the same entry file
+    - [ ] Part 3: writing to it, on a drive that can be lost. Still to do: the drive's vendor and device number; macOS cuts its requests to the 128 KiB that this
+          Intel drive takes, which made it 447 MB/s instead of 1200 in our branch; the time the PCIe controller gets for the last writes
+    - [ ] **No `malum_sd_rw=1` until this is done:** 0x6e3078's SD driver, which this branch has too (`malum-kext/dwmmc_rk3588.cpp`), does not look at the card's
+          error bits after a write, so a write that the card refused can count as done (Cam396 in #77, 29 December; the same here). Without that boot-arg the
+          card is read-only. Take the corrected version over from #77, also if parts are written again because of the question about their source
+    - [ ] x86 programs on the A55 cores: they have 4 KiB pages, where `IC IVAU` of the kernel's address may miss (see the log of 29 December). Our shim has
+          `IC IALLUIS`; not tried, as Rosetta is not installed on the board
+- [ ] From Cam396's last run of #66 (merged on 29 December): in 2 of 160 runs `Math.trunc()` stayed at 60 ns for more than six seconds while `floor` and
+      `round` were fast, so there is a second, rarer cause. Never wrong. And two small things: `if (!is_frint(old)) return false;` before the compare and
+      swap in `jit_code.cpp`, and with the vector path off a site that stays takes the kext's lock at every trap
+- [ ] JavaScript's `switch` on numbers that are not whole takes 50 to 106 ns: the same `FRINT32Z`, but `FCMP` has its operands the other way round, which
+      `frint_site.h` does not recognise. `%` (222 ns) has no conversion before it, so it needs another idea
 - [ ] One ray in a few 100,000 of `tests/rays.m` hits another triangle than in the calculation, or none, in random scenes: 4 of 48 runs, with this driver
       and the one before. Whether it goes along an edge, where both are right
+- [ ] At the login window `audiomxd` takes 75 % of a core and `configd` 25, for as long as nobody logs in. After that both are at rest
 - [ ] **Games are slower than in Linux** (60 to 99 %, [performance.md](performance.md)). vkQuake is the game to measure Metal with: it is the
       same source on both systems and works the GPU. To find out, in this order:
-  - [ ] The OpenGL games: Doom 3 95 of 138, OpenArena 142 of 173, Luanti 142 of 202. The thread that translates OpenGL to Metal sets
+  - [ ] The OpenGL games: Doom 3 102 of 138, OpenArena 143 of 173, Luanti 142 of 202. The thread that translates OpenGL to Metal sets
         the pace in Doom 3: 91 % busy, half of it Apple's own code. This port's driver is 26 %, spread thinly: recording a draw 9,
         `-commit` 6, buffers over the program's memory 3 (an import into the GPU for each)
   - [ ] vkQuake without ambient occlusion: 273 of 391
@@ -78,7 +102,7 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
       without any driver of the RK3588. Tested there with the project's checks, and on the Orange Pi as part of this branch; not on a Raspberry Pi.
       This branch keeps them too, as it needs them.
   - `general/faster-instruction-emulation`, five commits: `LDRAA`, `LDAPUR`, `STLUR`, `EOR3`, `BCAX`, `CFINV`, `RMIF`, and `FRINT32Z` in JavaScript
-  - `general/frint32z-in-javascript`, [#66](https://github.com/Cam396/ProjectMalum/pull/66): `FRINT32Z` by itself on the main project's new folders, without the veneers, as Cam396 asked in #64
+  - `general/frint32z-in-javascript`, [#66](https://github.com/Cam396/ProjectMalum/pull/66): `FRINT32Z` by itself on the main project's new folders, without the veneers, as Cam396 asked in #64. **Merged on 29 December**
   - `general/nvram-boot-disk`: NVRAM variables were only saved at shutdown when macOS is on APFS
   - `general/sound-late-writes`: Safari's long writes counted as late
   - `general/qemu-boot`: `boot_vma2_qemu.py` runs again
@@ -124,7 +148,7 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
     `corecrypto pages: rewrite (malum_pacrw=1 fips_mode=0x4)` here
 - [ ] **Take over from [Pectin](https://github.com/Cosmo/pectin),** the sister project for the Raspberry Pi 5 by Cosmo (MIT), read on 27 December:
   - [ ] its drivers lie in the place of Xsan in the kernel, and no longer in FairPlay's (`8090fa5`)
-  - [ ] Night Shift, Invert Colors, contrast and the colour filters of Accessibility (`2aef36e`, `2f9a18b`, `bc4962e`)
+  - [x] Invert Colors, contrast and the colour filters of Accessibility (`2aef36e`, `2f9a18b`, `bc4962e`), here in the display controller; Night Shift: above
   - [ ] the monotonic clock goes on after a power loss (`37eaf8b`); without it macOS once showed 2029 there
   - [ ] raw reads and writes of any size (`4df8cad`), sound with 5.1 channels and volume keys over HDMI (`d97d442`, `8a4f7f6`)
   - [ ] textures in ETC2, ASTC and PVRTC in Metal (`6932d9a`): compare with what this driver offers
@@ -175,8 +199,9 @@ one), clock chip, SD slot, first HDMI output, power chip RK806 with the GPU's su
 - [ ] The second HDMI output, the HDMI input, DisplayPort over USB-C
 - [ ] The SD card: writing (`malum_sd_rw=1`, not tried), cards put in or pulled out while macOS runs, DMA (reading keeps one core busy), UHS speeds
 - [ ] eMMC, Wi-Fi in the M.2 slot for it, the 40-pin header, speaker, infrared, power button, LED
-- [ ] The NPU, and the chip's decoder for AV1
-- [ ] Video: 10 bits without the processor, use its second core ([limits](../../malum-video/README.md#limits))
+- [ ] The NPU, and the chip's encoders for H.264 and HEVC
+- [ ] Video: Safari refuses HEVC of level 5.1 (3840x2160 at 60); macOS has to hear that the decoder can do it
+- [ ] Video: use the decoder's second core ([limits](../../malum-video/README.md#limits))
 - [ ] More than 340 MHz of pixel clock: 4K at 60 Hz
 - [ ] `install.sh` leaves out [malum_usb2d](../../malum-usb2/README.md), which the USB 2 ports need
 

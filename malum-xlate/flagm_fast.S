@@ -318,10 +318,18 @@ flagm_fast_entry:
     lsr     x5, x3, #2
     eor     x5, x5, x3, lsr #16
     and     x5, x5, #KEPT_SLOT_MASK
-    ldr     x6, [x7, x5, lsl #3]
+    add     x7, x7, x5, lsl #3
+    ldr     x6, [x7]
     orr     x5, x3, #1
-    cmp     x5, x6
+    eor     x5, x5, x6
+    tst     x5, #0xffffffffffff
     b.ne    .Lxnu
+    // The table knows a site by its physical address, and nothing takes it out when the page gets other code. So bits 63:48 count
+    // how often it came here, and when they are full the kext looks at it again. In a loop that is every few milliseconds.
+    mov     x5, #0x1000000000000
+    adds    x6, x6, x5
+    b.cs    .Lxnu
+    str     x6, [x7]
 // FJCVTZS / FRINT<32|64><Z|X> / an estimate marker. w4 = instruction.
 .Lfp:
     mrs     x0, cpacr_el1
