@@ -6,7 +6,7 @@ who has not seen that code: a person, or a new AI session.
 
 | Task | Replaces | State |
 |---|---|---|
-| [video-decoder.md](video-decoder.md) | `rockchip_iommu.hpp`, the format of the entries in `vdec_mmu.hpp`, and power, clocks and reset in `vdec_rk3588.cpp` | Ready to be taken over, 29 December 2026. Not started |
+| [video-decoder.md](video-decoder.md) | `rockchip_iommu.hpp`, the format of the entries in `vdec_mmu.hpp`, and power, clocks and reset in `vdec_rk3588.cpp` | **Done**, 29 December 2026: written by a new session, tried on the board, compared |
 | The GPU's power and clock | `mali_supply_rk3588.cpp` | Task to be written |
 | Network (RTL8125B) | `eth_rtl8125.cpp`, `eth_checksum.hpp` | Task to be written. OpenBSD's driver, ISC, may be a source instead |
 | HDMI: monitor and EDID, I2C | `hdmi_rk3588.cpp`, `i2c_rk3588.hpp` | Task to be written |
