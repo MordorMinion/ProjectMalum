@@ -88,4 +88,30 @@ the ones from before; pictures with 10 bits through the 2D engine; damaged films
 
 | Date | Who | What |
 |---|---|---|
-| 29 December 2026 | Claude (Anthropic), describer | This task. Not started |
+| 29 December 2026 | Claude (Anthropic), describer | This task |
+| 29 December 2026 | Claude (Anthropic, Claude Opus 5.6), writer: a new session that the owner started, with this task, [START.txt](av1-and-2d-engine/START.txt), the rules, 50 pages of the manual and the other clean-room files | `malum-kext/rk3588_picture_power.hpp`, `tests/rk3588_picture_test.cpp`, [PROVENANCE.md](av1-and-2d-engine/PROVENANCE.md), [QUESTIONS.md](av1-and-2d-engine/QUESTIONS.md). The owner keeps the session's log |
+| 29 December 2026 | Describer | Put behind the two drivers, tried on the board, compared. Header and test are as delivered, but for their formatting (clang-format) |
+
+### Tried on the Orange Pi 5 Plus
+
+- AV1 with 8 and 10 bits, film grain and super-resolution; H.264, HEVC and VP9 with 10 bits through the 2D engine: each picture is the same as before, also with four films at once
+- 18 damaged films, each beside a good one and with a good one after it: all good ones right. AV1's decoder never reported an error for them, so its `restart()` was not needed
+- **Jobs stopped in the middle.** A trial kernel stopped each fifth job of either part after up to 2.6 ms, called `restart()` and did the job again, with four films at once: 24 of 24 films right. A longer run beside the next point: about 3,900 stopped jobs
+  of the 2D engine and 650 of the AV1 decoder in 180 films, and no picture wrong but those of the next point
+- **Restarts that fail**, three in a row, made to do so: the job is lost, the driver tries again with the next one, and the next film is right. Five such cases
+  of the AV1 decoder made the five wrong films in those 180; the 2D engine's pictures were done by the processor instead
+- Not tried: a bus unit of the AV1 decoder that does not come to rest, a memory repair that does not end, PD_VDPU off
+
+### Compared with other code
+
+By [compare.py](video-decoder/compare.py): at most 6 symbols in a row are the same as in Linux v6.14 or Rockchip's kernel 6.1 (its `pm_domains.c`, `mpp_av1dec.c` and the driver of the 2D engine are in the comparison now), 14 with
+names made equal, no comment. The old version: 11 and 31.
+
+### Answers to QUESTIONS.md
+
+- **Q2, the wait before RGA3_0 loses its power: it is needed.** The same trial with 0 instead of 100 us: first pictures that never ended, then, after about 160 stopped jobs, the whole board stood still. With 100 us
+  nothing like that in about 4,400 stopped jobs. That is no proof that 100 us are always enough
+- Q1, the resets: not tried without
+- Q5, Q6: the clocks are what they are after a reset, nothing changes while they run
+- Q7: never seen
+- Q10: the drivers keep to it. After a restart that failed no job is started, and the memory of all programs is kept until one succeeds

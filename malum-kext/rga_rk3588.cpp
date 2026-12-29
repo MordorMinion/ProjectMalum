@@ -1,5 +1,4 @@
-/* Registers, those of power, clock and reset too: Rockchip's manual (RK3588 TRM V1.0, Part 2, chapter 5, and Part 1, CRU and PMU). The order of
- * steps for power and reset follows an older version of vdec_rk3588.cpp, which had it from GPL drivers, and is to be written anew
+/* Registers: Rockchip's manual (RK3588 TRM V1.0, Part 2, chapter 5). Power, clock and reset: rk3588_picture_power.hpp, a clean-room version
  * (docs/rk3588/clean-room/av1-and-2d-engine.md). */
 
 #include "rga_rk3588.hpp"
@@ -7,21 +6,14 @@
 #include "malum_platform.hpp"
 #include "rk3588_env.hpp"
 #include "rk3588_iommu.hpp"
+#include "rk3588_picture_power.hpp"
 #include "vma2_kpi.hpp"
 
 namespace malum::rga {
 
 namespace {
 
-using platform::wait_us_until;
-
-constexpr uint64_t kPmuPhys = 0xfd8d8000u, kCruPhys = 0xfd7c0000u, kPhys = 0xfdb60000u;
-/* PD_RGA30 lies inside of PD_VDPU, whose bus it shares. The upper half-word enables the write. */
-constexpr uint32_t kPmuGate = 0x14cu, kPmuUp = 0x290u, kGateBit = 1u << 11, kUpBit = 1u << 10;
-constexpr uint32_t kSel100 = 0x490u, kGate45 = 0x8b4u, kReset45 = 0xab4u;
-constexpr uint32_t kClocks = 7u << 10; /* the bus interfaces and the core */
-constexpr uint32_t kCoreClock =
-    0xff00u << 16 | 1u << 13 | 1u << 8; /* CPLL / 2 = 750 MHz, which it has after a reset, too */
+constexpr uint64_t kPmuPhys = 0xfd8d0000u, kCruPhys = 0xfd7c0000u, kPhys = 0xfdb60000u;
 
 constexpr uint32_t kControl = 0x000u, kVersion = 0x018u, kEvents = 0x020u, kRaised = 0x024u, kClear = 0x02cu;
 constexpr uint32_t kDone = 1u << 0, kMmuEvent = 1u << 1, kBusError = 1u << 2,
@@ -45,6 +37,8 @@ constexpr uint32_t kLongestUs = 200000u;
 MmioRegion g_regs{}, g_pmu{}, g_cru{};
 DeviceInterrupt g_interrupt{};
 bool g_started = false;
+bool g_broken =
+    false; /* a restart failed: the old job may still write, and only a restart may be tried again */
 bool g_alive = false; /* the core has power: the handler may touch it */
 
 /* In interrupt context. The line is high until no event may raise it. What has happened stays in the register for unpack(): a handler
@@ -56,14 +50,18 @@ void on_interrupt(OSObject *, void *, IOService *, int) noexcept {
     g_interrupt.signal();
 }
 
-/* It must not write any more after a job that went wrong. */
-void reset() noexcept {
-    g_cru.wr32(kReset45, kClocks << 16 | kClocks);
-    platform::dsb_sy();
-    udelay(20u);
-    g_cru.wr32(kReset45, kClocks << 16);
-    platform::dsb_sy();
-    udelay(20u);
+/* It must not write any more after a job that went wrong. The interrupt cannot come meanwhile: unpack() has switched its events off. */
+bool restart() noexcept {
+    __atomic_store_n(&g_alive, false, __ATOMIC_RELEASE);
+    KernelEnv env;
+    const char *what = rga_power::restart(g_pmu, g_cru, env);
+    if (what) klog("[MALUM-RGA] no restart: %s\n", what);
+    g_broken = what != nullptr;
+    if (g_broken) return false;
+    g_regs.wr32(kEvents, 0u);
+    g_regs.wr32(kClear, ~0u);
+    __atomic_store_n(&g_alive, true, __ATOMIC_RELEASE);
+    return true;
 }
 
 } // namespace
@@ -71,32 +69,31 @@ void reset() noexcept {
 bool start() noexcept {
     if (g_started) return g_alive;
     g_started = true;
-    if (!g_regs.map(kPhys, 0x1000u) || !g_pmu.map(kPmuPhys, 0x400u) || !g_cru.map(kCruPhys, 0x1000u))
+    if (!g_regs.map(kPhys, 0x1000u) || !g_pmu.map(kPmuPhys, 0x10000u) || !g_cru.map(kCruPhys, 0x1000u))
         return false;
-    g_cru.wr32(kSel100, kCoreClock);
-    g_cru.wr32(kGate45, kClocks << 16);
-    if ((g_pmu.rd32(kPmuUp) & kUpBit) == 0u) g_pmu.wr32(kPmuGate, kGateBit << 16);
-    if (!wait_us_until(10000u, 10u, [] { return (g_pmu.rd32(kPmuUp) & kUpBit) != 0u; })) {
-        klog("[MALUM-RGA] no power: gates 0x%x, up 0x%x\n", g_pmu.rd32(kPmuGate), g_pmu.rd32(kPmuUp));
+    KernelEnv env;
+    if (const char *what = rga_power::on(g_pmu, g_cru, env)) {
+        klog("[MALUM-RGA] off: %s\n", what);
         return false;
     }
-    reset();
-    g_regs.wr32(kEvents, 0u);
-    g_regs.wr32(kClear, ~0u);
-    __atomic_store_n(&g_alive, true, __ATOMIC_RELEASE);
+    if (!restart()) return false; /* whatever the boot loader has left in it */
     const bool line = g_interrupt.enable() && take_interrupt("/arm-io/malum-rga", 0, on_interrupt, nullptr);
     klog("[MALUM-RGA] on, version 0x%x, %s\n", g_regs.rd32(kVersion),
          line ? "with an interrupt" : "without an interrupt");
     return true;
 }
 
+bool quiet() noexcept {
+    return !g_broken || restart();
+}
+
 bool unpack(uint64_t directory, const Picture &from, const Picture &to, uint32_t width,
             uint32_t height) noexcept {
-    if (!g_alive || !possible(from, to, width, height)) return false;
+    if (!possible(from, to, width, height) || !(g_alive || (g_broken && restart()))) return false;
     KernelEnv env;
     if (!iommu::start(g_regs, kMmu, directory, env)) {
         klog("[MALUM-RGA] the IOMMU does not answer: 0x%x\n", g_regs.rd32(kMmu + iommu::reg::status));
-        reset();
+        (void)restart();
         return false;
     }
     const uint32_t size = height << 16 | width;
@@ -144,7 +141,7 @@ bool unpack(uint64_t directory, const Picture &from, const Picture &to, uint32_t
                          : "IOMMU fine",
              fault.address);
     }
-    reset();
+    (void)restart();
     return false;
 }
 
