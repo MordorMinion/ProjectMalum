@@ -15,7 +15,7 @@ It is an experiment. Some ports have never had a device in them, and you should 
 > Public Source License; [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) lists them. This project is not connected with Apple and not
 > endorsed by it. Apple, macOS and Metal are trademarks of Apple Inc.
 
-## Status, 27 December 2026
+## Status, 29 December 2026
 
 macOS 27.2.1 starts from an NVMe SSD to the desktop on an Orange Pi 5 Plus with 16 GB.
 
@@ -55,24 +55,26 @@ macOS 27.2.1 starts from an NVMe SSD to the desktop on an Orange Pi 5 Plus with 
 
 ### Games, compared with Linux
 
-Pictures per second on the same board, both with the GPU at 1000 MHz and the same settings ([how it was
-measured](docs/rk3588/performance.md)):
+Pictures per second on the same board, both with the GPU at 1000 MHz and the same settings; macOS on 29 December 2026, Linux on the 26th ([how
+it was measured](docs/rk3588/performance.md)):
 
 | Game | macOS | Linux |
 |---|---|---|
-| Doom 3 (demo), 1280x720 | 102 | 138 |
-| OpenArena, OpenGL 1, 1280x720 | 142 | 173 |
-| OpenArena, OpenGL 2, 1280x720 | 52 | 61 |
-| SuperTuxKart, Vulkan, 1280x720 | 82 | 105 |
-| SuperTuxKart, OpenGL, 1280x720 | 59 | 91 |
-| vkQuake, Vulkan, 1280x720 | 123 | 124 |
-| Luanti, 1024x600 | 142 | 202 |
+| Doom 3 (demo), 1280x720 | 101 | 138 |
+| OpenArena, OpenGL 1, 1280x720 | 143 | 173 |
+| OpenArena, OpenGL 2, 1280x720 | 53 | 61 |
+| SuperTuxKart, Vulkan, 1280x720 | 84 | 105 |
+| SuperTuxKart, OpenGL, 1280x720 | 62 | 91 |
+| vkQuake, Vulkan, 1280x720 | 137 | 124 |
+| vkQuake without ambient occlusion | 342 | 391 |
+| Luanti, 1024x600 | 147 | 202 |
 
 ### To do
 
-- Find out why games are slower in macOS than in Linux
+- Find out why most games are slower in macOS than in Linux
 - Start without an SD card, with the whole system on the M.2 drive
-- The Radxa ROCK 5B+, the second HDMI output and the NPU
+- The Radxa ROCK 5B+: [prepared on a branch of its own](https://github.com/MordorMinion/ProjectMalum/tree/rock-5b-plus), but not started once
+- The second HDMI output and the NPU
 - Write anew what was made after GPL drivers, before anything of it can go into ProjectMalum ([which files, and all licences](docs/rk3588/licensing.md))
 
 [The whole list](docs/rk3588/todo.md), with known faults · [What needs somebody at the board](docs/rk3588/hands-on.md)
