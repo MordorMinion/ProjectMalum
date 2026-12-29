@@ -137,7 +137,7 @@ written anew before anything of them goes into ProjectMalum.
 its decoders into `MalumVideoDecoder.bundle`. About half of its files are under `Apache-2.0`, the others under `Apache-2.0 OR MIT`.
 `malum-video/mpp-macos.patch` changes one file of the first kind, `h264d_init.c`, and three of the second, which are used under MIT; what the patch
 adds is MIT. The build puts the licences and the notices of all files that it used into the bundle
-(`Contents/Resources/Licenses.txt`, by [`malum-video/notices.py`](malum-video/notices.py)), and they have to stay with it.
+(`Contents/Resources/Licenses.txt`, by [`malum-video/bundle_licenses.py`](malum-video/bundle_licenses.py)), and they have to stay with it.
 
 [`malum-video/vt_decoder_spi.h`](malum-video/vt_decoder_spi.h) follows declarations in WebKit (`CMBaseObjectSPI.h`,
 `VTVideoDecoderSPI.h`), Copyright (C) 2018-2020 Apple Inc., under the 2-clause BSD licence in that file.
@@ -347,5 +347,5 @@ x86-64 and QEMU bring-up records.
 Files with their own `SPDX-License-Identifier` header, such as
 `malum-xlate/rpi5/rpi5_setup.c` (`BSD-3-Clause AND MIT`), keep it. Everything else
 is MIT under `LICENSE`. The repository does not carry a `LICENSES/` directory, so it
-is not yet fully REUSE-compliant. `tests/test_notices.py` checks that `REUSE.toml`
+is not yet fully REUSE-compliant. `tests/test_bundle_licenses.py` checks that `REUSE.toml`
 covers every tracked patch and names only files that exist.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The licence texts that go into the plug-in's bundle: notices.py MPP OBJ > Licenses.txt
+"""The licence texts that go into the plug-in's bundle: bundle_licenses.py MPP OBJ > Licenses.txt
 
 MPP: its source; OBJ: the directory with the compiler's lists of what each object was made from (-MD).
 A file that has neither SPDX's name of a licence nor the Apache licence's usual header is quoted with its own notice.

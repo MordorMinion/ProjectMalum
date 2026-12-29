@@ -9,7 +9,7 @@ everything else that uses AVFoundation or VideoToolbox gets it without knowing.
 | `../malum-kext/rga_rk3588.cpp` | The kernel's part for 10 bits: one of the chip's 2D engines (RGA3) makes 16 bits for each number out of the decoder's 10 |
 | `../malum-kext/av1_rk3588.cpp` | The kernel's part for AV1, a decoder of its own with an IOMMU of another make. The programs' buffers have the same addresses in both |
 | `build_mpp.sh`, `mpp-macos.patch`, `shim/` | Rockchip's library MPP for macOS: it reads the streams and makes the decoder's registers |
-| `notices.py` | The licence texts of what others wrote, for the bundle: `Contents/Resources/Licenses.txt` |
+| `bundle_licenses.py` | The licence texts of what others wrote, for the bundle: `Contents/Resources/Licenses.txt` |
 | `mpp_malum.c` | MPP's memory and device on top of the kernel's part |
 | `plugin.c`, `vt_decoder_spi.h`, `Info.plist` | The plug-in for VideoToolbox: from the container's form to MPP and from MPP's pictures to macOS's |
 | `vdectest.c`, `vttest.m` | Tests on the board: MPP alone, and AVFoundation with whatever decoder macOS chooses. Both print a CRC-32 per picture. |

@@ -15,7 +15,7 @@ BUNDLE=$WORK/MalumVideoDecoder.bundle TRUST=$WORK/trust
 rm -rf "$BUNDLE" "$TRUST"
 mkdir -p "$BUNDLE/Contents/MacOS" "$BUNDLE/Contents/Resources" "$TRUST"
 cp "$HERE/Info.plist" "$BUNDLE/Contents/"
-python3 "$HERE/notices.py" "$WORK/mpp" "$WORK/obj" > "$BUNDLE/Contents/Resources/Licenses.txt"
+python3 "$HERE/bundle_licenses.py" "$WORK/mpp" "$WORK/obj" > "$BUNDLE/Contents/Resources/Licenses.txt"
 "${CLANG:-clang}" -target arm64-apple-macos15.0 -isysroot "$MACOS_SDK" -fuse-ld=lld -Wl,-dead_strip -bundle -O2 -mcpu=cortex-a76 -Wall -Wextra \
     -Wno-unknown-attributes -fvisibility=hidden -I "$WORK/mpp/inc" -I "$WORK/mpp/osal/inc" -I "$HERE" "$HERE/plugin.c" \
     -Wl,-force_load,"$WORK/libmpp.a" -framework IOKit -framework CoreFoundation -framework CoreMedia -framework CoreVideo \
