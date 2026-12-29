@@ -123,6 +123,7 @@ class DeviceTreeContents(unittest.TestCase):
         named = set(re.findall(r'"/arm-io/(malum-[a-z0-9]+)"', "".join(f.read_text() for f in kext.glob("*rk3588.cpp"))))
         self.assertIn("malum-vdec", named)
         self.assertIn("malum-rga", named)
+        self.assertIn("malum-av1", named)
         for name in named:
             lines = struct.iter_unpack("<II", self.dt.get(f"/device-tree/arm-io/{name}", "interrupts"))
             self.assertTrue(all(32 <= line < 512 and level == 1 for line, level in lines), name)

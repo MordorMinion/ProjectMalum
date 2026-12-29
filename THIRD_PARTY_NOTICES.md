@@ -119,6 +119,10 @@ Of files that are "GPL-2.0 or MIT", used under MIT:
   `malum-kext/mali_*`, partly by way of Ken-u's driver (below)
 - `rockchip_drm_vop2.c` ([notice](malum-kext/rk3588-notices.txt)): the calculation in `malum-kext/vop_scale.hpp`
 - Rockchip's `mpp_rkvdec2.c` ([notice](malum-kext/rk3588-notices.txt)): the registers of the decoder's core in `malum-kext/vdec_rk3588.cpp`
+- Rockchip's `mpp_av1dec.c` ([notice](malum-kext/rk3588-notices.txt)): jobs of the AV1 decoder in `malum-kext/av1_rk3588.cpp`, and which registers
+  hold addresses in `malum-video/mpp_malum.c`
+- VeriSilicon's `hantro_mmu.c` and `hantrommu.h` ([notice](malum-kext/rk3588-notices.txt)): the AV1 decoder's IOMMU in `malum-kext/av1_rk3588.cpp`, and
+  the form of its tables in `malum-kext/vdec_mmu.hpp`
 
 `malum-kext/scmi_rk3588.hpp` follows TF-A's `drivers/scmi-msg`, copyright Arm Limited and Contributors and Linaro Limited, under the
 [BSD-3-Clause license](malum-xlate/rpi5/tf-a.txt).

@@ -16,7 +16,7 @@ class VideoPlugin(unittest.TestCase):
         source = (VIDEO / "plugin.c").read_text()
         self.assertRegex(source, rf"visibility\(\"default\"\)\)\) OSStatus {decoder['CMFactoryFunction']}\(")
         matching = decoder["CMMatchingInfo"]
-        self.assertEqual(matching["VTCodecType"], ["avc1", "hvc1", "vp09"])
+        self.assertEqual(matching["VTCodecType"], ["avc1", "hvc1", "vp09", "av01"])
         self.assertGreater(matching["VTRating"], 400)  # Apple's own have 200 and 400
         self.assertIn("arm64e", decoder["CMExecutableArchitectures"])
         build = (VIDEO / "build_plugin.sh").read_text()
@@ -42,6 +42,25 @@ class VideoPlugin(unittest.TestCase):
         for line in ("+                impl->offset_x = 2 * p_Vid->active_sps->frame_crop_left_offset;",
                      "+            mpp_frame_set_offset_x(frame->frame, p->sps->output_window.left_offset);"):
             self.assertIn(line, patch)
+
+    def test_mpp_knows_the_size_of_av1_pictures(self) -> None:
+        """MPP took the coded width for the picture's, the picture's for the coded one, and left the last row and column of odd sizes
+        out. The board's tests decode such films."""
+        patch = (VIDEO / "mpp-macos.patch").read_text()
+        for line in ("+    mpp_frame_set_width(frame->f, s->upscaled_width);",
+                     "+            pp->frame_refs[i].coded_width = h->ref_s[is_rk3588 ? ref_idx : i].frame_width;",
+                     "+    regs->vdpu_av1d_pp_cfg.swreg332.sw_pp_out_width = MPP_ALIGN(dxva->upscaled_width, 2);"):
+            self.assertIn(line, patch)
+
+    def test_av1_registers_are_within_a_job(self) -> None:
+        source = (VIDEO / "mpp_malum.c").read_text()
+        count = re.search(r"VDEC_AV1_REGISTERS = (\d+)", (ROOT / "malum-kext" / "vdec_uapi.h").read_text())
+        table = re.search(r"kAv1Buffers\[\] = \{([^}]*)\}", source)
+        assert count and table
+        registers = [int(n) for n in table[1].replace(",", " ").split()]
+        self.assertEqual(registers, sorted(set(registers)))
+        self.assertLess(registers[-1], int(count[1]))
+        self.assertGreater(registers[0], 1)
 
 
 if __name__ == "__main__":

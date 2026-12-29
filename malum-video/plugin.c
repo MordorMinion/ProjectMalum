@@ -1,10 +1,10 @@
 /* VideoToolbox's decoder of the RK3588: a plug-in for /Library/Video/Plug-Ins, which macOS loads into VTDecoderXPCService and
- * prefers to its own decoders, as its rating in Info.plist is higher. H.264, HEVC and VP9, 4:2:0, with 8 and 10 bits. What it
+ * prefers to its own decoders, as its rating in Info.plist is higher. H.264, HEVC, VP9 and AV1, 4:2:0, with 8 and 10 bits. What it
  * does not take goes to macOS's software.
  *
  * MPP gives the pictures in the order they come in (MPP_DEC_SET_IMMEDIATE_OUT), as VideoToolbox wants them. The decoder writes them
- * straight into the session's pixel buffers, and refers to them for later pictures while programs already show them. With 10 bits, which
- * have to be put into 16, or a layout that CoreVideo does not have, they are copied from MPP's buffers.
+ * straight into the session's pixel buffers, and refers to them for later pictures while programs already show them. AV1 has a decoder of its
+ * own, which writes 10 bits as macOS wants them. Those of the other, which have to be put into 16, and a layout that CoreVideo does not have, they are copied from MPP's buffers.
  *
  * SPDX-License-Identifier: MIT */
 #include <IOSurface/IOSurfaceRef.h>
@@ -36,7 +36,10 @@ struct surface {
 struct decoder {
     VTVideoDecoderSession session;
     CMVideoCodecType codec;
-    CMVideoDimensions size;
+    CMVideoDimensions size; /* in the format description */
+    CVPixelBufferPoolRef
+        other; /* for pictures of another size, `other_size`: VP9 and AV1 may have them on the way */
+    CMVideoDimensions other_size;
     MppCtx ctx;
     MppApi *mpi;
     MppBufferGroup group;    /* MPP's own buffers */
@@ -46,6 +49,7 @@ struct decoder {
     uint64_t supplied;
     int direct;
     CFDataRef sets; /* parameter sets, with start codes */
+    int wide;       /* the decoder writes 10 bits as 16 */
     int length_bytes, ten, full_range, attributes_set, sets_sent, stop, cannot_unpack;
     pthread_t thread;
     pthread_mutex_t lock;
@@ -134,8 +138,22 @@ static bool parameter_sets(struct decoder *d, CMVideoFormatDescriptionRef format
     return chroma == 1 && luma_bits == chroma_bits && (luma_bits == 8 || luma_bits == 10);
 }
 
+/* av1C: what the stream is, and its first units (AV1 in ISO base media files, 2.3.3) */
+static bool av1_header(struct decoder *d, CMVideoFormatDescriptionRef format) {
+    enum { HEAD = 4 };
+    CFDataRef box = atom(format, CFSTR("av1C"));
+    const CFIndex size = box ? CFDataGetLength(box) : 0;
+    const uint8_t *b = size >= HEAD ? CFDataGetBytePtr(box) : NULL;
+    if (!b || b[0] != 0x81) return false;
+    d->sets = CFDataCreate(NULL, b + HEAD, size - HEAD);
+    d->ten = b[2] >> 6 & 1;
+    d->wide = d->ten;
+    /* profile 0; not 12 bits, not without colour, and half the chroma in both directions */
+    return b[1] >> 5 == 0 && (b[2] & 0x3c) == 0x0c;
+}
+
 /* One picture with start codes in place of its lengths, behind the parameter sets if the decoder does not have them yet; NULL if the
- * lengths make no sense. For VP9 it is what it is. */
+ * lengths make no sense. For VP9 and AV1 it is what it is. */
 static uint8_t *annex_b(struct decoder *d, CMSampleBufferRef sample, size_t *size) {
     CMBlockBufferRef block = CMSampleBufferGetDataBuffer(sample);
     const size_t in = block ? CMBlockBufferGetDataLength(block) : 0;
@@ -208,11 +226,16 @@ static bool copy_picture(const struct decoder *d, MppFrame frame, const uint8_t 
         return false;
     if (!from || CVPixelBufferLockBaseAddress(to, 0)) return false;
     for (size_t plane = 0; plane < 2; plane++) {
-        const uint8_t *in = from + stride * (plane ? rows + y / 2 : y) + (ten ? x * 10 / 8 : x);
+        const uint8_t *in = from + stride * (plane ? rows + y / 2 : y) +
+                            (d->wide ? x * 2
+                             : ten   ? x * 10 / 8
+                                     : x);
         uint8_t *out = CVPixelBufferGetBaseAddressOfPlane(to, plane);
         const size_t step = CVPixelBufferGetBytesPerRowOfPlane(to, plane), n = (w + 1) & ~(size_t)1;
         for (size_t row = 0; row < (plane ? (h + 1) / 2 : h); row++, in += stride, out += step)
-            if (ten)
+            if (d->wide)
+                memcpy(out, in, n * 2);
+            else if (ten)
                 unpack_ten((uint16_t *)(void *)out, in, n);
             else
                 memcpy(out, in, plane ? n : w);
@@ -221,41 +244,70 @@ static bool copy_picture(const struct decoder *d, MppFrame frame, const uint8_t 
     return true;
 }
 
-static CVPixelBufferPoolRef pool_of(struct decoder *d) {
+/* What the pictures are to be like. `right`, `below`: room beside and below them */
+static CFDictionaryRef copy_attributes(const struct decoder *d, CMVideoDimensions size, int32_t right,
+                                       int32_t below) {
     enum { NUMBERS = 5 };
+    const int32_t format = d->ten ? (d->full_range ? kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+                                                   : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange)
+                                  : (d->full_range ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+                                                   : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
+    const int32_t *const values_of[NUMBERS] = {&format, &size.width, &size.height, &right, &below};
+    CFNumberRef numbers[NUMBERS];
+    for (int i = 0; i < NUMBERS; i++)
+        numbers[i] = CFNumberCreate(NULL, kCFNumberSInt32Type, values_of[i]);
+    CFDictionaryRef none = CFDictionaryCreate(NULL, NULL, NULL, 0, &kCFTypeDictionaryKeyCallBacks,
+                                              &kCFTypeDictionaryValueCallBacks);
+    const void *keys[] = {kCVPixelBufferPixelFormatTypeKey,
+                          kCVPixelBufferWidthKey,
+                          kCVPixelBufferHeightKey,
+                          kCVPixelBufferExtendedPixelsRightKey,
+                          kCVPixelBufferExtendedPixelsBottomKey,
+                          kCVPixelBufferIOSurfacePropertiesKey};
+    const void *values[] = {numbers[0], numbers[1], numbers[2], numbers[3], numbers[4], none};
+    CFDictionaryRef attributes = CFDictionaryCreate(
+        NULL, keys, values, NUMBERS + 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFRelease(none);
+    for (int i = 0; i < NUMBERS; i++)
+        CFRelease(numbers[i]);
+    return attributes;
+}
+
+static CVPixelBufferPoolRef pool_of(struct decoder *d) {
     if (!d->attributes_set) {
-        const int32_t format = d->ten ? (d->full_range ? kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
-                                                       : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange)
-                                      : (d->full_range ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
-                                                       : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
-        /* Room beside and below the picture, which makes CoreVideo's layout the decoder's (choose_layout()) */
-        const int32_t right = d->direct ? (int32_t)d->stride - d->size.width : 0;
+        /* The room makes CoreVideo's layout the decoder's (choose_layout()). */
+        const int32_t right = d->direct ? (int32_t)(d->wide ? d->stride / 2 : d->stride) - d->size.width : 0;
         const int32_t below = d->direct ? (int32_t)d->rows - d->size.height : 0;
-        const int32_t *const values_of[NUMBERS] = {&format, &d->size.width, &d->size.height, &right, &below};
-        CFNumberRef numbers[NUMBERS];
-        for (int i = 0; i < NUMBERS; i++)
-            numbers[i] = CFNumberCreate(NULL, kCFNumberSInt32Type, values_of[i]);
-        CFDictionaryRef none = CFDictionaryCreate(NULL, NULL, NULL, 0, &kCFTypeDictionaryKeyCallBacks,
-                                                  &kCFTypeDictionaryValueCallBacks);
-        const void *keys[] = {kCVPixelBufferPixelFormatTypeKey,
-                              kCVPixelBufferWidthKey,
-                              kCVPixelBufferHeightKey,
-                              kCVPixelBufferExtendedPixelsRightKey,
-                              kCVPixelBufferExtendedPixelsBottomKey,
-                              kCVPixelBufferIOSurfacePropertiesKey};
-        const void *values[] = {numbers[0], numbers[1], numbers[2], numbers[3], numbers[4], none};
-        CFDictionaryRef attributes =
-            CFDictionaryCreate(NULL, keys, values, NUMBERS + 1, &kCFTypeDictionaryKeyCallBacks,
-                               &kCFTypeDictionaryValueCallBacks);
+        CFDictionaryRef attributes = copy_attributes(d, d->size, right, below);
         const OSStatus set = VTDecoderSessionSetPixelBufferAttributes(d->session, attributes);
         CFRelease(attributes);
-        CFRelease(none);
-        for (int i = 0; i < NUMBERS; i++)
-            CFRelease(numbers[i]);
         if (set) os_log_error(logger(), "pixel buffer attributes: %d", (int)set);
         d->attributes_set = 1;
     }
     return VTDecoderSessionGetPixelBufferPool(d->session);
+}
+
+/* Has the stream changed its size on the way? */
+static bool other_size(const struct decoder *d, MppFrame frame) {
+    return (d->codec == kCMVideoCodecType_VP9 || d->codec == kCMVideoCodecType_AV1) &&
+           (mpp_frame_get_width(frame) != (RK_U32)d->size.width ||
+            mpp_frame_get_height(frame) != (RK_U32)d->size.height);
+}
+
+/* The session's pool stays as it is, as the decoder may write straight into its pictures. */
+static CVPixelBufferPoolRef pool_for(struct decoder *d, MppFrame frame) {
+    if (!other_size(d, frame)) return pool_of(d);
+    const CMVideoDimensions size = {(int32_t)mpp_frame_get_width(frame),
+                                    (int32_t)mpp_frame_get_height(frame)};
+    if (!d->other || d->other_size.width != size.width || d->other_size.height != size.height) {
+        if (d->other) CVPixelBufferPoolRelease(d->other);
+        d->other = NULL;
+        CFDictionaryRef attributes = copy_attributes(d, size, 0, 0);
+        if (CVPixelBufferPoolCreate(NULL, NULL, attributes, &d->other)) d->other = NULL;
+        CFRelease(attributes);
+        d->other_size = size;
+    }
+    return d->other;
 }
 
 /* ---- straight into the session's pixel buffers ---- */
@@ -352,7 +404,11 @@ static void choose_layout(struct decoder *d, MppFrame frame) {
     d->stride = mpp_frame_get_hor_stride(frame);
     d->rows = mpp_frame_get_ver_stride(frame);
     d->bytes = mpp_frame_get_buf_size(frame);
-    d->direct = first && !d->ten && (mpp_frame_get_fmt(frame) & MPP_FRAME_FMT_MASK) == MPP_FMT_YUV420SP &&
+    if (d->codec == kCMVideoCodecType_AV1)
+        d->full_range = mpp_frame_get_color_range(frame) == MPP_FRAME_RANGE_JPEG;
+    d->direct = first && d->ten == d->wide &&
+                (mpp_frame_get_fmt(frame) & MPP_FRAME_FMT_MASK) ==
+                    (d->ten ? MPP_FMT_YUV420SP_10BIT : MPP_FMT_YUV420SP) &&
                 mpp_frame_get_offset_x(frame) == 0 && mpp_frame_get_offset_y(frame) == 0 &&
                 mpp_frame_get_width(frame) == (RK_U32)d->size.width &&
                 mpp_frame_get_height(frame) == (RK_U32)d->size.height &&
@@ -375,7 +431,7 @@ static struct surface *lent(struct decoder *d, MppBuffer buffer) {
 /* The chip's 2D engine makes 16 bits out of the 10. False: copy_picture() has to, also if this has begun. */
 static bool unpack_picture(struct decoder *d, MppFrame frame, CVPixelBufferRef to) {
     IOSurfaceRef surface = CVPixelBufferGetIOSurface(to);
-    if (!d->ten || d->cannot_unpack || !surface || IOSurfaceGetPlaneCount(surface) != 2 ||
+    if (!d->ten || d->wide || d->cannot_unpack || !surface || IOSurfaceGetPlaneCount(surface) != 2 ||
         (mpp_frame_get_fmt(frame) & MPP_FRAME_FMT_MASK) != MPP_FMT_YUV420SP_10BIT ||
         mpp_frame_get_offset_x(frame) != 0 || mpp_frame_get_offset_y(frame) != 0 ||
         mpp_frame_get_width(frame) != (RK_U32)d->size.width ||
@@ -432,12 +488,13 @@ static OSStatus finish(struct decoder *d, MppFrame frame, CVPixelBufferRef *out)
     CVPixelBufferRef there = s ? s->picture : NULL;
     if (there && !clean_caches(there, d->stride * d->rows * 3 / 2)) return kVTVideoDecoderMalfunctionErr;
     if (there) s->seed = IOSurfaceGetSeed(CVPixelBufferGetIOSurface(there));
-    if (there && mpp_frame_get_offset_x(frame) == 0 && mpp_frame_get_offset_y(frame) == 0) {
+    if (there && !other_size(d, frame) && mpp_frame_get_offset_x(frame) == 0 &&
+        mpp_frame_get_offset_y(frame) == 0) {
         mpp_buffer_set_discard(buffer); /* the program has it from now on: not for MPP's next picture */
         *out = (CVPixelBufferRef)CFRetain(there);
         return noErr;
     }
-    CVPixelBufferPoolRef pool = pool_of(d);
+    CVPixelBufferPoolRef pool = pool_for(d, frame);
     if (!pool || CVPixelBufferPoolCreatePixelBuffer(NULL, pool, out)) return kVTAllocationFailedErr;
     if (!there && unpack_picture(d, frame, *out)) return noErr;
     if (there)
@@ -534,6 +591,9 @@ static OSStatus start(VTVideoDecoderRef object, VTVideoDecoderSession session,
             return kVTVideoDecoderUnsupportedDataFormatErr;
         d->ten = b && (b[6] >> 4) == 10;
         if (b) d->full_range = b[6] & 1;
+    } else if (d->codec == kCMVideoCodecType_AV1) {
+        coding = MPP_VIDEO_CodingAV1;
+        if (!av1_header(d, format)) return kVTVideoDecoderUnsupportedDataFormatErr;
     } else {
         coding = d->codec == kCMVideoCodecType_H264 ? MPP_VIDEO_CodingAVC : MPP_VIDEO_CodingHEVC;
         if (!parameter_sets(d, format)) return kVTVideoDecoderUnsupportedDataFormatErr;
@@ -601,8 +661,9 @@ static Boolean can_accept(VTVideoDecoderRef object, CMVideoFormatDescriptionRef 
         size.height != d->size.height)
         return false;
     if (d->codec == kCMVideoCodecType_VP9) return true;
-    const bool same = parameter_sets(&other, format) && other.length_bytes == d->length_bytes && d->sets &&
-                      CFEqual(other.sets, d->sets);
+    const bool same =
+        (d->codec == kCMVideoCodecType_AV1 ? av1_header(&other, format) : parameter_sets(&other, format)) &&
+        other.length_bytes == d->length_bytes && d->sets && CFEqual(other.sets, d->sets);
     if (other.sets) CFRelease(other.sets);
     return same;
 }
@@ -629,7 +690,9 @@ static OSStatus invalidate(CMBaseObjectRef object) {
         d->surface[i].handle = 0;
     }
     if (d->sets) CFRelease(d->sets);
+    if (d->other) CVPixelBufferPoolRelease(d->other);
     d->sets = NULL;
+    d->other = NULL;
     return noErr;
 }
 static void finalize(CMBaseObjectRef object) {

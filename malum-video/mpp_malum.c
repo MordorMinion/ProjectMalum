@@ -204,8 +204,12 @@ os_allocator allocator_ion = MEMORY(MPP_BUFFER_TYPE_ION, "malum");
 /* ---- the device ---- */
 
 struct device {
-    struct vdec_job job;
-    uint32_t offset[VDEC_REGISTERS];
+    bool av1;
+    union {
+        struct vdec_job job;
+        struct vdec_av1_job av1_job;
+    };
+    uint32_t offset[VDEC_AV1_REGISTERS];
     MppDevRegRdCfg read[8];
     unsigned reads;
 };
@@ -219,9 +223,25 @@ static bool holds_buffer(uint32_t format, unsigned at) {
     return at == 161 || at >= 163; /* 0 HEVC, 1 H.264 */
 }
 
+/* The AV1 decoder's registers for the lower half of an address: Rockchip's kernel, mpp_av1dec.c (GPL-2.0+ or MIT, used under MIT). The
+ * upper halves are 0, as all addresses have 32 bits. */
+static const uint16_t kAv1Buffers[] = {65,  67,  69,  71,  73,  75,  77,  79,  81,  83,  85,  87,  89,  91,
+                                       93,  95,  97,  99,  101, 103, 105, 107, 109, 111, 113, 115, 117, 133,
+                                       135, 137, 139, 141, 143, 145, 147, 167, 169, 171, 173, 175, 177, 179,
+                                       183, 190, 192, 194, 196, 198, 200, 202, 204, 224, 226, 228, 230, 232,
+                                       234, 236, 238, 326, 328, 339, 341, 348, 350, 505, 507};
+
+static bool av1_open(struct vdec_info *info) {
+    return call(VDEC_AV1_OPEN, NULL, 0, info, sizeof *info) == KERN_SUCCESS;
+}
+
 static MPP_RET device_open(void *ctx, MppClientType type) {
-    (void)ctx;
-    return type == VPU_CLIENT_RKVDEC && connection() ? MPP_OK : MPP_NOK;
+    struct device *d = ctx;
+    struct vdec_info info;
+    memset(d, 0, sizeof *d);
+    d->av1 = type == VPU_CLIENT_AV1DEC;
+    return d->av1 ? (av1_open(&info) ? MPP_OK : MPP_NOK)
+                  : (type == VPU_CLIENT_RKVDEC && connection() ? MPP_OK : MPP_NOK);
 }
 static MPP_RET device_close(void *ctx) {
     (void)ctx;
@@ -229,10 +249,10 @@ static MPP_RET device_close(void *ctx) {
 }
 static MPP_RET device_write(void *ctx, MppDevRegWrCfg *cfg) {
     struct device *d = ctx;
-    if (cfg->offset % 4 || cfg->size % 4 || cfg->offset > sizeof d->job ||
-        cfg->size > sizeof d->job - cfg->offset)
+    const size_t size = d->av1 ? sizeof d->av1_job : sizeof d->job;
+    if (cfg->offset % 4 || cfg->size % 4 || cfg->offset > size || cfg->size > size - cfg->offset)
         return MPP_ERR_VALUE;
-    memcpy((char *)d->job.reg + cfg->offset, cfg->reg, cfg->size);
+    memcpy((char *)(d->av1 ? d->av1_job.reg : d->job.reg) + cfg->offset, cfg->reg, cfg->size);
     return MPP_OK;
 }
 static MPP_RET device_read(void *ctx, MppDevRegRdCfg *cfg) {
@@ -243,7 +263,7 @@ static MPP_RET device_read(void *ctx, MppDevRegRdCfg *cfg) {
 }
 static MPP_RET device_offset(void *ctx, MppDevRegOffsetCfg *cfg) {
     struct device *d = ctx;
-    if (cfg->reg_idx >= VDEC_REGISTERS) return MPP_ERR_VALUE;
+    if (cfg->reg_idx >= (d->av1 ? VDEC_AV1_REGISTERS : VDEC_REGISTERS)) return MPP_ERR_VALUE;
     d->offset[cfg->reg_idx] += cfg->offset;
     return MPP_OK;
 }
@@ -258,17 +278,37 @@ static MPP_RET device_rows(void *ctx,
     (void)ctx, (void)cfg;
     return MPP_OK;
 }
+static uint32_t address_of(const struct device *d, uint32_t handle, unsigned at) {
+    return handle < HANDLES && g_buffer[handle].size ? g_buffer[handle].address + d->offset[at] : 0;
+}
+
+/* All that MPP wants to know of the registers afterwards is in the first of them, and in no other. */
+static MPP_RET av1_send(struct device *d) {
+    struct vdec_av1_result result = {0};
+    for (size_t i = 0; i < sizeof kAv1Buffers / sizeof *kAv1Buffers; i++) {
+        uint32_t *const reg = &d->av1_job.reg[kAv1Buffers[i]];
+        if (*reg) *reg = address_of(d, *reg, kAv1Buffers[i]);
+    }
+    const kern_return_t ran = call(VDEC_AV1_RUN, &d->av1_job, sizeof d->av1_job, &result, sizeof result);
+    for (unsigned i = 0; i < d->reads; i++)
+        if (d->read[i].offset == 0 && d->read[i].size >= 8) ((uint32_t *)d->read[i].reg)[1] = result.status;
+    memset(d, 0, sizeof *d);
+    d->av1 = true;
+    if (ran) mpp_err_f("a picture was not decoded: 0x%x\n", ran);
+    return MPP_OK; /* a status of 0 is an error to the caller */
+}
+
 /* The service returns when the picture is done. Its answer goes where this job wants it, as MPP may send the next before it asks. */
 static MPP_RET device_send(void *ctx) {
     struct device *d = ctx;
+    if (d->av1) return av1_send(d);
     struct vdec_result result;
     memset(&result, 0, sizeof result);
     const uint32_t format = d->job.reg[9] & 0x3ff;
     for (unsigned i = 128; i < 200; i++) {
         const uint32_t handle = d->job.reg[i];
         if (!holds_buffer(format, i) || !handle) continue;
-        d->job.reg[i] =
-            handle < HANDLES && g_buffer[handle].size ? g_buffer[handle].address + d->offset[i] : 0;
+        d->job.reg[i] = address_of(d, handle, i);
     }
     const kern_return_t ran = call(VDEC_RUN, &d->job, sizeof d->job, &result, sizeof result);
     for (unsigned i = 0; i < d->reads; i++) {
@@ -318,11 +358,12 @@ rk_u32 mpp_get_2d_hw_flag(void) {
     return 0;
 }
 rk_u32 mpp_get_vcodec_type(void) {
-    return 1u << VPU_CLIENT_RKVDEC;
+    return 1u << VPU_CLIENT_RKVDEC | 1u << VPU_CLIENT_AV1DEC;
 }
 rk_u32 mpp_get_client_hw_id(RK_S32 client_type) {
     struct vdec_info info = {0};
     if (client_type == VPU_CLIENT_RKVDEC) (void)call(VDEC_INFO, NULL, 0, &info, sizeof info);
+    if (client_type == VPU_CLIENT_AV1DEC) (void)av1_open(&info);
     return info.hardware;
 }
 const MppServiceCmdCap *mpp_get_mpp_service_cmd_cap(void) {
