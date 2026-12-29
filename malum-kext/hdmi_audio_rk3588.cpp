@@ -4,56 +4,43 @@
  * of hdmi_audio_internal.hpp that hdmi_audio_hw.cpp has for the Raspberry Pi 5 (build_malum_kext.py takes one or the
  * other), so its names fit the Pi's hardware better.
  *
- * Register addresses, bits and the order of the steps come from Linux v6.18 (rockchip_i2s_tdm.h, clk-rk3588.c,
- * dw-hdmi-qp.h, pl330.c) and the PL330's manual. Unlike the Pi's part this was not made by a clean-room process.
+ * The hardware: rk3588_ring_dma.hpp, rk3588_i2s_out.hpp and rk3588_hdmi_sound.hpp, a clean-room version (docs/rk3588/clean-room/sound.md).
  *
- * The transmitter measures what arrives, so the path can be checked without ears: its audio clock in kHz (128 times
- * the sample rate) and the CTS value that it works out for the sink, 148500 for 48 kHz with 1920x1080 at 60 Hz. */
+ * The transmitter measures what arrives, so the path can be checked without ears: the CTS value that it works out for the sink is
+ * 148500 for 48 kHz with 1920x1080 at 60 Hz. */
 
 #include "hdmi_audio_bcm2712.hpp"
 #include "hdmi_audio_internal.hpp"
 #include "hdmi_rk3588.hpp"
-#include "i2s_out_rk3588.hpp"
 #include "jack_rk3588.hpp"
+#include "malum_platform.hpp"
+#include "rk3588_env.hpp"
+#include "rk3588_hdmi_sound.hpp"
+#include "rk3588_i2s_out.hpp"
+#include "rk3588_ring_dma.hpp"
 
 namespace malum::hdmi_audio {
 
 namespace {
 
-using namespace i2s_out;
-
-constexpr uint64_t kCru = 0xfd7c0000u, kI2s = 0xfddf0000u, kHdmi = 0xfde80000u, kDmac = 0xfed10000u;
-constexpr uint32_t kMclkPerFrame = 128u;
-
-/* CRU: writes take a mask of the bits to change in the upper half */
-constexpr uint32_t kGpllCon = 0x1c0u; /* M, then P and S, then K */
-constexpr uint32_t kClkSrc = 0x530u, kClkFrac = 0x534u, kClkMux = 0x538u;
-constexpr uint32_t kGateDmac = 0x828u, kGateI2s = 0x8f8u, kResetI2s = 0xaf8u;
-constexpr uint32_t kGateI2sBits = 1u << 6 | 1u << 7 | 1u << 8 | 1u << 12, kResetI2sBits = 1u << 8 | 1u << 12;
-
-/* HDMI transmitter (Synopsys "QP") */
-constexpr uint32_t kSwReset = 0x40u, kSwDisable = 0x44u, kSwAudio = 1u << 10;
-constexpr uint32_t kClockStatus = 0xb0u, kAudioClockKhz = 0xc0u;
-constexpr uint32_t kAudioIf = 0x820u, kAudioIfControl = 0x82cu, kAudioIfI2s = 1u | 1u << 2 | 1u << 4;
-constexpr uint32_t kPacketEnable = 0xaa8u, kPacketAcr = 1u << 1, kPacketSamples = 1u << 2,
-                   kPacketInfoframe = 1u << 15;
-constexpr uint32_t kInfoframe = 0xc20u, kAudioPacketControl = 0xe20u, kAcrN = 0xe40u, kAcrControl = 0xe44u;
-constexpr uint32_t kAcrCts = 0xe4cu, kChannelStatus0 = 0xe60u, kChannelStatus1 = 0xe64u;
-constexpr uint32_t kOverrideStatus = 1u << 12 | 1u << 0; /* parity and channel status from here */
-
-/* DMAC2 */
-constexpr uint32_t kDmaRequest = 2u; /* request line of I2S5's transmitter */
+constexpr uint64_t kCru = 0xfd7c0000u, kI2s = 0xfddf0000u, kHdmi = 0xfde80000u, kDmac = 0xfed10000u,
+                   kVo1Grf = 0xfd5a8000u;
+constexpr uint32_t kCoreId = 0x48515458u; /* the transmitter's register 0, TRM Part 2, p. 2647 */
+constexpr uint32_t kGpllHz = 1188000000u; /* i2s_out::prepare() takes no other */
+constexpr uint32_t kBytesPerFrame = 8u;   /* two words of 32 bits */
+constexpr uint32_t kFirstMultiple = 64u;  /* where ring_dma::start() may begin */
+constexpr uint32_t kUnderrun = 1u << 1;   /* for the engine's list of errors */
 constexpr uint32_t kProgramOffset = 0x20000u, kJackProgramOffset = 0x20100u, kInputOffset = 0x40000u,
                    kAreaBytes = 0x60000u; /* behind a stereo ring; and the microphone's */
+static_assert(i2s_out::fifo_address == kI2s + 0x24u);
 
 struct rk_state {
-    MmioRegion cru, i2s, hdmi;
-    DmaChannel dma;
+    MmioRegion cru, i2s, hdmi, vo1_grf, dmac;
     uintptr_t area = 0u;
     uint64_t area_phys = 0u;
     uintptr_t input = 0u; /* the microphone's ring */
-    uint32_t gpll_hz = 0u;
     bool prepared = false, owned = false, quiesced = false;
+    bool stuck = false;      /* the DMA channel did not stop: its memory stays its own */
     bool to_monitor = false; /* the present stream */
     uint64_t stream_key = 0u;
     hw_stream_info info = {};
@@ -103,50 +90,26 @@ void set_sink(bool there, const uint8_t *edid, size_t length) noexcept {
          s.sound ? "takes sound" : "no sound");
 }
 
-/* The monitor takes sound, and the picture's three clocks are on */
+/* There is a monitor, and it takes sound */
 bool monitor_ready() noexcept {
-    return g.prepared && sink().sound && (g.hdmi.rd32(kClockStatus) & 0x3fu) == 0x15u;
+    return g.prepared && sink().sound && display::hdmi::connected();
 }
 
-void cru_set(uint32_t reg, uint32_t mask, uint32_t value) noexcept {
-    g.cru.wr32(reg, mask << 16 | value);
+ring_dma::Ring ring() noexcept {
+    return {0u,
+            i2s_out::dma_request,
+            static_cast<uint32_t>(g.area_phys),
+            hw_ring_bytes(),
+            i2s_out::fifo_address,
+            reinterpret_cast<volatile uint8_t *>(g.area + kProgramOffset),
+            static_cast<uint32_t>(g.area_phys) + kProgramOffset};
 }
-
-/* The clock is GPLL * m / n; the divider wants n at least 20 times m, which every rate here has by far. */
-bool set_clock(uint32_t rate_hz) noexcept {
-    uint32_t m = 0u, n = 0u;
-    if (!pl330::fraction(rate_hz * kMclkPerFrame, g.gpll_hz, m, n)) return false;
-    cru_set(kGateI2s, kGateI2sBits, 0u);
-    cru_set(kClkSrc, 1u << 10 | 0x1fu << 5, 0u); /* from the GPLL, undivided */
-    g.cru.wr32(kClkFrac, m << 16 | n);
-    cru_set(kClkMux, 3u, 1u); /* use the fraction */
-    return true;
-}
-
-void set_transmitter(uint32_t rate_hz, const calc::rate_info &rate) noexcept {
-    const uint32_t others = g.hdmi.rd32(kPacketEnable) & ~(kPacketAcr | kPacketSamples | kPacketInfoframe);
-    g.hdmi.wr32(kSwReset, kSwAudio);
-    g.hdmi.wr32(kPacketEnable, others);
-    g.hdmi.wr32(kAudioIfControl, 1u); /* empty the FIFO */
-    g.hdmi.wr32(kAudioIf, kAudioIfI2s);
-    g.info.acr_n = rate_hz == 32000u ? 4096u : rate_hz == 44100u ? 6272u : 6144u;
-    g.hdmi.wr32(kAcrN, g.info.acr_n);
-    g.hdmi.wr32(kAcrControl, 0u); /* CTS as measured */
-    const auto status = [&](uint32_t byte) noexcept {
-        return static_cast<uint32_t>(calc::channel_status_byte(byte * 8u, rate.iec_fs_code, 24u));
-    };
-    g.hdmi.wr32(kChannelStatus0, status(0u) | status(1u) << 8);
-    g.hdmi.wr32(kChannelStatus1, status(3u) | status(4u) << 8);
-    g.hdmi.wr32(kAudioPacketControl, g.hdmi.rd32(kAudioPacketControl) | kOverrideStatus);
-    uint8_t f[14];
-    calc::audio_infoframe_bytes(f);
-    g.hdmi.wr32(kInfoframe, static_cast<uint32_t>(f[1]) << 8 | static_cast<uint32_t>(f[2]) << 16);
-    g.hdmi.wr32(kInfoframe + 4u, f[3] | static_cast<uint32_t>(f[4]) << 8 | static_cast<uint32_t>(f[5]) << 16 |
-                                     static_cast<uint32_t>(f[6]) << 24);
-    g.hdmi.wr32(kInfoframe + 8u, f[7] | static_cast<uint32_t>(f[8]) << 8);
-    g.hdmi.wr32(kSwDisable, g.hdmi.rd32(kSwDisable) & ~kSwAudio);
-    g.hdmi.wr32(kPacketEnable, others | kPacketAcr | kPacketInfoframe);
-    g.hdmi.wr32(kPacketEnable, others | kPacketAcr | kPacketInfoframe | kPacketSamples);
+bool halt() noexcept {
+    KernelEnv env;
+    if (ring_dma::stop(g.dmac, ring(), env)) return true;
+    if (!g.stuck) klog("[MALUM-AUDIO] the DMA channel does not stop\n");
+    g.stuck = true;
+    return false;
 }
 
 bool prepare_area(uint64_t phys) noexcept {
@@ -182,23 +145,23 @@ bool hw_prepare() noexcept {
     uint64_t area = 0u;
     (void)kpi_PE_parse_boot_argn("malum_audio_dma", &area, sizeof(area));
     if (!g.cru.map(kCru, 0x1000u) || !g.i2s.map(kI2s, 0x1000u) || !g.hdmi.map(kHdmi, 0x1000u) ||
-        !g.dma.regs.map(kDmac, 0x1000u))
+        !g.vo1_grf.map(kVo1Grf, 0x1000u) || !g.dmac.map(kDmac, 0x1000u))
         return false;
-    g.gpll_hz =
-        pl330::rockchip_pll_hz(g.cru.rd32(kGpllCon), g.cru.rd32(kGpllCon + 4u), g.cru.rd32(kGpllCon + 8u));
-    cru_set(kGateDmac, 1u << 7, 0u);
-    cru_set(kGateI2s, kGateI2sBits, 0u);
-    if (g.hdmi.rd32(0u) != 0x48515458u || g.gpll_hz == 0u || !prepare_area(area)) {
-        klog("[MALUM-AUDIO] RK3588: no transmitter, clock or memory (id 0x%08x, GPLL %u Hz)\n",
-             g.hdmi.rd32(0u), g.gpll_hz);
+    if (g.hdmi.rd32(0u) != kCoreId || !prepare_area(area)) {
+        klog("[MALUM-AUDIO] RK3588: no transmitter or no memory (id 0x%08x)\n", g.hdmi.rd32(0u));
         return false;
     }
+    /* Once with all clocks on, so that the I2S controller and the DMA controller may be asked from now on */
+    KernelEnv env;
+    if (const char *what = i2s_out::prepare(g.cru, g.i2s, 48000u, env)) {
+        klog("[MALUM-AUDIO] RK3588: %s\n", what);
+        return false;
+    }
+    (void)i2s_out::stop(g.i2s, env);
     g.info.tmds_hz = display::hdmi::g_pixel_khz * 1000ull;
-    g.dma.request = kDmaRequest;
     g.prepared = true;
-    klog("[MALUM-AUDIO] RK3588: I2S5 to HDMI0, GPLL %u Hz, ring at 0x%llx\n", g.gpll_hz,
-         static_cast<unsigned long long>(area));
-    jack::prepare(g.gpll_hz);
+    klog("[MALUM-AUDIO] RK3588: I2S5 to HDMI0, ring at 0x%llx\n", static_cast<unsigned long long>(area));
+    jack::prepare(kGpllHz);
     return true;
 }
 
@@ -237,47 +200,48 @@ int32_t hw_start_stream(uint32_t rate_hz, resume_frame_fn resume, void *ctx) noe
     if (!g.prepared || hw_unusable() || !rate || !hw_format_fits(2u, rate_hz) || !hw_link_ready())
         return kOfflineReturn;
     const uint64_t t0 = now_usec();
-    if (!g.dma.halt() || !set_clock(rate_hz)) return kOfflineReturn;
-    cru_set(kResetI2s, kResetI2sBits, kResetI2sBits);
-    kpi_IODelay(5u);
-    cru_set(kResetI2s, kResetI2sBits, 0u);
-    kpi_IODelay(5u);
-    set_format(g.i2s, kMclkPerFrame);
+    if (!halt()) return kOfflineReturn;
+    KernelEnv env;
     g.to_monitor = monitor_ready();
     g.stream_key = hw_sink_key();
-    if (g.to_monitor) set_transmitter(rate_hz, *rate);
-    g.i2s.wr32(kDmacr, kTxWatermark | kTxDma);
-    const uint32_t start = (resume ? resume(ctx) : 0u) % kRingFrames * kBytesPerFrame;
-    const auto ring = static_cast<uint32_t>(g.area_phys);
-    const bool going = g.dma.start(ring, hw_ring_bytes(), start, static_cast<uint32_t>(kI2s) + kTxdr,
-                                   g.area + kProgramOffset, ring + kProgramOffset);
+    const char *what = i2s_out::prepare(g.cru, g.i2s, rate_hz, env);
+    if (!what && g.to_monitor) what = hdmi_sound::on(g.hdmi, g.vo1_grf, rate_hz, env);
+    if (what) {
+        klog("[MALUM-AUDIO] %s\n", what);
+        return kOfflineReturn;
+    }
+    const uint32_t start =
+        (resume ? resume(ctx) : 0u) % kRingFrames * kBytesPerFrame / kFirstMultiple * kFirstMultiple;
+    const bool going = ring_dma::start(g.dmac, ring(), start, env);
     g.info.kick_time = kpi_mach_absolute_time();
-    g.i2s.wr32(kXfer, 1u);
+    i2s_out::run(g.i2s);
     g.owned = true;
+    g.info.acr_n = rate_hz == 32000u ? 4096u : rate_hz == 44100u ? 6272u : 6144u;
     g.info.start_us = static_cast<uint32_t>(now_usec() - t0);
     if (g.info.start_us > g.info.start_max_us) g.info.start_max_us = g.info.start_us;
     if (!going) {
+        klog("[MALUM-AUDIO] the DMA channel does not start\n");
         (void)hw_stop_stream();
         return kOfflineReturn;
     }
-    jack::start(rate_hz, ring, hw_ring_bytes(), start, g.area + kJackProgramOffset, ring + kJackProgramOffset,
-                ring + kInputOffset);
+    const auto memory = static_cast<uint32_t>(g.area_phys);
+    jack::start(rate_hz, memory, hw_ring_bytes(), start, g.area + kJackProgramOffset,
+                memory + kJackProgramOffset, memory + kInputOffset);
     return kIOReturnSuccess;
 }
 
 int32_t hw_stop_stream() noexcept {
     if (!g.prepared) return kIOReturnSuccess;
     jack::stop();
-    const bool stopped = g.dma.halt();
     if (g.owned) {
-        g.info.acr_cts = g.hdmi.rd32(kAcrCts) & 0xfffffu;
-        g.i2s.wr32(kDmacr, kTxWatermark);
-        g.i2s.wr32(kXfer, 0u);
-        /* the clock and its packets stay on, so that the sink does not lose its lock between two sounds */
-        if (g.to_monitor) g.hdmi.wr32(kPacketEnable, g.hdmi.rd32(kPacketEnable) & ~kPacketSamples);
+        KernelEnv env;
+        g.info.acr_cts = hdmi_sound::measured_cts(g.hdmi);
+        /* the clock's packets go on, so that the sink does not lose its lock between two sounds */
+        if (g.to_monitor) hdmi_sound::mute(g.hdmi);
+        (void)i2s_out::stop(g.i2s, env);
         g.owned = false;
     }
-    return stopped ? kIOReturnSuccess : kIOReturnIOError;
+    return halt() ? kIOReturnSuccess : kIOReturnIOError;
 }
 
 void quiesce() noexcept {
@@ -287,7 +251,7 @@ void quiesce() noexcept {
 }
 
 bool hw_unusable() noexcept {
-    return g.dma.stuck || __atomic_load_n(&g.quiesced, __ATOMIC_ACQUIRE);
+    return g.stuck || __atomic_load_n(&g.quiesced, __ATOMIC_ACQUIRE);
 }
 bool hw_link_ready() noexcept {
     return g.prepared && (monitor_ready() || jack::ready());
@@ -302,60 +266,45 @@ uint64_t hw_sink_key() noexcept {
 }
 
 uint32_t hw_take_mai_errors() noexcept {
-    return g.owned && take_underrun(g.i2s) ? kUnderrun : 0u;
+    return g.owned && i2s_out::take_underrun(g.i2s) ? kUnderrun : 0u;
 }
 
 hw_stream_info hw_get_stream_info() noexcept {
     hw_stream_info info = g.info;
-    if (g.owned) info.acr_cts = g.hdmi.rd32(kAcrCts) & 0xfffffu;
+    if (g.owned) info.acr_cts = hdmi_sound::measured_cts(g.hdmi);
     return info;
 }
 
-/* The nearest things that this hardware has: mai_smp is the audio clock in kHz as the transmitter measures it, mai_thr
- * the words waiting in the I2S FIFO, crp_cfg the ACR's N. */
+/* The one thing that this hardware tells and the engine asks for */
 bool hw_read_wire_state(hw_wire_state &out) noexcept {
     out = {};
     if (!g.owned) return false;
-    out.mai_ctl = g.i2s.rd32(kTxcr);
-    out.mai_fmt = g.i2s.rd32(kCkr);
-    out.mai_smp = g.hdmi.rd32(kAudioClockKhz);
-    out.mai_thr = g.i2s.rd32(kFifoLevel) & 0x3fu;
-    out.mai_config = g.hdmi.rd32(kAudioIf);
-    out.packet_config = g.hdmi.rd32(kPacketEnable);
-    out.crp_cfg = g.hdmi.rd32(kAcrN);
-    out.cts = g.hdmi.rd32(kAcrCts) & 0xfffffu;
-    out.ram_config = g.cru.rd32(kClkFrac);
-    out.ram_status = g.i2s.rd32(kIntsr);
+    out.crp_cfg = g.info.acr_n;
+    out.cts = hdmi_sound::measured_cts(g.hdmi);
     return true;
 }
 
 bool hw_dma_frame_index(uint32_t &frame, uint64_t &source_addr, uint32_t &len_rem) noexcept {
-    if (!g.owned) return false;
-    const uint32_t status = g.dma.status();
-    if (status == pl330::kStopped || status >= pl330::kFaultCompleting) return false;
-    source_addr = g.dma.source();
-    const uint64_t at = source_addr - g.area_phys;
-    if (at > hw_ring_bytes()) return false;
-    len_rem = hw_ring_bytes() - static_cast<uint32_t>(at);
-    frame = static_cast<uint32_t>(at / 8u) % kRingFrames; /* the end is the beginning */
+    uint32_t at = 0u;
+    if (!g.owned || !ring_dma::position(g.dmac, ring(), at)) return false;
+    source_addr = g.area_phys + at;
+    len_rem = hw_ring_bytes() - at;
+    frame = at / kBytesPerFrame;
     return true;
 }
 uint64_t hw_ring_phys() noexcept {
     return g.area_phys;
 }
 uint32_t hw_probe_floor_bytes() noexcept {
-    return 2u * pl330::kBurstBytes;
+    return 2u * kFirstMultiple;
 }
 
 void hw_dump_transport(const char *reason, uint32_t last_frame) noexcept {
     if (!g.prepared) return;
-    klog("[MALUM-AUDIO] dump (%s): frame %u, DMA status 0x%x pc 0x%x fault 0x%x source 0x%x, I2S fifo %u "
-         "status 0x%x, "
-         "HDMI clocks 0x%x audio %u kHz cts %u\n",
-         reason, last_frame, g.dma.status(), g.dma.regs.rd32(pl330::channel_pc(0u)),
-         g.dma.regs.rd32(pl330::channel_fault(0u)), g.dma.source(), g.i2s.rd32(kFifoLevel) & 0x3fu,
-         g.i2s.rd32(kIntsr), g.hdmi.rd32(kClockStatus), g.hdmi.rd32(kAudioClockKhz),
-         g.hdmi.rd32(kAcrCts) & 0xfffffu);
+    uint32_t at = 0u;
+    const bool runs = ring_dma::position(g.dmac, ring(), at);
+    klog("[MALUM-AUDIO] dump (%s): frame %u, the DMA channel %s, at byte 0x%x, cts %u\n", reason, last_frame,
+         runs ? "runs" : "does not run", at, hdmi_sound::measured_cts(g.hdmi));
 }
 
 volatile uint64_t *hw_ring_base() noexcept {
@@ -371,7 +320,7 @@ uint32_t hw_thr_override() noexcept {
     return 0u;
 }
 uint32_t hw_thr_default_word(bool) noexcept {
-    return kTxWatermark;
+    return 0u;
 }
 
 void hw_ring_write_silence(uint32_t first, uint32_t count, uint8_t) noexcept {

@@ -14,7 +14,8 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[4]
-NEW = ["malum-kext/rk3588_iommu.hpp", "malum-kext/rk3588_vdec_power.hpp", "malum-kext/rk3588_picture_power.hpp"]
+NEW = ["malum-kext/rk3588_iommu.hpp", "malum-kext/rk3588_vdec_power.hpp", "malum-kext/rk3588_picture_power.hpp",
+       "malum-kext/rk3588_ring_dma.hpp", "malum-kext/rk3588_i2s_out.hpp", "malum-kext/rk3588_hdmi_sound.hpp"]
 LINUX = ("torvalds/linux", "38fec10eb60d687e30c8c6b5420d86e8149f7557")  # v6.14
 ROCKCHIP = ("rockchip-linux/kernel", "77168c8d5ab82399f65a80e9f807b50ba37cf483")  # develop-6.1
 BEFORE = ("MordorMinion/ProjectMalum", "da64f894a015439a6253c4cc7df64f1c6310aaaa")  # the version that was replaced
@@ -35,6 +36,15 @@ OLD = [
     (*ROCKCHIP, "drivers/video/rockchip/rga3/rga_drv.c"),
     (*ROCKCHIP, "drivers/video/rockchip/rga3/rga3_reg_info.c"),
     (*ROCKCHIP, "drivers/soc/rockchip/pm_domains.c"),
+    (*LINUX, "drivers/dma/pl330.c"),
+    (*LINUX, "sound/soc/rockchip/rockchip_i2s_tdm.c"),
+    (*LINUX, "sound/soc/rockchip/rockchip_i2s_tdm.h"),
+    (*LINUX, "drivers/gpu/drm/bridge/synopsys/dw-hdmi-qp.c"),
+    (*LINUX, "drivers/gpu/drm/bridge/synopsys/dw-hdmi-qp.h"),
+    (*LINUX, "sound/soc/codecs/hdmi-codec.c"),
+    (*BEFORE, "malum-kext/pl330_ring.hpp"),
+    (*BEFORE, "malum-kext/i2s_out_rk3588.hpp"),
+    (*BEFORE, "malum-kext/hdmi_audio_rk3588.cpp"),
 ]
 WORDS = set("""if else for while return const constexpr inline static bool void uint32_t uint64_t int unsigned struct template class typename auto true
 false nullptr noexcept namespace char include pragma once ifndef endif u32 u64 dma_addr_t""".split())

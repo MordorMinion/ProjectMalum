@@ -18,8 +18,7 @@ and it does not hold until they are rewritten.
 | File | What it does | Read in (all GPL-2.0) |
 |---|---|---|
 | `malum-kext/eth_rtl8125.cpp`, `eth_checksum.hpp` | Network: start of the chip, registers, descriptors. The side towards macOS is this project's own | U-Boot `rtl8169.c`; Linux `r8169_main.c`, `pcie-dw-rockchip.c` |
-| `malum-kext/hdmi_audio_rk3588.cpp` | Sound over HDMI | `rockchip_i2s_tdm.c`, `clk-rk3588.c`, `dw-hdmi-qp.c` and `.h` |
-| `malum-kext/i2s_out_rk3588.hpp` | The I2S controllers | `rockchip_i2s_tdm.c` and `.h` |
+| `malum-kext/i2s_out_rk3588.hpp` | The I2S controller of the headphone jack | `rockchip_i2s_tdm.c` and `.h` |
 | `malum-kext/jack_rk3588.cpp` | Headphones and microphone: the codec's settings, power, clocks | `es8328.c`, `pm-domains.c`, `clk-rk3588.c` |
 | `malum-kext/i2c_rk3588.hpp` | I2C | `i2c-rk3x.c` |
 | `malum-kext/hdmi_rk3588.cpp` | Monitor plugged in, and its EDID | `dw-hdmi-qp.c`, `dw_hdmi_qp-rockchip.c`, `pinctrl-rockchip.c` |
@@ -28,7 +27,7 @@ and it does not hold until they are rewritten.
 | `malum-xlate/rk806_off.h` | Switching the board off | `rk8xx-core.c`, `rk8xx-spi.c`, `rk808.h`; U-Boot `rk_spi.h` |
 | `malum-kext/mali_supply_rk3588.cpp` | The GPU's power and clock | Ken-u's `Mali.cpp`, which names Rockchip's `pm_domains.c` for this part; `clk-rk3588.c` |
 
-These files have about 2,800 lines, with much in them that is this project's own. Their tests hold the same values and go with them.
+These files have about 2,400 lines, with much in them that is this project's own. Their tests hold the same values and go with them.
 
 ## 2. In doubt: needs a source that may be used, or a clean-room version
 
@@ -42,7 +41,8 @@ These files have about 2,800 lines, with much in them that is this project's own
 
 The RK3588's manual (TRM V1.0 of 2022) has been open for three things so far, on 29 December: the display controller's colour table (`display_colors.hpp`
 and the registers for it in `display_rk3588.cpp`), the registers of the 2D engine in `rga_rk3588.cpp`, and by
-the writers of the clean-room versions (`rk3588_iommu.hpp`, `rk3588_vdec_power.hpp`, `rk3588_picture_power.hpp`: [clean-room/](clean-room/README.md)). The display controller's other registers are in it as well, and should have many of those of parts 1 and 2:
+the writers of the clean-room versions (`rk3588_iommu.hpp`, `rk3588_vdec_power.hpp`, `rk3588_picture_power.hpp`, `rk3588_ring_dma.hpp`,
+`rk3588_i2s_out.hpp`, `rk3588_hdmi_sound.hpp`: [clean-room/](clean-room/README.md)). The display controller's other registers are in it as well, and should have many of those of parts 1 and 2:
 what can be taken from it needs no clean-room.
 
 ## 3. Not MIT, but with a licence of its own

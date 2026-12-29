@@ -146,4 +146,26 @@ The headphone jack and the microphone use the first two headers with I2S0 and DM
 
 | Date | Who | What |
 |---|---|---|
-| 29 December 2026 | Claude (Anthropic), describer | This task. Not started |
+| 29 December 2026 | Claude (Anthropic), describer | This task |
+| 29 December 2026 | Claude (Anthropic, Claude Opus 5.6), writer: a new session that the owner started, with this task, [START.txt](sound/START.txt), the rules, 217 pages of Rockchip's manual and Arm's DDI 0424D | The three headers, `tests/rk3588_sound_test.cpp`, [PROVENANCE.md](sound/PROVENANCE.md), [QUESTIONS.md](sound/QUESTIONS.md). The owner keeps the session's log |
+| 29 December 2026 | Describer | Tried on the board. One read of a register that can only be written stopped the kernel: [BOARD-REPORT.md](sound/BOARD-REPORT.md) went to the writer, with results and pages, no code |
+| 29 December 2026 | Writer, the same session | That access changed, and a test that finds it |
+| 29 December 2026 | Describer | Put behind the sound engine, tried again, compared. Headers and test are as delivered, but for their formatting (clang-format) |
+
+### Tried on the Orange Pi 5 Plus
+
+- 48, 44.1 and 32 kHz: CTS 148500, 165000 and 148500. The checksum of what the driver put into the ring is that of the file
+- 4.5 minutes of random samples at 48 kHz beside a load on all cores, the disk and the GPU: 12,960,000 frames, the right checksum, no underrun
+- 18 starts, each with another rate than the one before; and the monitor unplugged and plugged in again while it plays (this one with the version before the change)
+- **An underrun is noticed** (QUESTIONS.md, 7). A trial kernel stopped the DMA channel in the middle of a sound, three times: 2 ms later `take_underrun()` says true, and only once. The engine goes on by itself
+- **Nobody has listened yet.** That everything is right up to the transmitter does not say that a monitor plays it: QUESTIONS.md, 4, 6 and 9 to 12
+
+### Compared with other code
+
+By [compare.py](video-decoder/compare.py), now with Linux's `pl330.c`, `rockchip_i2s_tdm.c` and `.h`, and `dw-hdmi-qp.c` and `.h`: at most 7 symbols in a row are the same as in Linux v6.14 or Rockchip's kernel 6.1, 16 with names made equal,
+no comment. The old version: 14, and 51 in lists of constants.
+
+### What the old version did beside this
+
+It read two registers of the transmitter that are not in the manual, the state and the speed of its clocks. They were known only from Linux. Nothing asks for them any more: the display driver knows whether there
+is a monitor, and CTS tells whether the clock is right.
