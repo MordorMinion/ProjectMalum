@@ -124,7 +124,14 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
       (`nvme_port_bcm2712.hpp` and `nvme_port_rk3588.hpp`, `xhci_board_*.cpp`, `board_*.py`), and the shared driver knows no board. Here most of the
       RK3588 is in files of its own, too (`malum-kext/*_rk3588.*`, `boards/rk3588-common/`), but shared files ask which board it is: `nvme_bcm2712.cpp`,
       `xhci_rp1.cpp`, `apple_usb.cpp`, `eth_registry.cpp`, `hdmi_audio_engine.cpp`, `malum_pack.py`, `malum_el2.c`. NVMe first, along that interface.
-- [ ] **ON HOLD, DO NOT START YET (the owner's decision; it is expected to set this port back considerably): everything in MIT code.**
+- [ ] **Everything in MIT code. The owner lifted the hold for the video decoder on 29 December; the rest is still ON HOLD.**
+  - [ ] **Handover documents for another AI session, which rewrites what [licensing.md](licensing.md) lists without having seen it:** [clean-room/](clean-room/README.md) has the rules and
+        one task for each part
+    - [x] The video decoder: [the task](clean-room/video-decoder.md) (29 December), to be taken over by a new session
+    - [ ] The GPU's power and clock, network, HDMI with I2C, sound, and the small ones (fan, clock chip, power-off, USB-C)
+  - [ ] **Mali graphics: compare this port's code with kuudori's** ([#107](https://github.com/Cam396/ProjectMalum/pull/107), 29 December; kuudori stops there), decide which is the better one for each part, and
+        complete the work. Its four missing parts (starting the GPU, its firmware, its page tables, HDMI) run here; its scheduler, tiler heap, DRM layer and Mesa patches have
+        counterparts here. 0x6e3078 has a third version in #57. To compare: licence and origin, what is tested, speed, how much of the shared Metal code each changes
       What Cam396 [requires for a merge](https://github.com/Cam396/ProjectMalum/pull/57#issuecomment-8130815217) (27 December): all of Malum is MIT, or clean-room.
   - Fine: datasheets and the TRM, own measurements, code under MIT or BSD with its notice, and Linux files that are "GPL-2.0 or MIT", as
     some of Panthor's, under MIT. Patches for U-Boot can stay GPL, apart, if nothing of them gets into Malum's own code

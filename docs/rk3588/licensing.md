@@ -2,7 +2,8 @@
 
 ProjectMalum takes only code that is MIT or clean-room
 ([Cam396, 27 December 2026](https://github.com/Cam396/ProjectMalum/pull/57#issuecomment-8130815217)). This page sorts what this port adds by that
-rule, as of 28 December 2026. It is a technical reading and not legal advice. **Nothing is rewritten yet:** that waits for the owner's word.
+rule, as of 28 December 2026. It is a technical reading and not legal advice. **Nothing is rewritten yet.** The video decoder comes first: [clean-room/](clean-room/README.md) has the task for whoever
+writes it (29 December 2026). The rest waits for the owner's word.
 
 How it was checked: the files' headers, a search of the log of the work for foreign sources that were opened, the licence line of each of
 these sources, and for some of them a comparison of the values. That showed sources that the headers did not name, and manuals that they named and nobody
