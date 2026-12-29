@@ -3443,7 +3443,7 @@ other program of macOS 27 on a Mali. Changed:
  @end
  
  /*
-@@ -4582,15 +6111,31 @@
+@@ -4582,15 +6111,32 @@
  	}
  }
  
@@ -3460,6 +3460,7 @@ other program of macOS 27 on a Mali. Changed:
 +	BOOL _isOpenGL;                 /* it is a context's of Apple's OpenGL */
 +	const void *_picture;           /* what its window's last picture is drawn into: only compared */
 +	unsigned _pictures;             /* its number */
++	double _pictureAt, _pictureEvery; /* when it began, and the time from one to the next, smoothed */
 +	_Atomic bool _slow;             /* -dtvPictureTook: */
 +	unsigned _inPicture[4];         /* command buffers on their way of the pictures with these last two bits */
 +	atomic_uint _late;              /* ... whose commit waits for an event, or for one that does; the same */
@@ -3475,7 +3476,7 @@ other program of macOS 27 on a Mali. Changed:
  }
  
  - (instancetype)initWithDtvDevice:(DtvMetalDevice *)device descriptor:(id)descriptor
-@@ -4622,6 +6167,98 @@
+@@ -4622,6 +6168,109 @@
  - (NSUInteger)dtvOutstandingCommandBuffers { return _outstanding; }
  - (NSUInteger)dtvCommandBuffersMade        { return _made; }
  
@@ -3519,15 +3520,26 @@ other program of macOS 27 on a Mali. Changed:
 + * But the pictures of a window may not queue up: the window server showed 3 of the 52 that a program drew in a second, each a
 + * third of a second late and some of them older than the one before. So no more than two of them are on their way. OpenGL
 + * does not say where one ends; its window's next picture is drawn into another surface.
++ *
++ * Three where they follow each other within 12 ms, so that none is more than 36 ms late: the thread that hands the work to Mesa
++ * is one more station on the way, and with two pictures the program's thread waited for an eighth of its time (Doom 3: 96
++ * pictures a second, with three 103).
 + */
 +- (unsigned)dtvEnter:(unsigned)weight target:(const void *)target /* with rw_state_lock held; the picture it belongs to */
 +{
 +	const unsigned most = _isOpenGL ? RW_QUEUE_WEIGHT_OPENGL : RW_QUEUE_WEIGHT;
 +
 +	if (_isOpenGL && target != NULL && target != _picture) {
++		const double now = rw_seconds();
++		const double every = now - _pictureAt;
++
 +		_picture = target;
 +		_pictures++;
-+		while (_inPicture[(_pictures - 2) % 4] != 0) {
++		_pictureEvery = every < 0.1 ? 0.75 * _pictureEvery + 0.25 * every : 0.1; /* after a break it has to show it again */
++		_pictureAt = now;
++		const unsigned ahead = _pictureEvery < 0.012 ? 3 : 2;
++
++		while (_inPicture[(_pictures - ahead) % 4] != 0) {
 +			pthread_cond_wait(&rw_state_changed, &rw_state_lock);
 +		}
 +	}
@@ -3574,7 +3586,7 @@ other program of macOS 27 on a Mali. Changed:
  - (void)dtvTookSlot
  {
  	_outstanding++;
-@@ -4762,6 +6399,22 @@
+@@ -4762,6 +6411,22 @@
  /* What this driver reads when it has something to deliver. Not an override of -completionQueue
   * (the base class's getter reads the same ivar): this is here for the Metal where that ivar
   * is not, so that one missing ivar does not quietly send every handler to the wrong thread. */
@@ -3597,7 +3609,7 @@ other program of macOS 27 on a Mali. Changed:
  - (dispatch_queue_t)dtvCompletionQueue
  {
  	Ivar ivar = dtv_completion_ivar();
-@@ -4775,6 +6428,11 @@
+@@ -4775,6 +6440,11 @@
  	 * -[_MTLCommandQueue dealloc], and releasing it twice would be worse than leaking
  	 * one dispatch queue in the Metal where that dealloc does not. */
  	[_completionQueue release];
@@ -3609,7 +3621,7 @@ other program of macOS 27 on a Mali. Changed:
  	[super dealloc];
  }
  
-@@ -4819,15 +6477,495 @@
+@@ -4819,15 +6489,495 @@
  	RW_CB_ERROR        = 5,
  };
  
@@ -4106,7 +4118,7 @@ other program of macOS 27 on a Mali. Changed:
  }
  
  /*
-@@ -4900,7 +7038,10 @@
+@@ -4900,7 +7050,10 @@
  		"ones (committed 3, scheduled 4, completed 6)\n",
  		(unsigned)RW_CB_COMMITTED, (unsigned)RW_CB_SCHEDULED,
  		(unsigned)RW_CB_COMPLETED, (unsigned)RW_CB_ERROR);
@@ -4118,7 +4130,7 @@ other program of macOS 27 on a Mali. Changed:
  	_owesSlot = YES;
  	[queue dtvTookSlot];
  	return self;
-@@ -4930,12 +7071,20 @@
+@@ -4930,12 +7083,20 @@
  
  - (void)dealloc
  {
@@ -4141,7 +4153,7 @@ other program of macOS 27 on a Mali. Changed:
  	[_queue release];
  	[super dealloc];
  }
-@@ -4954,6 +7103,9 @@
+@@ -4954,6 +7115,9 @@
  
  - (id)renderCommandEncoderWithDescriptor:(id)descriptor
  {
@@ -4151,7 +4163,7 @@ other program of macOS 27 on a Mali. Changed:
  	if (descriptor == nil) {
  		rw_print("a render pass needs a descriptor\n");
  		return nil;
-@@ -4965,8 +7117,11 @@
+@@ -4965,8 +7129,11 @@
  
  - (id)parallelRenderCommandEncoderWithDescriptor:(id)descriptor
  {
@@ -4165,7 +4177,7 @@ other program of macOS 27 on a Mali. Changed:
  }
  
  /* The rest of what MTLCommandBuffer requires of a driver. Each declines rather than being
-@@ -4982,7 +7137,15 @@
+@@ -4982,7 +7149,15 @@
  	return [self blitCommandEncoder];
  }
  - (id)resourceStateCommandEncoder { return nil; }
@@ -4182,7 +4194,7 @@ other program of macOS 27 on a Mali. Changed:
  /*
   * An event the GPU sets when it reaches this point. The window server's renderer signals a
   * shared event at the end of every frame and swaps the frame to the display only once that
-@@ -4997,14 +7160,146 @@
+@@ -4997,14 +7172,146 @@
  	}
  	RW_ONCE("a command buffer signals an event (a %s): its value is set when the buffer is done\n",
  		class_getName(object_getClass(event)));
@@ -4192,10 +4204,8 @@ other program of macOS 27 on a Mali. Changed:
  	}
  	[_signals addObject:@[ event, @(value) ]];
 +	pthread_mutex_unlock(&rw_state_lock);
- }
- 
--/* waiting is ordering, and a single in-order ring is ordered already */
--- (void)encodeWaitForEvent:(id)event value:(uint64_t)value { (void)event; (void)value; }
++}
++
 +/* What comes after this in the command buffer waits for the event. Work of its own in the list, with how many of the buffer's
 + * signals come before it: the other side may be waiting for those. */
 +- (void)encodeWaitForEvent:(id)event value:(uint64_t)value
@@ -4252,8 +4262,10 @@ other program of macOS 27 on a Mali. Changed:
 +		mach_timebase_info(&base);
 +	}
 +	return (double)mach_absolute_time() * base.numer / base.denom * 1e-9;
-+}
-+
+ }
+ 
+-/* waiting is ordering, and a single in-order ring is ordered already */
+-- (void)encodeWaitForEvent:(id)event value:(uint64_t)value { (void)event; (void)value; }
 +/* Metal's performance HUD and the game's own statistics (FramePacing.framework) have the GPU's time for a picture from
 + * _MTLCommandBuffer, which tells them of each step in methods that this class has its own for. Absent in a macOS without it. */
 +static struct {
@@ -4331,7 +4343,7 @@ other program of macOS 27 on a Mali. Changed:
  
  - (id)computeCommandEncoderWithDispatchType:(NSUInteger)type
  {
-@@ -5018,10 +7313,7 @@
+@@ -5018,10 +7325,7 @@
  	[_work addObject:work];
  }
  
@@ -4342,7 +4354,7 @@ other program of macOS 27 on a Mali. Changed:
  
  static BOOL
  rw_run_blit(DtvMetalWork *w, char *why, size_t size)
-@@ -5043,6 +7335,28 @@
+@@ -5043,6 +7347,28 @@
  		         w->toOrigin[0], w->toOrigin[1], w->blitBytes, w->fromOffset, w->toOffset, w->bytesPerRow);
  	}
  	switch (w->blit) {
@@ -4371,7 +4383,7 @@ other program of macOS 27 on a Mali. Changed:
  	case RW_BLIT_TEXTURE:
  		return mesa.texture_copy != NULL &&
  		       MESA(texture_copy, [w->blitFrom mesaTexture], w->fromSlice, w->fromLevel, w->fromOrigin, w->blitSize,
-@@ -5072,9 +7386,861 @@
+@@ -5072,9 +7398,861 @@
  }
  
  /* Metal's own rule, kept: the recorded dispatches run here and not when they were encoded. */
@@ -5233,7 +5245,7 @@ other program of macOS 27 on a Mali. Changed:
  	uint64_t t_wait = mach_absolute_time();
  
  	rw_pipe_enter();
-@@ -5086,14 +8252,54 @@
+@@ -5086,14 +8264,54 @@
  	for (DtvMetalWork *work in _work) {
  		if (work->blit != 0) {
  			blits++;
@@ -5290,7 +5302,7 @@ other program of macOS 27 on a Mali. Changed:
  		if (work->blit != 0) {
  			if (!rw_run_blit(work, why, sizeof(why))) {
  				rw_print("a blit (kind %u) failed: %s\n", work->blit, why);
-@@ -5101,130 +8307,245 @@
+@@ -5101,130 +8319,245 @@
  			continue;
  		}
  		if (work->clearOnly) {
@@ -5637,7 +5649,7 @@ other program of macOS 27 on a Mali. Changed:
  }
  
  /* A draw, built out of what the encoder recorded. Separate from the dispatch loop because the
-@@ -5242,8 +8563,7 @@
+@@ -5242,8 +8575,7 @@
   * vertexStart, baseInstance), MTLDrawIndexedPrimitivesIndirectArguments (indexCount,
   * instanceCount, indexStart, baseVertex, baseInstance) and MTLDispatchThreadgroupsIndirectArguments
   * (threadgroupsPerGrid), all 32-bit words. The buffer is shared memory, so the processor reads
@@ -5647,7 +5659,7 @@ other program of macOS 27 on a Mali. Changed:
   */
  static const uint32_t *
  rw_indirect_words(DtvMetalWork *work, unsigned words)
-@@ -5251,6 +8571,10 @@
+@@ -5251,6 +8583,10 @@
  	const uint8_t *bytes = [work->indirectBuffer contents];
  	NSUInteger length = [work->indirectBuffer length];
  
@@ -5658,7 +5670,7 @@ other program of macOS 27 on a Mali. Changed:
  	if (bytes == NULL || work->indirectOffset % 4 != 0 ||
  	    work->indirectOffset + 4 * (size_t)words > length) {
  		rw_print("the arguments of an indirect %s are %u words at byte %zu of a buffer of %lu "
-@@ -5396,33 +8720,23 @@
+@@ -5396,33 +8732,23 @@
  		color[i] = [work->color[i] mesaTexture];
  	}
  	/*
@@ -5702,7 +5714,7 @@ other program of macOS 27 on a Mali. Changed:
  			if (work->vertexBuffers[i] != nil &&
  			    vertex_streams[i].buffer == NULL) {
  				snprintf(why, size, "the buffer bound as vertex stream %u did "
-@@ -5432,9 +8746,7 @@
+@@ -5432,9 +8758,7 @@
  				[self failWith:why];
  				return NO;
  			}
@@ -5712,7 +5724,7 @@ other program of macOS 27 on a Mali. Changed:
  	}
  	if ([work->render vertexStreamCount] > RW_MAX_BUFFERS) {
  		snprintf(why, size, "this pipeline fetches from %u vertex stream slots and "
-@@ -5464,6 +8776,14 @@
+@@ -5464,6 +8788,14 @@
  		    ? [work->samplers[i] mesaSamplerWithLodMin:work->samplerLod[i][0] max:work->samplerLod[i][1]]
  		    : [work->samplers[i] mesaSampler];
  	}
@@ -5727,7 +5739,7 @@ other program of macOS 27 on a Mali. Changed:
  	struct rwa_draw draw = {
  		.color = color,
  		.color_count = work->colorCount,
-@@ -5477,14 +8797,20 @@
+@@ -5477,14 +8809,20 @@
  		 * (-setViewport: has the whole of it). Without a viewport the contract's
  		 * default [0, 1] applies and the quad sits at 0, the near plane. */
  		.depth = [work->depth mesaTexture],
@@ -5749,7 +5761,7 @@ other program of macOS 27 on a Mali. Changed:
  		/* and the streams the layout fetches from, at Metal's own indices with
  		 * Metal's own offsets; the count is what the library needs covered, which
  		 * is the highest index the pipeline fetches from plus one. */
-@@ -5523,6 +8849,8 @@
+@@ -5523,6 +8861,8 @@
  		.cull_mode = work->cullMode,
  		.winding = work->winding,
  		.fill_mode = work->fillMode,
@@ -5758,7 +5770,7 @@ other program of macOS 27 on a Mali. Changed:
  		.depth_clamp = work->depthClamp,
  		.depth_bias = work->depthBias[0],
  		.depth_slope_scale = work->depthBias[1],
-@@ -5639,134 +8967,111 @@
+@@ -5639,134 +8979,111 @@
  	}
  }
  
@@ -5925,7 +5937,11 @@ other program of macOS 27 on a Mali. Changed:
 -	_signals = nil;
 -	for (id handler in scheduled) {
 -		[self dtvDeliver:(void (^)(id))handler];
--	}
++	_awaits[0] = nil;
++	if (all) {
++		_awaits[1] = nil;
++		_awaitsOver = YES;
+ 	}
 -	if ([signals count] > 0) {
 -		[self waitUntilCompleted];
 -		for (NSArray *pair in signals) {
@@ -5945,11 +5961,7 @@ other program of macOS 27 on a Mali. Changed:
 -		 * is kept: -waitUntilCompleted is this driver's fence and sets the status the
 -		 * handler will read. */
 -		[self waitUntilCompleted];
-+	_awaits[0] = nil;
-+	if (all) {
-+		_awaits[1] = nil;
-+		_awaitsOver = YES;
- 	}
+-	}
 -	for (id handler in completed) {
 -		[self dtvDeliver:(void (^)(id))handler];
 +	pthread_mutex_unlock(&rw_state_lock);
@@ -5971,7 +5983,7 @@ other program of macOS 27 on a Mali. Changed:
  
  /* -commitWithDeadline: is an abstract entry of _MTLCommandBuffer, so inheriting it aborts
   * rather than defaulting. The deadline is for work that is worthless if it is late (a frame
-@@ -5802,6 +9107,18 @@
+@@ -5802,6 +9119,18 @@
  
  @end
  
@@ -5990,7 +6002,7 @@ other program of macOS 27 on a Mali. Changed:
  @implementation DtvMetalRenderEncoder {
  	DtvMetalCommandBuffer *_commandBuffer;   /* not retained: it owns the encoder */
  	DtvMetalRenderPipeline *_pipeline;
-@@ -5815,17 +9132,29 @@
+@@ -5815,17 +9144,29 @@
  	unsigned _resolveLevel[8], _resolveSlice[8];
  	float _clearColor[8][4];
  	unsigned _clearMask;
@@ -6020,7 +6032,7 @@ other program of macOS 27 on a Mali. Changed:
  	float _depthRange[2];
  	BOOL _hasDepthRange;
  	float _viewport[4];
-@@ -5834,10 +9163,13 @@
+@@ -5834,10 +9175,13 @@
  	BOOL _hasScissor;
  	id _vertexBuffers[RW_MAX_BUFFERS];
  	NSUInteger _vertexBufferOffsets[RW_MAX_BUFFERS];
@@ -6034,7 +6046,7 @@ other program of macOS 27 on a Mali. Changed:
  	/* -setFragmentSamplerState:lodMinClamp:lodMaxClamp:atIndex:'s range per slot; _fragmentSamplerClamped[i] says
  	 * it is one */
  	float _fragmentSamplerLod[RW_MAX_BUFFERS][2];
-@@ -5845,17 +9177,69 @@
+@@ -5845,17 +9189,69 @@
  	unsigned _vertexBufferCount, _fragmentBufferCount;
  	unsigned _fragmentTextureCount, _fragmentSamplerCount;
  	BOOL _complained;
@@ -6104,7 +6116,7 @@ other program of macOS 27 on a Mali. Changed:
  	/* What the pass is drawing into, and whether it begins by clearing. Metal keeps this in
  	 * the pass descriptor rather than in the pipeline, so it belongs to the encoder. */
  	for (unsigned i = 0; i < 8; i++) {
-@@ -5866,10 +9250,10 @@
+@@ -5866,10 +9262,10 @@
  		if (texture == nil) {
  			continue;
  		}
@@ -6117,7 +6129,7 @@ other program of macOS 27 on a Mali. Changed:
  		/*
  		 * A resolve is the one thing a multisample pass asks for that this driver
  		 * cannot do, and it is said out loud rather than ignored. The compiler
-@@ -5887,9 +9271,8 @@
+@@ -5887,9 +9283,8 @@
  		 * the library's texture copy blits a multisample source, which is Gallium's resolve.
  		 * RenderBox (SwiftUI, SpringBoard's icons and widgets) draws into an attachment and
  		 * asks for its resolve, and with none the texture it shows held nothing (run glass21). */
@@ -6129,7 +6141,7 @@ other program of macOS 27 on a Mali. Changed:
  			_resolveTo[i] = [[attachment resolveTexture] retain];
  			_resolveLevel[i] = (unsigned)[attachment resolveLevel];
  			_resolveSlice[i] = (unsigned)[attachment resolveSlice];
-@@ -5902,6 +9285,8 @@
+@@ -5902,6 +9297,8 @@
  			_clearColor[i][2] = (float)c.blue;
  			_clearColor[i][3] = (float)c.alpha;
  			_clearMask |= 1u << i;
@@ -6138,7 +6150,7 @@ other program of macOS 27 on a Mali. Changed:
  		}
  	}
  	/*
-@@ -5927,7 +9312,11 @@
+@@ -5927,7 +9324,11 @@
  		         "different textures; one texture carries both aspects here, so this "
  		         "pass is encoded with neither\n");
  	} else {
@@ -6151,7 +6163,7 @@ other program of macOS 27 on a Mali. Changed:
  		if (ztex != nil && [za loadAction] == MTLLoadActionClear) {
  			_clearDepth = (float)[za clearDepth];
  			_clearsDepth = YES;
-@@ -5936,13 +9325,19 @@
+@@ -5936,13 +9337,19 @@
  			_clearStencil = (unsigned)[sa clearStencil];
  			_clearsStencil = YES;
  		}
@@ -6172,7 +6184,7 @@ other program of macOS 27 on a Mali. Changed:
  
  /*
   * One table, two meanings, and the offset is no longer thrown away.
-@@ -5963,7 +9358,7 @@
+@@ -5963,7 +9370,7 @@
  		_complained = YES;
  		return;
  	}
@@ -6181,7 +6193,7 @@ other program of macOS 27 on a Mali. Changed:
  	_vertexBufferOffsets[index] = offset;
  	if (index + 1 > _vertexBufferCount) {
  		_vertexBufferCount = (unsigned)index + 1;
-@@ -5990,7 +9385,7 @@
+@@ -5990,7 +9397,7 @@
  		_complained = YES;
  		return;
  	}
@@ -6190,7 +6202,7 @@ other program of macOS 27 on a Mali. Changed:
  	_fragmentBufferOffsets[index] = offset;
  	if (index + 1 > _fragmentBufferCount) {
  		_fragmentBufferCount = (unsigned)index + 1;
-@@ -5999,19 +9394,29 @@
+@@ -5999,19 +9406,29 @@
  
  - (void)setVertexBytes:(const void *)bytes length:(NSUInteger)length atIndex:(NSUInteger)index
  {
@@ -6224,7 +6236,7 @@ other program of macOS 27 on a Mali. Changed:
  	}
  }
  
-@@ -6020,7 +9425,7 @@
+@@ -6020,7 +9437,7 @@
  	if (index >= RW_MAX_BUFFERS) {
  		return;
  	}
@@ -6233,7 +6245,7 @@ other program of macOS 27 on a Mali. Changed:
  	if (index + 1 > _fragmentTextureCount) {
  		_fragmentTextureCount = (unsigned)index + 1;
  	}
-@@ -6031,7 +9436,7 @@
+@@ -6031,7 +9448,7 @@
  	if (index >= RW_MAX_BUFFERS) {
  		return;
  	}
@@ -6242,7 +6254,7 @@ other program of macOS 27 on a Mali. Changed:
  	_fragmentSamplerClamped[index] = NO;
  	if (index + 1 > _fragmentSamplerCount) {
  		_fragmentSamplerCount = (unsigned)index + 1;
-@@ -6081,7 +9486,10 @@
+@@ -6081,7 +9498,10 @@
   * draw was two-sided, filled, clipped and unbiased whatever was set here. */
  - (void)setCullMode:(NSUInteger)mode                  { _cullMode = mode <= 2 ? (unsigned)mode : 0; }
  - (void)setFrontFacingWinding:(NSUInteger)winding     { _winding = winding == 1; }
@@ -6254,7 +6266,7 @@ other program of macOS 27 on a Mali. Changed:
  
  /* The depth/stencil state, recorded like the pipeline state: nothing runs at encode time,
   * so what a draw tests against is whatever was bound when that draw was encoded. A state
-@@ -6095,11 +9503,14 @@
+@@ -6095,11 +9515,14 @@
  		         class_getName(object_getClass(state)));
  		state = nil;
  	}
@@ -6271,7 +6283,7 @@ other program of macOS 27 on a Mali. Changed:
  }
  
  - (void)recordDraw:(NSUInteger)primitive
-@@ -6114,7 +9525,7 @@
+@@ -6114,7 +9537,7 @@
  {
  	DtvMetalWork *work = [[DtvMetalWork alloc] init];
  
@@ -6280,7 +6292,7 @@ other program of macOS 27 on a Mali. Changed:
  		rw_print("this draw has %s and is dropped\n",
  		         _pipeline == nil ? "no pipeline state" : "nothing to draw into");
  		[work release];
-@@ -6147,15 +9558,39 @@
+@@ -6147,15 +9570,39 @@
  		_complained = YES;
  	}
  	work->render = _pipeline;
@@ -6320,7 +6332,7 @@ other program of macOS 27 on a Mali. Changed:
  	work->depthStencilState = _depthStencilState;
  	work->clearDepth = _clearDepth;
  	work->clearStencil = _clearStencil;
-@@ -6163,6 +9598,7 @@
+@@ -6163,6 +9610,7 @@
  	work->clearsStencil = _clearsStencil;
  	work->stencilReference[0] = _stencilReference[0];
  	work->stencilReference[1] = _stencilReference[1];
@@ -6328,7 +6340,7 @@ other program of macOS 27 on a Mali. Changed:
  	work->depthRange[0] = _depthRange[0];
  	work->depthRange[1] = _depthRange[1];
  	work->hasDepthRange = _hasDepthRange;
-@@ -6170,6 +9606,12 @@
+@@ -6170,6 +9618,12 @@
  	work->hasViewport = _hasViewport;
  	memcpy(work->scissor, _scissor, sizeof(_scissor));
  	work->hasScissor = _hasScissor;
@@ -6341,7 +6353,7 @@ other program of macOS 27 on a Mali. Changed:
  	work->primitive = (unsigned)primitive;
  	work->vertexStart = (unsigned)start;
  	work->vertexCount = (unsigned)count;
-@@ -6181,15 +9623,28 @@
+@@ -6181,15 +9635,28 @@
  	work->baseInstance = (unsigned)baseInstance;
  	work->indirectBuffer = _indirect;
  	work->indirectOffset = (size_t)_indirectOffset;
@@ -6370,7 +6382,7 @@ other program of macOS 27 on a Mali. Changed:
  	}
  	work->count = _fragmentBufferCount;
  	for (unsigned i = 0; i < _fragmentBufferCount; i++) {
-@@ -6207,7 +9662,7 @@
+@@ -6207,7 +9674,7 @@
  		work->samplerLod[i][0] = _fragmentSamplerLod[i][0];
  		work->samplerLod[i][1] = _fragmentSamplerLod[i][1];
  	}
@@ -6379,7 +6391,7 @@ other program of macOS 27 on a Mali. Changed:
  	[work release];
  	/* the load actions happen once, before the pass's first draw: a later draw that cleared
  	 * again wiped everything drawn before it in the pass (black where it had drawn) */
-@@ -6279,6 +9734,53 @@
+@@ -6279,6 +9746,53 @@
  	}
  }
  
@@ -6433,7 +6445,7 @@ other program of macOS 27 on a Mali. Changed:
  /* The same for the fragment stage, and now with the same answer as the vertex one: the
   * offset is recorded against the index already bound there, and the draw judges it. An
   * application that moves an argument buffer's offset between draws -- which is the
-@@ -6297,26 +9799,43 @@
+@@ -6297,26 +9811,43 @@
  
  - (void)setVertexTexture:(id)texture atIndex:(NSUInteger)index
  {
@@ -6482,7 +6494,7 @@ other program of macOS 27 on a Mali. Changed:
  }
  - (void)setFragmentTextures:(const id *)textures withRange:(NSRange)range
  {
-@@ -6438,11 +9957,11 @@
+@@ -6438,11 +9969,11 @@
  		return;
  	}
  	/* recorded with the counts to come: they are read when the draw runs (runDraw) */
@@ -6496,7 +6508,7 @@ other program of macOS 27 on a Mali. Changed:
  }
  - (void)drawIndexedPrimitives:(NSUInteger)primitive
  		    indexType:(NSUInteger)type
-@@ -6457,20 +9976,21 @@
+@@ -6457,20 +9988,21 @@
  		         indirectBuffer ? class_getName(object_getClass(indirectBuffer)) : "nil");
  		return;
  	}
@@ -6523,7 +6535,7 @@ other program of macOS 27 on a Mali. Changed:
  		_complained = YES;
  	}
  	if (count >= 1 && viewports != NULL) {
-@@ -6511,7 +10031,8 @@
+@@ -6511,7 +10043,8 @@
  }
  - (void)setVisibilityResultMode:(NSUInteger)mode offset:(NSUInteger)offset
  {
@@ -6533,7 +6545,7 @@ other program of macOS 27 on a Mali. Changed:
  }
  - (void)setVertexAmplificationCount:(NSUInteger)count viewMappings:(const void *)mappings
  {
-@@ -6519,21 +10040,16 @@
+@@ -6519,21 +10052,16 @@
  }
  
  /*
@@ -6561,7 +6573,7 @@ other program of macOS 27 on a Mali. Changed:
  - (void)setColorStoreActionOptions:(NSUInteger)options atIndex:(NSUInteger)index
  {
  	(void)options; (void)index;
-@@ -6557,25 +10073,29 @@
+@@ -6557,25 +10085,29 @@
   */
  - (void)useResource:(id)resource usage:(NSUInteger)usage stages:(NSUInteger)stages
  {
@@ -6596,7 +6608,7 @@ other program of macOS 27 on a Mali. Changed:
  }
  - (void)useHeap:(id)heap
  {
-@@ -6667,14 +10187,10 @@
+@@ -6667,14 +10199,10 @@
  	(void)fence; (void)stages;
  }
  
@@ -6614,7 +6626,7 @@ other program of macOS 27 on a Mali. Changed:
  
  /* Refused, each with its name in the log once.
   *
-@@ -6780,105 +10296,113 @@
+@@ -6780,105 +10308,113 @@
  	(void)scale;
  }
  
@@ -6776,20 +6788,20 @@ other program of macOS 27 on a Mali. Changed:
 +	 lodMinClamps:(const float *)lodMin
 +	 lodMaxClamps:(const float *)lodMax
 +	    withRange:(NSRange)range
-+{
+ {
+-	(void)samplers; (void)lodMin; (void)lodMax; (void)range;
+-	[self dtvNoTileShading];
 +	for (NSUInteger i = 0; i < range.length; i++) {
 +		[self dtvStage:2 sampler:samplers[i] lod:(const float[2]){ lodMin[i], lodMax[i] } atIndex:range.location + i];
 +	}
 +}
 +- (void)setTileAccelerationStructure:(id)structure atBufferIndex:(NSUInteger)index
- {
--	(void)samplers; (void)lodMin; (void)lodMax; (void)range;
--	[self dtvNoTileShading];
++{
 +	[self dtvStage:2 buffer:structure offset:0 atIndex:index];
  }
  
  /* Function tables: pointers to shader functions, which an AIR module of ours never names
-@@ -6886,7 +10410,7 @@
+@@ -6886,7 +10422,7 @@
   * would be a table a shader cannot call. */
  - (void)dtvNoFunctionTables
  {
@@ -6798,7 +6810,7 @@ other program of macOS 27 on a Mali. Changed:
  		"this binding is dropped\n");
  }
  /* a visible function table is a buffer of handles (DtvMetalVisibleFunctionTable), bound at its
-@@ -6929,46 +10453,56 @@
+@@ -6929,46 +10465,56 @@
  	(void)tables; (void)range;
  	[self dtvNoFunctionTables];
  }
@@ -6875,7 +6887,7 @@ other program of macOS 27 on a Mali. Changed:
  }
  
  /* Vertex amplification: one vertex shader run writing several positions (what stereo
-@@ -6993,183 +10527,273 @@
+@@ -6993,183 +10539,273 @@
  }
  
  /*
@@ -7247,7 +7259,7 @@ other program of macOS 27 on a Mali. Changed:
  }
  /*
   * The last four of the mesh group are OPTIONAL members of <MTLRenderCommandEncoderSPI>, and
-@@ -7181,23 +10805,19 @@
+@@ -7181,23 +10817,19 @@
   */
  - (void)setMeshIntersectionFunctionTable:(id)table atBufferIndex:(NSUInteger)index
  {
@@ -7275,7 +7287,7 @@ other program of macOS 27 on a Mali. Changed:
  }
  
  /* A split handler is called when Metal splits one render pass into several submissions,
-@@ -7249,8 +10869,27 @@
+@@ -7249,8 +10881,27 @@
   * -endEncoding undefined, and this driver would still record it; refusing that is separate
   * work and nothing has asked for it.
   */
@@ -7303,7 +7315,7 @@ other program of macOS 27 on a Mali. Changed:
  	/* a pass that drew nothing still clears what it said it clears */
  	if (!_drew && (_clearMask != 0 || _clearsDepth || _clearsStencil)) {
  		DtvMetalWork *work = [[DtvMetalWork alloc] init];
-@@ -7265,19 +10904,69 @@
+@@ -7265,19 +10916,69 @@
  		work->clearMask = _clearMask;
  		memcpy(work->clearColor, _clearColor, sizeof(work->clearColor));
  		work->depth = _depth;
@@ -7375,7 +7387,7 @@ other program of macOS 27 on a Mali. Changed:
  			[to release];
  			_resolveTo[i] = nil;
  			continue;
-@@ -7298,11 +10987,98 @@
+@@ -7298,11 +10999,98 @@
  		w->blitSize[2] = 1;
  		w->toSlice = _resolveSlice[i];
  		w->toLevel = _resolveLevel[i];
@@ -7475,7 +7487,7 @@ other program of macOS 27 on a Mali. Changed:
  	[super endEncoding];
  }
  
-@@ -7495,6 +11271,29 @@
+@@ -7495,6 +11283,29 @@
  	     destinationBytesPerImage:bytesPerImage];
  }
  
@@ -7505,7 +7517,7 @@ other program of macOS 27 on a Mali. Changed:
  - (void)generateMipmapsForTexture:(id)texture
  {
  	DtvMetalWork *w = [[DtvMetalWork alloc] init];
-@@ -7543,6 +11342,111 @@
+@@ -7543,6 +11354,111 @@
  
  @end
  
@@ -7617,7 +7629,7 @@ other program of macOS 27 on a Mali. Changed:
  @implementation DtvMetalComputeEncoder {
  	DtvMetalCommandBuffer *_commandBuffer;   /* not retained: it owns the encoder's life */
  	DtvMetalComputePipeline *_pipeline;
-@@ -7555,6 +11459,29 @@
+@@ -7555,6 +11471,29 @@
  	BOOL _complained;
  	id _indirect;                   /* the next dispatch's grid is here (an indirect dispatch) */
  	NSUInteger _indirectOffset;
@@ -7647,7 +7659,7 @@ other program of macOS 27 on a Mali. Changed:
  }
  
  - (instancetype)initWithDtvCommandBuffer:(DtvMetalCommandBuffer *)commandBuffer
-@@ -7572,7 +11499,7 @@
+@@ -7572,7 +11511,7 @@
  
  - (void)setComputePipelineState:(id)state
  {
@@ -7656,7 +7668,7 @@ other program of macOS 27 on a Mali. Changed:
  }
  
  - (void)setBuffer:(id)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index
-@@ -7589,7 +11516,7 @@
+@@ -7589,7 +11528,7 @@
  	 * library takes a `constant` binding at any offset (uploading the block when the
  	 * GPU cannot fetch from that offset) and refuses a `device` one the GPU cannot
  	 * fetch from, by name, where the shader's own address space is in hand. */
@@ -7665,7 +7677,7 @@ other program of macOS 27 on a Mali. Changed:
  	_offsets[index] = offset;
  	if (index + 1 > _highest) {
  		_highest = (unsigned)index + 1;
-@@ -7603,7 +11530,7 @@
+@@ -7603,7 +11542,7 @@
  		         (unsigned long)index, RW_MAX_BUFFERS);
  		return;
  	}
@@ -7674,7 +7686,7 @@ other program of macOS 27 on a Mali. Changed:
  	if (index + 1 > _highestTexture) {
  		_highestTexture = (unsigned)index + 1;
  	}
-@@ -7623,7 +11550,7 @@
+@@ -7623,7 +11562,7 @@
  		         (unsigned long)index, RW_MAX_BUFFERS);
  		return;
  	}
@@ -7683,7 +7695,7 @@ other program of macOS 27 on a Mali. Changed:
  	if (index + 1 > _highestSampler) {
  		_highestSampler = (unsigned)index + 1;
  	}
-@@ -7656,10 +11583,13 @@
+@@ -7656,10 +11595,13 @@
   * the shader's binding is. */
  - (void)setBytes:(const void *)bytes length:(NSUInteger)length atIndex:(NSUInteger)index
  {
@@ -7700,7 +7712,7 @@ other program of macOS 27 on a Mali. Changed:
  	}
  }
  
-@@ -7668,18 +11598,11 @@
+@@ -7668,18 +11610,11 @@
  	[self dtvDispatch:groups size:size threads:(MTLSize){ 0, 0, 0 }];
  }
  
@@ -7721,7 +7733,7 @@ other program of macOS 27 on a Mali. Changed:
  	work->pipeline = _pipeline;
  	work->count = _highest;
  	work->textureCount = _highestTexture;
-@@ -7695,6 +11618,24 @@
+@@ -7695,6 +11630,24 @@
  		work->samplers[i] = _samplers[i];
  	}
  	memcpy(work->threadgroupBytes, _threadgroupBytes, sizeof(_threadgroupBytes));
@@ -7746,7 +7758,7 @@ other program of macOS 27 on a Mali. Changed:
  	work->groups[0] = (unsigned)groups.width;
  	work->groups[1] = (unsigned)groups.height;
  	work->groups[2] = (unsigned)groups.depth;
-@@ -7742,10 +11683,12 @@
+@@ -7742,10 +11695,12 @@
  	[self dtvDispatch:groups size:size threads:whole ? (MTLSize){ 0, 0, 0 } : threads];
  }
  
@@ -7761,7 +7773,7 @@ other program of macOS 27 on a Mali. Changed:
  }
  - (void)memoryBarrierWithScope:(NSUInteger)scope { (void)scope; }
  - (void)setThreadgroupMemoryLength:(NSUInteger)length atIndex:(NSUInteger)index
-@@ -7838,42 +11781,50 @@
+@@ -7838,42 +11793,50 @@
  		         buffer ? class_getName(object_getClass(buffer)) : "nil");
  		return;
  	}
@@ -7835,7 +7847,7 @@ other program of macOS 27 on a Mali. Changed:
  }
  /* A kernel's explicit imageblock is a pixel per thread of the group's x by y (the library's,
   * nir_air.h): a block of another size than the group is not kept, and is said once. */
-@@ -7892,7 +11843,7 @@
+@@ -7892,7 +11855,7 @@
  
  - (void)dtvNoFunctionTables
  {
@@ -7844,7 +7856,7 @@ other program of macOS 27 on a Mali. Changed:
  		"this binding is dropped\n");
  }
  /* a visible function table is a buffer of handles (DtvMetalVisibleFunctionTable), bound at its
-@@ -7911,15 +11862,19 @@
+@@ -7911,15 +11874,19 @@
  		[self setVisibleFunctionTable:tables[i] atBufferIndex:range.location + i];
  	}
  }
@@ -7868,7 +7880,7 @@ other program of macOS 27 on a Mali. Changed:
  }
  
  /* The same as the render encoder's, for the same measured reason: the superclass retains the
-@@ -7930,6 +11885,7 @@
+@@ -7930,6 +11897,7 @@
  - (void)endEncoding
  {
  	[super endEncoding];
@@ -7876,7 +7888,7 @@ other program of macOS 27 on a Mali. Changed:
  }
  
  @end
-@@ -8298,40 +12254,43 @@
+@@ -8298,40 +12266,43 @@
  	         "shader is translated; this encoding is dropped\n", what, (unsigned long)index);
  }
  
@@ -7938,7 +7950,7 @@ other program of macOS 27 on a Mali. Changed:
  }
  - (void)setVisibleFunctionTable:(id)table atIndex:(NSUInteger)index
  {
-@@ -8791,6 +12750,17 @@
+@@ -8791,6 +12762,17 @@
  	NSData *air = ((NSData *(*)(id, SEL))objc_msgSend)(function, bitcode);
  	id values = objc_getAssociatedObject(function, &rw_key_values);
  
