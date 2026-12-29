@@ -1,4 +1,6 @@
-/* Registers, power, clock and reset: Rockchip's manual (RK3588 TRM V1.0, Part 2, chapter 5, and Part 1, CRU and PMU). */
+/* Registers, those of power, clock and reset too: Rockchip's manual (RK3588 TRM V1.0, Part 2, chapter 5, and Part 1, CRU and PMU). The order of
+ * steps for power and reset follows an older version of vdec_rk3588.cpp, which had it from GPL drivers, and is to be written anew
+ * (docs/rk3588/clean-room/av1-and-2d-engine.md). */
 
 #include "rga_rk3588.hpp"
 #include "irq_kernel.hpp"

@@ -129,11 +129,12 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
   - [ ] **Handover documents for another AI session, which rewrites what [licensing.md](licensing.md) lists without having seen it:** [clean-room/](clean-room/README.md) has the rules and
         one task for each part
     - [x] The video decoder: [written, tried and compared](clean-room/video-decoder.md) (29 December)
-    - [ ] The GPU's power and clock, network, HDMI with I2C, sound, and the small ones (fan, clock chip, power-off, USB-C)
+    - [ ] The AV1 decoder and the 2D engine: [task](clean-room/av1-and-2d-engine.md) written, waits for the owner to start a writer (29 December)
+    - [ ] Tasks to be written: network, sound, the fan, power-off, USB-C. kuudori writes the GPU's power, HDMI and the clock chip for the main project
   - [ ] **The video decoder for the main project,** as Cam396 said in #57 on 29 December: MPP may be fetched as Mesa is, if its licence text and notices get next to the plug-in on the disk and into `THIRD_PARTY_NOTICES.md`.
         Needs there first: RAM above 4 GiB and more cores on the Orange Pi 5 Plus, and the display. The owner keeps the clean-room session's log
     - [ ] Part 1, power, clocks and memory unit with the clean-room notes: [#113](https://github.com/Cam396/ProjectMalum/pull/113) (29 December)
-    - [ ] Part 2, the driver that starts the jobs: H.264, HEVC and VP9. AV1 and the 2D engine stay out, as their power and clocks still come from GPL drivers. **Needs an accelerator service
+    - [ ] Part 2, the driver that starts the jobs: H.264, HEVC and VP9. AV1 and the 2D engine stay out, as the steps of their power and reset still follow GPL drivers. **Needs an accelerator service
           in `main`:** macOS decodes in a process whose sandbox opens nothing else. That is in kuudori's GPU driver
     - [ ] Part 3, VideoToolbox. The licence texts are in the bundle now (29 December)
   - [x] The Metal driver for programs does not go into the main project (Cam396, same place). A Mali part behind its `MalumV3DMetal.m` does, after they have split off the shared part: do not start on that before.
