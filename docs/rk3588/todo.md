@@ -44,16 +44,16 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
 - [ ] One ray in a few 100,000 of `tests/rays.m` hits another triangle than in the calculation, or none, in random scenes: 4 of 48 runs, with this driver
       and the one before. Whether it goes along an edge, where both are right
 - [ ] At the login window `audiomxd` takes 75 % of a core and `configd` 25, for as long as nobody logs in. After that both are at rest
-- [ ] **Games are slower than in Linux** (60 to 99 %, [performance.md](performance.md)). vkQuake is the game to measure Metal with: it is the
+- [ ] **Most games are slower than in Linux** (69 to 110 %, [performance.md](performance.md)). vkQuake is the game to measure Metal with: it is the
       same source on both systems and works the GPU. To find out, in this order:
-  - [ ] The OpenGL games: Doom 3 102 of 138, OpenArena 143 of 173, Luanti 142 of 202. The thread that translates OpenGL to Metal sets
+  - [ ] The OpenGL games: Doom 3 101 of 138, OpenArena 143 of 173, Luanti 147 of 202. The thread that translates OpenGL to Metal sets
         the pace in Doom 3: 91 % busy, half of it Apple's own code. This port's driver is 26 %, spread thinly: recording a draw 9,
         `-commit` 6, buffers over the program's memory 3 (an import into the GPU for each)
-  - [ ] vkQuake without ambient occlusion: 273 of 391
+  - [ ] vkQuake without ambient occlusion: 342 of 391
   - [ ] Multisampling together with effects that break up the pass: all samples go to memory and back
   - [ ] How many GPU cycles a picture takes in macOS, for the game and for WindowServer's drawing
   - [ ] What WindowServer and `malum_gpud` read and write for each picture: beside a game they slow memory by 20 % more than Weston
-  - [ ] SuperTuxKart with OpenGL, 59 of 91: waits for the thread that translates OpenGL, as Doom 3 does
+  - [ ] SuperTuxKart with OpenGL, 62 of 91: waits for the thread that translates OpenGL, as Doom 3 does
 - [ ] **Overclocking the processor, the GPU and the memory.** Where they are now ([bringup-log.md](bringup-log.md)):
   - [ ] A76: set to 2400 MHz at 1000 mV, measured 2155, as TF-A takes the clock from a ring oscillator that follows the voltage and the chip. To
         find out: whether another source of the clock or more voltage gives the full 2400, and how much is possible beyond
@@ -178,6 +178,9 @@ one), clock chip, SD slot, first HDMI output, power chip RK806 with the GPU's su
 
 ## Known faults
 
+- [ ] **An OpenGL program that stops drawing after one very slow picture** (more than 50 ms, after quick ones) keeps the picture before it on the screen until
+      it draws again: 8 of 8 times with 110 ms (`tests/glorder.m`, `pause`), none with 28 ms. The window server waits 50 ms and does not look again. For Metal
+      windows the driver has it drawn once more (`present.m`); for OpenGL it does not know the window's layer yet
 - [ ] **At the login window `audiomxd` and `configd` keep more than one core busy** until somebody logs in. macOS's sound service asks the
       one for Bluetooth headphones, which wants to know who is logged in, takes "nobody" for a crash of that service and asks again, 950
       times a second. There is no setting for it (`BTAudioRoutingRequest isSupported` is a constant).

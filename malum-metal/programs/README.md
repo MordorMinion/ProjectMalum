@@ -91,7 +91,8 @@ They run on the board, after the driver was installed or with `MALUM_PROGRAM_DRI
 | `presented` | When each picture of a window was on screen, as `presentedTime` tells the program, in the session of the logged in user |
 | `shown` | The kernel's sign that the GPU still writes to a surface: who waits, for how long, and what a killed program leaves |
 | `primitives` | All ten kinds of primitive of OpenGL, flat and smooth, from arrays and indices, against the same shapes taken apart; depth ranges; polygon modes |
-| `glorder` | An OpenGL window whose pictures show their number as three columns of colour, 6 bits each: to check in a recording of the screen that none is mixed or comes after a newer one. `glorder WORK SECONDS`; a heavier picture with more WORK |
+| `glorder` | An OpenGL window whose pictures show their number as three columns of colour, 6 bits each: to check in a recording of the screen that none is mixed or comes after a newer one. `glorder WORK SECONDS [pause]`; a heavier picture with more WORK; `pause`: every 21st is heavy and followed by a second of nothing, in which it has to be seen |
+| `mtlorder` | The same for a Metal window, with `vsync`, `apart` (presented by a command buffer of its own, as MoltenVK does) and `pause`; and that handlers come in order |
 | `series` | Dispatches that read what the one before has written, any number of threads in a group, and what 2000 small ones cost |
 | `fault` | What comes after a fault of the GPU, also when there is no memory just then: with `MALUM_GPU_LIMIT=67108864` |
 | `depthonly` | Pipelines without a fragment function write depth and stencil, as for shadows; the stencil of a texture that has both, read through a view |
@@ -136,6 +137,10 @@ Apple's OpenGL draws with Metal (AppleMetalOpenGLRenderer), and here it does so 
 - `-commit` waits for the GPU when the command buffer draws into an IOSurface that is not a drawable's: whoever looks at
   the surface does not ask the command buffer. It does not wait if the program has added a scheduled handler, as WebKit does
   for WebGL. Those handlers run when the GPU is done, because presenting is one.
+- But for a `CAMetalLayer` without vsync they run at once (`-dtvTellScheduled`), or the program would have to wait for its next picture. The
+  window server waits as below. Not when the pictures take more than 12 ms, when an earlier command buffer's handlers still wait, or when the
+  GPU writes to a surface that somebody else looks at. A picture that took more than 40 ms after it was shown is drawn once more (`present.m`),
+  and for ten seconds the handlers run late again.
 - It does not wait either for the finished picture of an OpenGL window, which AppKit hands to the window server at once. The
   driver tells the kernel that the GPU still writes to that surface (`-dtvShowLater`, `MALI_SURFACE_WRITING`), and
   `malum_gpud` waits for the end of it, 50 ms at most, before its drawing goes to the GPU. The driver knows the case by the

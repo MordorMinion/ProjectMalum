@@ -4,18 +4,18 @@
 
 ![fastfetch in a terminal of Weston: Debian, Linux 7.3.11, the same board](images/fastfetch-linux.webp)
 
-Pictures per second, 26 December 2026 (Doom 3 in macOS: 29 December), the same 16 GB board with a heatsink and a fan, the GPU at 1000 MHz on both:
+Pictures per second, Linux on 26 December 2026 and macOS on the 29th, the same 16 GB board with a heatsink and a fan, the GPU at 1000 MHz on both:
 
 | Game | Window | Linux | macOS | macOS / Linux |
 |---|---|---|---|---|
-| Doom 3's demo, a recorded tour of 28 places (dhewm3 1.5.5) | 1280x720 | 138 | 102 | 74 % |
-| OpenArena, recorded match, OpenGL 1 renderer | 1280x720 | 172.9 | 142 | 82 % |
-| OpenArena, recorded match, OpenGL 2 renderer | 1280x720 | 61.2 | 51.9 | 85 % |
-| SuperTuxKart 1.5, its benchmark, Vulkan | 1280x720 | 105 | 82 | 78 % |
-| SuperTuxKart 1.5, its benchmark, OpenGL | 1280x720 | 91 | 59 | 65 % |
-| vkQuake 1.37.0, demos 1 to 3 of the free Quake 1.06, Vulkan | 1280x720 | 125, 125, 121 | 122, 126, 120 | 99 % |
-| the same, demo 1, without its ambient occlusion (`r_ssao 0`) | 1280x720 | 391 | 273 | 70 % |
-| Luanti, standing at the start of one world, view range 200 | 1024x600 | 202 | 142 | 70 % |
+| Doom 3's demo, a recorded tour of 28 places (dhewm3 1.5.5) | 1280x720 | 138 | 101 | 73 % |
+| OpenArena, recorded match, OpenGL 1 renderer | 1280x720 | 172.9 | 143 | 83 % |
+| OpenArena, recorded match, OpenGL 2 renderer | 1280x720 | 61.2 | 53.1 | 87 % |
+| SuperTuxKart 1.5, its benchmark, Vulkan | 1280x720 | 105 | 84 | 80 % |
+| SuperTuxKart 1.5, its benchmark, OpenGL | 1280x720 | 91 | 62 | 69 % |
+| vkQuake 1.37.0, demos 1 to 3 of the free Quake 1.06, Vulkan | 1280x720 | 125, 125, 121 | 135, 143, 132 | 110 % |
+| the same, demo 1, without its ambient occlusion (`r_ssao 0`) | 1280x720 | 391 | 342 | 87 % |
+| Luanti, standing at the start of one world, view range 200 | 1024x600 | 202 | 147 | 73 % |
 
 The day before, with 786 MHz in Linux and 750 MHz in macOS, these were 173, 60.2, 87.9, 78.5 and 205 for Linux and 112, 44.0,
 61.5, 37.0 and 104 for macOS, without Doom 3. The faster clock helps SuperTuxKart; the processor limits the others.
@@ -39,8 +39,8 @@ What was not:
   its window instead of two (below), and its Vulkan is MoltenVK 1.4.2 on this port's Metal. Multisampling is off on
   both: in Linux the game says "AA disabled" whatever `vid_fsaa` is, so there is nothing to compare it with. (An earlier version of
   this page did.)
-- One run for most numbers; two to four for Doom 3 on both and OpenArena's first renderer in macOS. The runs of one game differ by
-  2 to 4 %. macOS needs a minute and a half after logging in before they do.
+- One run for most numbers in Linux. In macOS two for OpenArena and vkQuake's three demos, three for Doom 3, one for SuperTuxKart and Luanti, and nine for
+  vkQuake without ambient occlusion, of which this is the median: 319 to 343. The runs of the other games differ by 2 to 4 %. macOS needs a minute and a half after logging in before they do.
 - dhewm3 lets no picture begin before its next sixtieth of a second, a timedemo included: 57.7 for Linux in any window. Both
   numbers are with `timescale 10`, which makes that a six hundredth.
 
@@ -97,6 +97,16 @@ What was not:
   now takes back what the window server has passed over (`malum-metal/programs/present.m`): a window that is only cleared went from
   120 to 4300 a second, vkQuake from 100 to 116, and from 113 to 260 without ambient occlusion. With vsync it stays at 60. A window
   with two pictures stays at 60, too, as one of them is on the screen; vkQuake asks for two.
+- **vkQuake without ambient occlusion went from 308 to 342** on 29 December. The GPU was busy for 43 % of the time only. Three things, each left out in turn:
+  - MoltenVK keeps 200 tables of arguments in one buffer, and the driver looked for the right one in a list, 1,400 times for each picture. It is a hash
+    table now. Alone that is 308 to 322.
+  - A program shows its picture when Metal says that its commands are scheduled. The driver said so when the GPU was done, so of the three pictures of a
+    window the third came back late. It says so at once now, if the window has no vsync and its pictures take less than 12 ms, and the window server's
+    drawing waits for the GPU. Without that: 313.
+  - Six command buffers on their way instead of three, as vkQuake has three for each picture. Without that: 324.
+  - Tried, and no gain: the GPU reading the arguments of indirect draws itself, no lock at the end of a command buffer, shorter naps.
+  - If a picture that was shown early takes more than 40 ms, the window is drawn once more when it is done, and for ten seconds the program is told late
+    again. The window server waits 50 ms at most, so for a moment such a picture can be seen half drawn.
 - **Total War: ATTILA**, whose benchmark is not in the table as there is no version for Linux on ARM: 20.4 pictures a second at 1280x720 with all
   settings at their lowest, 3.1 at 1920x1080 with nearly all at their highest, where the GPU needs more than 200 ms for each. At the lowest
   the driver's thread was busy all the time and half of that with buffers that it gave back and made again. A shader with more numbers

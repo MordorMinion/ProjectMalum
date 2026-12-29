@@ -11,11 +11,17 @@
  *
  * SPDX-License-Identifier: MIT */
 #import "present.h"
+#import <IOSurface/IOSurface.h>
+#import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
+#import <QuartzCore/CATransaction.h>
 #include <dlfcn.h>
 #include <math.h>
 #include <objc/runtime.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdint.h>
+#include <time.h>
 
 typedef struct _CAImageQueue *ImageQueue;
 typedef void (*Collectable)(ImageQueue, void *);
@@ -35,11 +41,94 @@ static bool known_layout(void) {
            code[22] == 0xeb16011f /* cmp x8, x22 */;
 }
 
+static double seconds(void) {
+    return (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9;
+}
+static _Atomic double last; /* when a window without vsync showed a picture */
+
+bool malum_presents_unsynced(void) {
+    return seconds() - atomic_load(&last) < 0.1;
+}
+
+/* The pictures that the GPU still writes to. The window server waits 50 ms for one that is shown, and then draws the window with
+ * what is there. Nothing would make it look again: a program that stops after a slow picture would leave half of it on the screen. */
+@interface CALayer (Malum)
+- (void)setContentsChanged;
+@end
+@interface NSObject (Malum)
+- (IOSurfaceRef)dtvPictureOfLayer; /* DtvMetalTexture's; its -iosurface is nil */
+@end
+extern id objc_storeWeak(id *, id), objc_loadWeakRetained(id *);
+enum { PICTURES = 32 };
+static const double patience = 0.04; /* less than the window server's */
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static struct picture {
+    unsigned surface; /* 0: free */
+    unsigned writers; /* command buffers on their way that write to it */
+    double shown;     /* 0: not yet */
+    id layer;         /* weak */
+} pictures[PICTURES];
+
+static struct picture *find(unsigned surface) {
+    for (unsigned i = 0; i < PICTURES; i++)
+        if (pictures[i].surface == surface) return &pictures[i];
+    return NULL;
+}
+
+void malum_picture_begins(unsigned surface) {
+    pthread_mutex_lock(&lock);
+    struct picture *p = find(surface) ?: find(0);
+    if (p) {
+        if (p->surface == 0) p->shown = 0;
+        p->surface = surface;
+        p->writers++;
+    }
+    pthread_mutex_unlock(&lock);
+}
+
+static void is_shown(unsigned surface, CAMetalLayer *layer) {
+    pthread_mutex_lock(&lock);
+    struct picture *p = surface ? find(surface) : NULL;
+    if (p) {
+        p->shown = seconds();
+        objc_storeWeak(&p->layer, layer);
+    }
+    pthread_mutex_unlock(&lock);
+}
+
+void malum_picture_done(unsigned surface) {
+    CALayer *layer = nil;
+    pthread_mutex_lock(&lock);
+    struct picture *p = surface ? find(surface) : NULL;
+    if (p && --p->writers == 0) {
+        if (p->shown != 0 && seconds() - p->shown > patience) layer = objc_loadWeakRetained(&p->layer);
+        objc_storeWeak(&p->layer, nil);
+        p->surface = 0;
+    }
+    pthread_mutex_unlock(&lock);
+    if (!layer) return;
+    /* not here: the program may hold CoreAnimation's lock and wait for this very picture */
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+      @autoreleasepool {
+          [CATransaction begin];
+          [CATransaction setDisableActions:YES];
+          if ([layer respondsToSelector:@selector(setContentsChanged)]) [layer setContentsChanged];
+          [CATransaction commit];
+      }
+    });
+    [layer release]; /* the block has it */
+}
+
 static void present(id<CAMetalDrawable> drawable, SEL selector) {
     CAMetalLayer *layer = drawable.layer;
+    id texture = drawable.texture;
+    IOSurfaceRef surface =
+        [texture respondsToSelector:@selector(dtvPictureOfLayer)] ? [texture dtvPictureOfLayer] : NULL;
+    is_shown(surface ? IOSurfaceGetID(surface) : 0, layer);
     original(drawable, selector);
     /* with two there is never one to take back: the screen has one and the other is the newest */
     if (!layer || layer.displaySyncEnabled || layer.maximumDrawableCount < 3) return;
+    atomic_store(&last, seconds());
     CFTypeRef contents = (CFTypeRef)layer.contents;
     if (!contents || CFGetTypeID(contents) != queue_type()) return;
     ImageQueue queue = (ImageQueue)CFRetain(contents);
