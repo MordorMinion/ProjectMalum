@@ -48,6 +48,7 @@ bits) end without a crash and leave the decoder working. Pictures per second, th
 | HEVC, 1920x1080, 12 Mbit/s | 292 | 140 |
 | HEVC with 10 bits, 1920x1080, 12 Mbit/s | 264 | 117 |
 | HEVC with 10 bits, 3840x2160, 25 Mbit/s | 143 | 69 |
+| HEVC, 3840x2160, 30 Mbit/s, level 5.1 | 184 | |
 | VP9, 1280x720, 3 Mbit/s | 392 | has none |
 | AV1, 1920x1080, 6 Mbit/s | 255 | has none |
 | AV1 with 10 bits, 1920x1080, 6 Mbit/s | 243 | has none |
@@ -76,5 +77,6 @@ only if a program wrote to the surface in between, which its seed tells. `vttest
 - With 8 bits the decoder writes straight into macOS's pictures, and with AV1 always. With 10 bits the other decoder has a buffer of its own, and the 2D engine
   puts the picture into macOS's. The processor copies films below 128 pixels with 10 bits, films that are cropped at the left or the top, rows whose length CoreVideo does not have (854 pixels), and all after a change of size within a stream.
 - The driver uses one of the VDPU381's two cores. AV1 has one.
-- Safari says no to HEVC of level 5.1 (3840x2160 with 60 pictures a second), as macOS tells it less of HEVC than of the others.
+- macOS takes the levels of HEVC from the plug-in's `Info.plist`: 5.1 to play (3840x2160 with 60 pictures a second), 5.2 to decode. More was not tried, and Safari
+  says no to it. macOS concludes from this that Dolby Vision is decoded by hardware too, which nobody has tried.
 - Not tried: VP9 that changes its size without a new format description, films above 3840x2160, sleep.

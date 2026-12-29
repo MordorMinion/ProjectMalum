@@ -12,15 +12,31 @@ VIDEO = ROOT / "malum-video"
 class VideoPlugin(unittest.TestCase):
     def test_factory_and_codecs(self) -> None:
         info = plistlib.loads((VIDEO / "Info.plist").read_bytes())
-        (decoder,) = info["CMClassImplementations"]
+        decoders = info["CMClassImplementations"]
         source = (VIDEO / "plugin.c").read_text()
-        self.assertRegex(source, rf"visibility\(\"default\"\)\)\) OSStatus {decoder['CMFactoryFunction']}\(")
-        matching = decoder["CMMatchingInfo"]
-        self.assertEqual(matching["VTCodecType"], ["avc1", "hvc1", "vp09", "av01"])
-        self.assertGreater(matching["VTRating"], 400)  # Apple's own have 200 and 400
-        self.assertIn("arm64e", decoder["CMExecutableArchitectures"])
+        self.assertEqual(len({decoder["CMClassImplementationID"] for decoder in decoders}), len(decoders))
+        for decoder in decoders:
+            self.assertRegex(source, rf"visibility\(\"default\"\)\)\) OSStatus {decoder['CMFactoryFunction']}\(")
+            self.assertGreater(decoder["CMMatchingInfo"]["VTRating"], 400)  # Apple's own have 200 and 400
+            self.assertTrue(decoder["CMMatchingInfo"]["VTIsHardwareAccelerated"])
+            self.assertIn("arm64e", decoder["CMExecutableArchitectures"])
+        codecs = [codec for decoder in decoders for codec in decoder["CMMatchingInfo"]["VTCodecType"]]
+        self.assertEqual(sorted(codecs), ["av01", "avc1", "hvc1", "vp09"])
         build = (VIDEO / "build_plugin.sh").read_text()
         self.assertIn(f"Contents/MacOS/{info['CFBundleExecutable']}", build)
+
+    def test_levels_of_hevc(self) -> None:
+        """Without them macOS says 5.0, and Safari refuses 3840x2160 with 60 pictures a second (5.1, 30 times that is 153)."""
+        info = plistlib.loads((VIDEO / "Info.plist").read_bytes())
+        for decoder in info["CMClassImplementations"]:
+            matching = decoder["CMMatchingInfo"]
+            if matching["VTCodecType"] != ["hvc1"]:
+                self.assertNotIn("VTPerProfileDetails", matching)  # they would count for every codec of the entry
+                continue
+            self.assertEqual(matching["VTSupportedProfileArray"], [1, 2])  # Main, Main 10
+            self.assertEqual(sorted(matching["VTPerProfileDetails"]), ["1", "2"])
+            for levels in matching["VTPerProfileDetails"].values():
+                self.assertEqual((levels["VTMaxPlaybackLevel"], levels["VTMaxDecodeLevel"]), (153, 156))
 
     def test_client_types_differ(self) -> None:
         types = [

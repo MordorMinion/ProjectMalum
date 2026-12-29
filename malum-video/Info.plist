@@ -45,10 +45,67 @@
 				<key>VTCodecType</key>
 				<array>
 					<string>avc1</string>
-					<string>hvc1</string>
 					<string>vp09</string>
 					<string>av01</string>
 				</array>
+				<key>VTIsHardwareAccelerated</key>
+				<true/>
+				<key>VTIsParavirtualizationAware</key>
+				<true/>
+				<key>VTRating</key>
+				<integer>1000</integer>
+			</dict>
+		</dict>
+		<dict>
+			<key>CMClassID</key>
+			<string>com.apple.videotoolbox.videodecoder</string>
+			<key>CMClassImplementationID</key>
+			<string>org.malum.videodecoder.rk3588.hevc</string>
+			<key>CMClassImplementationName</key>
+			<string>RK3588 video decoder, HEVC</string>
+			<key>CMClassImplementationVersion</key>
+			<integer>1</integer>
+			<key>CMCopyright</key>
+			<string>Project Malum</string>
+			<key>CMExecutableArchitectures</key>
+			<array>
+				<string>arm64</string>
+				<string>arm64e</string>
+			</array>
+			<key>CMFactoryFunction</key>
+			<string>MalumVideoDecoder_CreateInstance</string>
+			<key>CMManufacturer</key>
+			<string>Malum</string>
+			<key>CMMatchingInfo</key>
+			<dict>
+				<key>VTCodecType</key>
+				<array>
+					<string>hvc1</string>
+				</array>
+				<!-- Main and Main 10, and 30 times the level: 5.1 is 3840x2160 with 60 pictures a second. Without these macOS tells Safari
+				     its own software's limit, 5.0. For the other codecs it does not ask. -->
+				<key>VTSupportedProfileArray</key>
+				<array>
+					<integer>1</integer>
+					<integer>2</integer>
+				</array>
+				<key>VTPerProfileDetails</key>
+				<dict>
+					<key>1</key>
+					<dict>
+						<key>VTMaxDecodeLevel</key>
+						<integer>156</integer>
+						<key>VTMaxPlaybackLevel</key>
+						<integer>153</integer>
+					</dict>
+					<key>2</key>
+					<dict>
+						<key>VTMaxDecodeLevel</key>
+						<integer>156</integer>
+						<key>VTMaxPlaybackLevel</key>
+						<integer>153</integer>
+					</dict>
+				</dict>
 				<key>VTIsHardwareAccelerated</key>
 				<true/>
 				<key>VTIsParavirtualizationAware</key>
