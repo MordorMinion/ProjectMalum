@@ -203,6 +203,17 @@ sudo launchctl disable system/com.apple.fairplayd
 launchctl disable gui/$(id -u)/com.apple.FeatureAccessAgent
 ```
 
+And one feature, which hands AirPods from one device to the next. At the login window it takes "nobody is logged in" for a crash and tries again, 5,000 times a
+second: more than one core is busy until somebody logs in. There is no Bluetooth here yet, so nothing is lost. Delete the file to have it back.
+
+```bash
+F=/Library/Preferences/FeatureFlags/Domain/BluetoothFeatures.plist
+sudo mkdir -p ${F%/*}
+sudo plutil -create xml1 $F
+sudo plutil -insert SmartRoutingMacOS -dictionary $F
+sudo plutil -insert SmartRoutingMacOS.Enabled -bool NO $F
+```
+
 Then restart.
 
 ## Steam
