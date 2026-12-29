@@ -33,7 +33,7 @@ macOS 27.2.1 starts from an NVMe SSD to the desktop on an Orange Pi 5 Plus with 
 - NVMe SSD, network at 1 Gbit/s, keyboard, mouse and storage on the USB 3 ports, one HDMI output with sound
 - The SD card that is in the slot at the start, read-only (driver by [Sven Guenther](https://github.com/0x6e3078))
 - Everyday programs: Safari, Mail (up to the account), Calendar, Photos, Maps, LibreOffice, Steam and some 30 others ([log](docs/rk3588/bringup-log.md))
-- Video in hardware: H.264, HEVC and VP9 in Safari, QuickTime Player and other programs, up to 4K ([numbers](malum-video/README.md))
+- Video in hardware: H.264, HEVC, VP9 and AV1 in Safari, QuickTime Player and other programs, up to 4K ([numbers](malum-video/README.md))
 
 **Has a driver, but nobody has tried it with a device yet** ([list](docs/rk3588/hands-on.md))
 
@@ -42,7 +42,7 @@ macOS 27.2.1 starts from an NVMe SSD to the desktop on an Orange Pi 5 Plus with 
 **Not started: no driver yet, and nobody has tried**
 
 - Wi-Fi, the second HDMI output and the HDMI input, DisplayPort over USB-C, eMMC, the 40-pin header
-- The NPU, and AV1 in hardware
+- The NPU, and the chip's encoders for video
 - macOS updates. Do not install them.
 
 **Tried, and does not work**
