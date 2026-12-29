@@ -130,7 +130,9 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
         one task for each part
     - [x] The video decoder: [written, tried and compared](clean-room/video-decoder.md) (29 December)
     - [ ] The AV1 decoder and the 2D engine: [task](clean-room/av1-and-2d-engine.md) written, waits for the owner to start a writer (29 December)
-    - [ ] Tasks to be written: network, sound, the fan, power-off, USB-C. kuudori writes the GPU's power, HDMI and the clock chip for the main project
+    - [ ] HDMI sound: [task](clean-room/sound.md) written, waits for the owner to start a writer (29 December)
+    - [ ] Tasks to be written: the headphone jack, power-off, USB-C. Others write new ones for the main project: kuudori the GPU's power, HDMI and the clock chip, 0x6e3078 the network
+          ([#98](https://github.com/Cam396/ProjectMalum/pull/98), the same chip as here) and the fan
   - [ ] **The video decoder for the main project,** as Cam396 said in #57 on 29 December: MPP may be fetched as Mesa is, if its licence text and notices get next to the plug-in on the disk and into `THIRD_PARTY_NOTICES.md`.
         Needs there first: RAM above 4 GiB and more cores on the Orange Pi 5 Plus, and the display. The owner keeps the clean-room session's log
     - [ ] Part 1, power, clocks and memory unit with the clean-room notes: [#113](https://github.com/Cam396/ProjectMalum/pull/113) (29 December)
