@@ -26,6 +26,7 @@ ARGS=(
     malum_vdec=1 malum_av1_tables=0x56800000 malum_sd=1
     malum_hdmi_audio=1 malum_audio_dma=0x50400000
     malum_fan_pwm=0xfd8b0010
+    malum_watchdog=1
     malum_rtc=1 "malum_epoch=$(printf '0x%08x' "$(date +%s)")"
 )
 RAM_GB=${RAM_GB:-8}
