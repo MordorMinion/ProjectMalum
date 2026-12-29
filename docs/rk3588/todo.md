@@ -28,8 +28,7 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
     - [x] Before part 2: `klog()`'s part for numbers, the NVMe driver and its helpers in `core/`
           ([#75](https://github.com/Cam396/ProjectMalum/pull/75), [#76](https://github.com/Cam396/ProjectMalum/pull/76),
           [#84](https://github.com/Cam396/ProjectMalum/pull/84)): merged
-    - [ ] Part 2: NVMe on the Orange Pi 5 Plus, read-only. The switch for it is [#89](https://github.com/Cam396/ProjectMalum/pull/89); the board's part is ready on
-          `port/orange-pi-5-plus-nvme`, to be offered when that is in. [#87](https://github.com/Cam396/ProjectMalum/pull/87) changes the same entry file
+    - [x] Part 2: NVMe on the Orange Pi 5 Plus, read-only: [#89](https://github.com/Cam396/ProjectMalum/pull/89) and [#95](https://github.com/Cam396/ProjectMalum/pull/95), merged on 29 December
     - [ ] Part 3: writing to it, on a drive that can be lost. Still to do: the drive's vendor and device number; macOS cuts its requests to the 128 KiB that this
           Intel drive takes, which made it 447 MB/s instead of 1200 in our branch; the time the PCIe controller gets for the last writes
     - [ ] **No `malum_sd_rw=1` until this is done:** 0x6e3078's SD driver, which this branch has too (`malum-kext/dwmmc_rk3588.cpp`), does not look at the card's
@@ -132,11 +131,11 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
   - [ ] **The video decoder for the main project,** as Cam396 said in #57 on 29 December: MPP may be fetched as Mesa is, if its licence text and notices get next to the plug-in on the disk and into `THIRD_PARTY_NOTICES.md`.
         Needs there first: RAM above 4 GiB and more cores on the Orange Pi 5 Plus, and the display. The owner keeps the clean-room session's log
   - [x] The Metal driver for programs does not go into the main project (Cam396, same place). A Mali part behind its `MalumV3DMetal.m` does, after they have split off the shared part: do not start on that before.
-    - [ ] A short list for Cam396 of what the Mali side needs from the shared part; comes out of the comparison below
-  - [ ] **Mali graphics: compare this port's code with kuudori's** ([#107](https://github.com/Cam396/ProjectMalum/pull/107), 29 December), decide which is the better one for each part, and
-        complete the work. kuudori goes on with it (same day) and wants to do the GPU's kernel driver and HDMI for the main project; who does what is to be settled there. Its four missing parts (starting the GPU, its firmware, its page tables, HDMI) run here; its scheduler, tiler heap, DRM layer and Mesa patches have
-        counterparts here. 0x6e3078 has a third version in #57. To compare: licence and origin, what is tested, speed, how much of the shared Metal code each changes
-      What Cam396 [requires for a merge](https://github.com/Cam396/ProjectMalum/pull/57#issuecomment-8130815217) (27 December): all of Malum is MIT, or clean-room.
+    - [x] [What a Mali needs from the shared part](mali-comparison.md#what-a-mali-needs-from-the-shared-metal-driver), for Cam396 (29 December)
+  - [ ] **Mali graphics.** [Compared with kuudori's](mali-comparison.md) (29 December): theirs is the base for the main project, and kuudori does the GPU's kernel driver and HDMI there. Left for this port:
+    - [ ] Offer the changes to Mesa that both need (0015, 0010, 0018, 0014, 0008), when kuudori's part is in
+    - [ ] Compare the two schedulers on a board: one client's fault, two programs at once, WindowServer beside a game
+    - [ ] Take this fork over to that driver when it can do what the one here can
   - Fine: datasheets and the TRM, own measurements, code under MIT or BSD with its notice, and Linux files that are "GPL-2.0 or MIT", as
     some of Panthor's, under MIT. Patches for U-Boot can stay GPL, apart, if nothing of them gets into Malum's own code
   - Not fine: code, tables or sequences of steps copied or translated from GPL drivers of Linux or U-Boot, whatever the header says
