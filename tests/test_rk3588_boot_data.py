@@ -76,9 +76,10 @@ class Layout(unittest.TestCase):
 
     def test_firmware_regions(self):
         mem_end = rk.PHYS_BASE + rk.MEM_SIZE
-        fine = [(0x0004_0000, 0x10_0000), (0x0840_0000, 0x200_0000), (mem_end, 0x10_0000), (0x1_0000_0000, 0x1000)]
+        fine = [(0x0004_0000, 0x10_0000), (0x0840_0000, 0x200_0000), (mem_end + rk.PANIC_SIZE, 0x1_0000), (0x1_0000_0000, 0x1000)]
         rk.check_layout(rk.MEM_SIZE, RD_LEN, fine)
         for bad in ((rk.EL2_PA, 0x1000), (rk.MALUM_LOW - 0x1000, 0x2000), (mem_end - 0x1000, 0x1000),
+                    (mem_end + rk.PANIC_SIZE - 0x1000, 0x1000),  # the panic log
                     (KC_PA, 0x10)):
             with self.subTest(region=[hex(v) for v in bad]), self.assertRaisesRegex(rk.LayoutError, "overlaps"):
                 rk.check_layout(rk.MEM_SIZE, RD_LEN, [bad])
@@ -183,7 +184,10 @@ class DeviceTreeContents(unittest.TestCase):
 
     def test_memory_and_ramdisk(self):
         self.assertEqual(self.u64s("/device-tree/memory", "reg"), [rk.PHYS_BASE, rk.MEM_SIZE])
-        self.assertEqual(self.u64s("/device-tree/chosen", "dram-size"), [rk.MEM_SIZE])
+        self.assertEqual(self.u64s("/device-tree/chosen", "dram-size"), [rk.MEM_SIZE + rk.PANIC_SIZE])
+        # The panic log: RAM right behind what the kernel manages, and inside what it takes for RAM.
+        self.assertEqual(self.u64s("/device-tree/pram", "reg"), [rk.PHYS_BASE + rk.MEM_SIZE, rk.PANIC_SIZE])
+        self.assertEqual(self.dt.get("/device-tree/chosen", "embedded-panic-log-size"), struct.pack("<I", rk.PANIC_SIZE))
         self.assertEqual(self.u64s("/device-tree/chosen/memory-map", "TrustCache"), [rk.TC_PA, TC_LEN])
         self.assertEqual(self.u64s("/device-tree/chosen", "boot-ramdmg-extents"), [rk.RD_PA, RD_LEN])
         no_rd = DeviceTree(rk.build_device_tree(self.stock, rk.ORANGEPI_5_PLUS, rk.MEM_SIZE, TC_LEN, 0, bytes(256)))
@@ -210,9 +214,10 @@ class BootArgs(unittest.TestCase):
         self.assertEqual(struct.unpack_from("<Q", ba, 0x60)[0], rk.VIRT_BASE + rk.DT_PA - rk.PHYS_BASE)
         self.assertEqual(struct.unpack_from("<I", ba, 0x68)[0], 51884)
         cmdline = ba[0x6C:ba.index(b"\x00", 0x6C)].decode()
-        self.assertTrue(cmdline.startswith("debug=0x14e serial=3"))
+        self.assertTrue(cmdline.startswith("debug=0x14a serial=3"))
+        self.assertEqual(int(cmdline.split()[0].split("=")[1], 0) & 0x4, 0, "after a panic the kernel would wait for a debugger")
         self.assertTrue(cmdline.endswith("cpus=1 rd=disk1s1 -s"))
-        self.assertEqual(struct.unpack_from("<Q", ba, 0x478)[0], rk.MEM_SIZE)
+        self.assertEqual(struct.unpack_from("<Q", ba, 0x478)[0], rk.MEM_SIZE + rk.PANIC_SIZE)  # the same as dram-size
 
     def test_without_ramdisk(self):
         ba = rk.build_boot_args(1000, rk.MEM_SIZE)
