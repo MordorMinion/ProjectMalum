@@ -20,6 +20,7 @@
 #include "vma2_kpi.hpp"
 #include "xhci_rp1.hpp"
 #include "vdec_rk3588.hpp"
+#include "watchdog_rk3588.hpp"
 
 namespace malum::rk3588 {
 
@@ -86,6 +87,9 @@ void start_drivers() noexcept {
 
 void root_found() noexcept {
     dwmmc::start(); /* only with malum_sd=1 */
+    /* Only with malum_watchdog=1. Not earlier: a freeze before this would come at every start, and the board would restart for ever
+     * instead of showing where it stopped. */
+    watchdog::start();
 }
 
 } // namespace malum::rk3588
