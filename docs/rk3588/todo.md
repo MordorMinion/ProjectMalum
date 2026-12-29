@@ -133,8 +133,8 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
         Needs there first: RAM above 4 GiB and more cores on the Orange Pi 5 Plus, and the display. The owner keeps the clean-room session's log
   - [x] The Metal driver for programs does not go into the main project (Cam396, same place). A Mali part behind its `MalumV3DMetal.m` does, after they have split off the shared part: do not start on that before.
     - [ ] A short list for Cam396 of what the Mali side needs from the shared part; comes out of the comparison below
-  - [ ] **Mali graphics: compare this port's code with kuudori's** ([#107](https://github.com/Cam396/ProjectMalum/pull/107), 29 December; kuudori stops there), decide which is the better one for each part, and
-        complete the work. Its four missing parts (starting the GPU, its firmware, its page tables, HDMI) run here; its scheduler, tiler heap, DRM layer and Mesa patches have
+  - [ ] **Mali graphics: compare this port's code with kuudori's** ([#107](https://github.com/Cam396/ProjectMalum/pull/107), 29 December), decide which is the better one for each part, and
+        complete the work. kuudori goes on with it (same day) and wants to do the GPU's kernel driver and HDMI for the main project; who does what is to be settled there. Its four missing parts (starting the GPU, its firmware, its page tables, HDMI) run here; its scheduler, tiler heap, DRM layer and Mesa patches have
         counterparts here. 0x6e3078 has a third version in #57. To compare: licence and origin, what is tested, speed, how much of the shared Metal code each changes
       What Cam396 [requires for a merge](https://github.com/Cam396/ProjectMalum/pull/57#issuecomment-8130815217) (27 December): all of Malum is MIT, or clean-room.
   - Fine: datasheets and the TRM, own measurements, code under MIT or BSD with its notice, and Linux files that are "GPL-2.0 or MIT", as
