@@ -9,7 +9,8 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
       ([performance.md](performance.md)). Not tried: a whole battle or campaign, sound, online.
   - [ ] At the highest settings 1920x1080 has 3 pictures a second, with more than 200 ms of the GPU for each. Which of the settings cost that
   - [ ] With Metal's performance HUD switched on for all programs, about one start in three stays at the first picture: the driver has nothing left
-        to do, and the game waits. Without the HUD all of six starts went well
+        to do, and the game waits. Without the HUD all of six starts went well. To be tried again: a thread that the
+        kernel forgot fits this, and that is fixed since 29 December (bringup-log.md)
 - [x] **A kernel panic restarts the board** (29 December), after 2 s. The kernel had no memory for its report and panicked again while writing it, and its
       boot-arg `debug` had it wait for a debugger. The Raspberry Pi's boot-args have that bit (0x4) too
   - [ ] The report survives the restart in memory ("iBoot didn't extract panic log from previous session crash"), but nobody makes a file of it, as iBoot does on a
