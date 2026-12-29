@@ -27,6 +27,9 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
     - [ ] Part 2: NVMe on the Orange Pi 5 Plus. A trial build links with 70 lines for the chip; the board also has to say which drive it starts from
           (`boot_device.hpp`: two functions). Not run yet. What the driver in `core/` still has from the Pi: `kMaxDramPhys` (16 GiB), and the time the PCIe controller
           gets for the last writes
+    - [ ] **No `malum_sd_rw=1` until this is done:** 0x6e3078's SD driver, which this branch has too (`malum-kext/dwmmc_rk3588.cpp`), does not look at the card's
+          error bits after a write, so a write that the card refused can count as done (Cam396 in #77, 29 December; the same here). Without that boot-arg the
+          card is read-only. Take the corrected version over from #77, also if parts are written again because of the question about their source
     - [ ] x86 programs on the A55 cores: they have 4 KiB pages, where `IC IVAU` of the kernel's address may miss (see the log of 29 December). Our shim has
           `IC IALLUIS`; not tried, as Rosetta is not installed on the board
 - [ ] From Cam396's last run of #66 (merged on 29 December): in 2 of 160 runs `Math.trunc()` stayed at 60 ns for more than six seconds while `floor` and
