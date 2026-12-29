@@ -6,7 +6,7 @@ who has not seen that code: a person, or a new AI session.
 
 | Task | Replaces | State |
 |---|---|---|
-| [video-decoder.md](video-decoder.md) | `rockchip_iommu.hpp`, the format of the entries in `vdec_mmu.hpp`, and power, clocks and reset in `vdec_rk3588.cpp` | Ready to be taken over, 29 December 2026. Not started |
+| [video-decoder.md](video-decoder.md) | `rockchip_iommu.hpp`, the format of the entries in `vdec_mmu.hpp`, and power, clocks and reset in `vdec_rk3588.cpp` | **Done**, 29 December 2026: written by a new session, tried on the board, compared |
 | The GPU's power and clock | `mali_supply_rk3588.cpp` | Task to be written |
 | Network (RTL8125B) | `eth_rtl8125.cpp`, `eth_checksum.hpp` | Task to be written. OpenBSD's driver, ISC, may be a source instead |
 | HDMI: monitor and EDID, I2C | `hdmi_rk3588.cpp`, `i2c_rk3588.hpp` | Task to be written |
@@ -23,6 +23,8 @@ who has not seen that code: a person, or a new AI session.
 3. **The describer again** builds the result, runs its tests and tries it on a board. Tells the writer only: compiler errors, results of tests, what the
    board did, and sections of the task or the manual. Never how the old code solves it.
 4. **The check for copies.** A script and a reader compare the result with Linux and with the old version, and the outcome goes into the task's file.
+
+The old version is not thrown away: the owner keeps it apart from the repository, where no script and no writer finds it.
 
 The owner starts the writer's session, keeps its log, and says in the pull request which tool wrote what.
 

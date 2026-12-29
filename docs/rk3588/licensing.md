@@ -2,8 +2,8 @@
 
 ProjectMalum takes only code that is MIT or clean-room
 ([Cam396, 27 December 2026](https://github.com/Cam396/ProjectMalum/pull/57#issuecomment-8130815217)). This page sorts what this port adds by that
-rule, as of 28 December 2026. It is a technical reading and not legal advice. **Nothing is rewritten yet.** The video decoder comes first: [clean-room/](clean-room/README.md) has the task for whoever
-writes it (29 December 2026). The rest waits for the owner's word.
+rule, as of 28 December 2026. It is a technical reading and not legal advice. **The video decoder is done:** its power, clocks, reset and memory unit are
+a clean-room version since 29 December 2026 ([clean-room/](clean-room/README.md)). The rest waits for the owner's word.
 
 How it was checked: the files' headers, a search of the log of the work for foreign sources that were opened, the licence line of each of
 these sources, and for some of them a comparison of the values. That showed sources that the headers did not name, and manuals that they named and nobody
@@ -23,11 +23,9 @@ and it does not hold until they are rewritten.
 | `malum-kext/jack_rk3588.cpp` | Headphones and microphone: the codec's settings, power, clocks | `es8328.c`, `pm-domains.c`, `clk-rk3588.c` |
 | `malum-kext/i2c_rk3588.hpp` | I2C | `i2c-rk3x.c` |
 | `malum-kext/hdmi_rk3588.cpp` | Monitor plugged in, and its EDID | `dw-hdmi-qp.c`, `dw_hdmi_qp-rockchip.c`, `pinctrl-rockchip.c` |
-| `malum-kext/rockchip_iommu.hpp`, and the format of the entries in `vdec_mmu.hpp` | Memory for the video decoder and the display | `rockchip-iommu.c` |
 | `malum-kext/fan_rk3588.hpp`, `fan_rk3588.cpp` | Temperature and fan. The table is the one that Cam396 named in another port | `rockchip_thermal.c`, `pwm-rockchip.c` |
 | `malum-kext/usb_c_rk3588.cpp` | USB-C: the lanes for a turned plug | `phy-rockchip-usbdp.c`, `rst-rk3588.c`, `dwc3/core.h` |
 | `malum-xlate/rk806_off.h` | Switching the board off | `rk8xx-core.c`, `rk8xx-spi.c`, `rk808.h`; U-Boot `rk_spi.h` |
-| `malum-kext/vdec_rk3588.cpp`: `kDomains`, `domain_on()`, `power_on()`, `reset()` | The video decoder's power and clocks | `pm-domains.c`, `clk-rk3588.c`, `rst-rk3588.c` |
 | `malum-kext/mali_supply_rk3588.cpp` | The GPU's power and clock | Ken-u's `Mali.cpp`, which names Rockchip's `pm_domains.c` for this part; `clk-rk3588.c` |
 
 These files have about 2,800 lines, with much in them that is this project's own. Their tests hold the same values and go with them.
@@ -58,7 +56,7 @@ what can be taken from it needs no clean-room.
 | `malum-kext/av1_rk3588.cpp`, starting a job and its end; `kAv1Buffers` in `malum-video/mpp_malum.c` | MIT | After Rockchip's `mpp_av1dec.c`, "GPL-2.0+ or MIT". Complies with the notice |
 | `malum-kext/av1_rk3588.cpp`, the IOMMU's registers; `VeriSiliconEntries` in `vdec_mmu.hpp` | MIT | After VeriSilicon's `hantro_mmu.c` and `hantrommu.h` of 2021, whose notice gives the choice between MIT and GPL ([copy](https://github.com/XUANTIE-RV/vpu-vc8000d-kernel/tree/master/linux/subsys_driver)). Linux's drivers for this IOMMU are GPL only, and were not opened. Complies with the notice |
 | `malum-kext/scmi_rk3588.hpp` | BSD-3-Clause | After TF-A's `scmi-msg`. Complies with the notice |
-| Rockchip's MPP, which `malum-video/build_mpp.sh` fetches, and `mpp-macos.patch` for it | Apache-2.0; about half of the files also MIT | The patch changes one file that is Apache-2.0 only (`h264d_init.c`). Free, but not MIT: a question for Cam396, as it stays outside and is fetched |
+| Rockchip's MPP, which `malum-video/build_mpp.sh` fetches, and `mpp-macos.patch` for it | Apache-2.0; about half of the files also MIT | The patch changes one file that is Apache-2.0 only (`h264d_init.c`). **Fine for `main`** ([Cam396, 29 December 2026](https://github.com/Cam396/ProjectMalum/pull/57)), if its licence and notices lie next to the plug-in on the disk and in `THIRD_PARTY_NOTICES.md` |
 | `malum-video/vt_decoder_spi.h` | BSD-2-Clause | From WebKit. Complies |
 | `boards/rk3588-common/u-boot/*.patch` | GPL-2.0-only | Patches for U-Boot, which may stay GPL as long as they stay apart |
 | `malum-metal/rwa/patches/`, `drm-mali/mesa-patches/` | MIT | For Mesa and HakiOS' shader reader. Complies |
