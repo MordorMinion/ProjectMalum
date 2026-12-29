@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 """The clean-room headers for power, clocks, resets and the memory unit, with the tests that their writers delivered (docs/rk3588/clean-room/)."""
 
 import shutil
@@ -27,6 +28,9 @@ class CleanRoom(unittest.TestCase):
 
     def test_av1_decoder_and_2d_engine(self) -> None:
         self.run_test("rk3588_picture_test.cpp")
+
+    def test_sound(self) -> None:
+        self.run_test("rk3588_sound_test.cpp")
 
 
 if __name__ == "__main__":

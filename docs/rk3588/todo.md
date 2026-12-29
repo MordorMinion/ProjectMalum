@@ -130,8 +130,7 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
         one task for each part
     - [x] The video decoder: [written, tried and compared](clean-room/video-decoder.md) (29 December)
     - [x] The AV1 decoder and the 2D engine: [written, tried and compared](clean-room/av1-and-2d-engine.md) (29 December)
-    - [ ] HDMI sound: [task](clean-room/sound.md) written, and delivered by the writer. It works on the board (all three rates, 4.5 minutes under load, the monitor replugged) but for one
-          read of a register that can only be written, which stops the kernel. The writer changes that (29 December)
+    - [x] HDMI sound: [written, tried and compared](clean-room/sound.md) (29 December). Somebody has to listen
     - [ ] Tasks to be written: the headphone jack, power-off, USB-C. Others write new ones for the main project: kuudori the GPU's power, HDMI and the clock chip, 0x6e3078 the network
           ([#98](https://github.com/Cam396/ProjectMalum/pull/98), the same chip as here) and the fan
   - [ ] **The video decoder for the main project,** as Cam396 said in #57 on 29 December: MPP may be fetched as Mesa is, if its licence text and notices get next to the plug-in on the disk and into `THIRD_PARTY_NOTICES.md`.

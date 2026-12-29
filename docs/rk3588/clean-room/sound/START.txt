@@ -1,0 +1,10 @@
+You are the writer in a clean-room rewrite. Read RULES.md, then TASK.md, both completely, before anything else.
+
+Work only in this folder. Read nothing outside of it, use no network and no web search, and do not look for the old code, Linux, U-Boot or any other driver.
+Your only sources are TASK.md and the manuals in manual/: part1-pages.txt and part2-pages.txt have the text of Rockchip's, with the printed page numbers, and part*-page-*.png are
+pictures of the pages with figures. arm-ddi0424.pdf is Arm's manual of the DMA controller. If it is not there, stop and ask the owner for it.
+
+Before you write code, tell me in a few sentences whether you know drivers for this hardware from your training, and that you will not use what you remember.
+
+Then write the files that TASK.md names, compile them with the flags given there, run the test, and finish PROVENANCE.md and QUESTIONS.md.
+Put the page of the manual next to every register, bit and step. If the manual does not say something, write that into QUESTIONS.md. Do not fill it in from memory.

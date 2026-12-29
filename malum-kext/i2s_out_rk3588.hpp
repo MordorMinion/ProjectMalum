@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-/* What HDMI sound and the headphone jack of the RK3588 have in common: a PL330 channel that goes round the ring, and an I2S
- * controller that is the master of its clocks. Registers and the order of the steps come from Linux v6.18
+/* For the headphone jack of the RK3588: a PL330 channel that goes round the ring, and an I2S controller that is the master of its
+ * clocks. HDMI sound has rk3588_ring_dma.hpp and rk3588_i2s_out.hpp instead. Registers and the order of the steps come from Linux v6.18
  * (rockchip_i2s_tdm.h, pl330.c) and the PL330's manual. */
 
 #include "malum_platform.hpp"

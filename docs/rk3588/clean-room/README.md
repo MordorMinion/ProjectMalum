@@ -11,8 +11,8 @@ who has not seen that code: a person, or a new AI session.
 | The GPU's power and clock | `mali_supply_rk3588.cpp` | kuudori writes a new one for the main project |
 | Network (RTL8125B) | `eth_rtl8125.cpp`, `eth_checksum.hpp` | 0x6e3078 has a driver for the same chip for the main project, [#98](https://github.com/Cam396/ProjectMalum/pull/98) |
 | HDMI: monitor and EDID, I2C | `hdmi_rk3588.cpp`, `i2c_rk3588.hpp` | kuudori and 0x6e3078 write new ones for the main project |
-| [sound.md](sound.md) | HDMI sound: `hdmi_audio_rk3588.cpp`, `i2s_out_rk3588.hpp`, `pl330_ring.hpp` | Task ready, 29 December 2026. Not started |
-| Headphone jack and microphone | `jack_rk3588.cpp` | Task to be written, after the sound. Needs the codec's data sheet (ES8388) |
+| [sound.md](sound.md) | HDMI sound in `hdmi_audio_rk3588.cpp` | **Done**, 29 December 2026: written by a new session, tried on the board, compared |
+| Headphone jack and microphone | `jack_rk3588.cpp`, `i2s_out_rk3588.hpp`, `pl330_ring.hpp` | Task to be written. Needs the codec's data sheet (ES8388) |
 | Power-off, USB-C | `rk806_off.h`, `usb_c_rk3588.cpp` | Task to be written |
 | Fan and temperature | `fan_rk3588.*` | 0x6e3078 has announced a new one for the main project |
 | Clock chip | `rtc_rk3588.cpp` | kuudori has a new one for the main project |
