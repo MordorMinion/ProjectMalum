@@ -16,7 +16,7 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
       branch's files to `drivers/experimental/rk3588/`, `boards/experimental/orange-pi-5-plus/` and `core/`
   - [ ] Its order for the RK3588 is small parts: interrupts and serial output, then a disk, then network and USB, then HDMI, the GPU last. Cam396 and
         kuudori agreed in #57 that this port does the first two, and that the Orange Pi 5 Plus is its board
-    - [x] Part 1 on the branch `port/orange-pi-5-plus` (28 December): kernel, serial console and interrupts, run on the board
+    - [x] Part 1, [#72](https://github.com/Cam396/ProjectMalum/pull/72) (28 December): kernel, serial console and interrupts, run on the board
     - [ ] Part 2: NVMe. Before it, `klog()`'s part for numbers and the shim's `IC IALLUIS` for the Cortex-A55, both in `core/`
 - [ ] JavaScript's `switch` on numbers that are not whole takes 50 to 106 ns: the same `FRINT32Z`, but `FCMP` has its operands the other way round, which
       `frint_site.h` does not recognise. `%` (222 ns) has no conversion before it, so it needs another idea
