@@ -17,11 +17,17 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
   - [ ] Its order for the RK3588 is small parts: interrupts and serial output, then a disk, then network and USB, then HDMI, the GPU last. Cam396 and
         kuudori agreed in #57 that this port does the first two, and that the Orange Pi 5 Plus is its board
     - [x] Part 1, [#72](https://github.com/Cam396/ProjectMalum/pull/72) (28 December): kernel, serial console and interrupts, run on the board
-    - [ ] Before part 2: `klog()`'s part for numbers in `core/`. Ready on `general/log-helper-in-core`, offered in #72
-    - [ ] Part 2: NVMe. A port may not include a driver of the Pi, so the part of `nvme_bcm2712.cpp` that knows NVMe and not the chip has to move to `core/`
-          first. The chip's part is small: the start of the PCIe link, the drive's configuration space, stopping its DMA, and the interrupt
+    - [ ] Before part 2: `klog()`'s part for numbers in `core/`, on `general/log-helper-in-core`. Cam396 asked for the pull request in #72
+    - [ ] Before part 2: the NVMe driver without the Pi's chip in `core/`, on `general/nvme-core`. Agreed in #72. The code is only moved, and 92 of its 94
+          functions are the same
+    - [ ] Before part 2: barriers, locks, waits and the memory for DMA out of the Pi's `malum_platform.hpp`. The NVMe driver needs them on every chip
+    - [ ] Part 2: NVMe on the Orange Pi 5 Plus. What the driver in `core/` still has from the Pi: `kMaxDramPhys` (16 GiB), and the time the PCIe controller
+          gets for the last writes
     - [ ] x86 programs on the A55 cores: they have 4 KiB pages, where `IC IVAU` of the kernel's address may miss (see the log of 29 December). Our shim has
           `IC IALLUIS`; not tried, as Rosetta is not installed on the board
+- [ ] From Cam396's last run of #66 (merged on 29 December): in 2 of 160 runs `Math.trunc()` stayed at 60 ns for more than six seconds while `floor` and
+      `round` were fast, so there is a second, rarer cause. Never wrong. And two small things: `if (!is_frint(old)) return false;` before the compare and
+      swap in `jit_code.cpp`, and with the vector path off a site that stays takes the kext's lock at every trap
 - [ ] JavaScript's `switch` on numbers that are not whole takes 50 to 106 ns: the same `FRINT32Z`, but `FCMP` has its operands the other way round, which
       `frint_site.h` does not recognise. `%` (222 ns) has no conversion before it, so it needs another idea
 - [ ] One ray in a few 100,000 of `tests/rays.m` hits another triangle than in the calculation, or none, in random scenes: 4 of 48 runs, with this driver
@@ -84,7 +90,7 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
       without any driver of the RK3588. Tested there with the project's checks, and on the Orange Pi as part of this branch; not on a Raspberry Pi.
       This branch keeps them too, as it needs them.
   - `general/faster-instruction-emulation`, five commits: `LDRAA`, `LDAPUR`, `STLUR`, `EOR3`, `BCAX`, `CFINV`, `RMIF`, and `FRINT32Z` in JavaScript
-  - `general/frint32z-in-javascript`, [#66](https://github.com/Cam396/ProjectMalum/pull/66): `FRINT32Z` by itself on the main project's new folders, without the veneers, as Cam396 asked in #64
+  - `general/frint32z-in-javascript`, [#66](https://github.com/Cam396/ProjectMalum/pull/66): `FRINT32Z` by itself on the main project's new folders, without the veneers, as Cam396 asked in #64. **Merged on 29 December**
   - `general/nvram-boot-disk`: NVRAM variables were only saved at shutdown when macOS is on APFS
   - `general/sound-late-writes`: Safari's long writes counted as late
   - `general/qemu-boot`: `boot_vma2_qemu.py` runs again
