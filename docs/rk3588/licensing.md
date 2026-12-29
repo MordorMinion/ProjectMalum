@@ -41,8 +41,8 @@ These files have about 2,800 lines, with much in them that is this project's own
 | `malum-xlate/malum_el2.c`: `MALUM_MON_DEBUG_PA` | A tool for debugging that reads another core's position, after Rockchip's `rockchip_debug.c`. Arm's architecture manual describes these registers |
 | `malum-kext/rtc_hym8563.hpp`, `usb_c_port.hpp` | Written from general knowledge of the chips (NXP PCF8563, onsemi FUSB302B). To be compared with the data sheets |
 
-The RK3588's manual (TRM V1.0, Part 2 of 2022) has been open for one thing so far, on 29 December: the display controller's colour table (`display_colors.hpp`
-and the registers for it in `display_rk3588.cpp`). The display controller's other registers are in it as well, and should have many of those of parts 1 and 2:
+The RK3588's manual (TRM V1.0 of 2022) has been open for two things so far, on 29 December: the display controller's colour table (`display_colors.hpp`
+and the registers for it in `display_rk3588.cpp`), and all of `rga_rk3588.cpp`, the 2D engine with its power, clocks and reset. The display controller's other registers are in it as well, and should have many of those of parts 1 and 2:
 what can be taken from it needs no clean-room.
 
 ## 3. Not MIT, but with a licence of its own
