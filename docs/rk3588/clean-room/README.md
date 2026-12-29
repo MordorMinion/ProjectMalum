@@ -24,6 +24,8 @@ who has not seen that code: a person, or a new AI session.
    board did, and sections of the task or the manual. Never how the old code solves it.
 4. **The check for copies.** A script and a reader compare the result with Linux and with the old version, and the outcome goes into the task's file.
 
+The old version is not thrown away: the owner keeps it apart from the repository, where no script and no writer finds it.
+
 The owner starts the writer's session, keeps its log, and says in the pull request which tool wrote what.
 
 ## Rules for the writer

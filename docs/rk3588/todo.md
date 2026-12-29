@@ -127,8 +127,12 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
 - [ ] **Everything in MIT code. The owner lifted the hold for the video decoder on 29 December; the rest is still ON HOLD.**
   - [ ] **Handover documents for another AI session, which rewrites what [licensing.md](licensing.md) lists without having seen it:** [clean-room/](clean-room/README.md) has the rules and
         one task for each part
-    - [x] The video decoder: [the task](clean-room/video-decoder.md) (29 December), to be taken over by a new session
+    - [x] The video decoder: [written, tried and compared](clean-room/video-decoder.md) (29 December)
     - [ ] The GPU's power and clock, network, HDMI with I2C, sound, and the small ones (fan, clock chip, power-off, USB-C)
+  - [ ] **The video decoder for the main project,** as Cam396 said in #57 on 29 December: MPP may be fetched as Mesa is, if its licence text and notices get next to the plug-in on the disk and into `THIRD_PARTY_NOTICES.md`.
+        Needs there first: RAM above 4 GiB and more cores on the Orange Pi 5 Plus, and the display. The owner keeps the clean-room session's log
+  - [x] The Metal driver for programs does not go into the main project (Cam396, same place). A Mali part behind its `MalumV3DMetal.m` does, after they have split off the shared part: do not start on that before.
+    - [ ] A short list for Cam396 of what the Mali side needs from the shared part; comes out of the comparison below
   - [ ] **Mali graphics: compare this port's code with kuudori's** ([#107](https://github.com/Cam396/ProjectMalum/pull/107), 29 December; kuudori stops there), decide which is the better one for each part, and
         complete the work. Its four missing parts (starting the GPU, its firmware, its page tables, HDMI) run here; its scheduler, tiler heap, DRM layer and Mesa patches have
         counterparts here. 0x6e3078 has a third version in #57. To compare: licence and origin, what is tested, speed, how much of the shared Metal code each changes
