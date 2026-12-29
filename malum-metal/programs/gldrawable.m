@@ -9,6 +9,7 @@
  *
  * SPDX-License-Identifier: MIT */
 #import "gldrawable.h"
+#import "present.h"
 #include <dlfcn.h>
 #include <objc/runtime.h>
 #include <stdlib.h>
@@ -64,6 +65,7 @@ enum { CLIENT_SURFACE = 0x20, SET_ID_MODE = 7, GET_SHAPE = 100, PUT_PICTURE = 10
         _accelerator = accelerator;
         IOObjectRetain(accelerator);
         use_second_thread();
+        malum_watch_opengl();
     }
     return self;
 }

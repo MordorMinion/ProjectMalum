@@ -86,7 +86,7 @@ void malum_picture_begins(unsigned surface) {
     pthread_mutex_unlock(&lock);
 }
 
-static void is_shown(unsigned surface, CAMetalLayer *layer) {
+static void is_shown(unsigned surface, CALayer *layer) {
     pthread_mutex_lock(&lock);
     struct picture *p = surface ? find(surface) : NULL;
     if (p) {
@@ -117,6 +117,65 @@ void malum_picture_done(unsigned surface) {
       }
     });
     [layer release]; /* the block has it */
+}
+
+/* An OpenGL window's picture is shown by its NSCGLSurface, the contents of the layer, which does not know that layer. The program's
+ * NSOpenGLContext does, by its view. */
+@interface NSObject (MalumOpenGL)
+- (id)view;
+- (CALayer *)layer;
+@end
+static NSMapTable *layers; /* NSCGLSurface to CALayer, both weak; with `lock` */
+static Class gl_surface;
+static _Thread_local id showing;
+static void (*original_flush)(id, SEL);
+static void (*original_show)(id, SEL, CGRect);
+
+/* -[NSOpenGLContext flushBuffer], on the program's thread */
+static void flush(id self, SEL selector) {
+    @autoreleasepool { /* a game may have none for its pictures */
+        CALayer *layer = [[self view] layer];
+        id contents = layer.contents;
+        if (contents && [contents isKindOfClass:gl_surface]) {
+            pthread_mutex_lock(&lock);
+            if ([layers objectForKey:contents] != layer) [layers setObject:layer forKey:contents];
+            pthread_mutex_unlock(&lock);
+        }
+    }
+    original_flush(self, selector);
+}
+
+/* -[NSCGLSurface flushRect:], on the thread that translates OpenGL */
+static void show(id self, SEL selector, CGRect rect) {
+    showing = self;
+    original_show(self, selector, rect);
+    showing = nil;
+}
+
+void malum_opengl_picture_begins(unsigned surface) {
+    malum_picture_begins(surface);
+    if (!showing) return;
+    @autoreleasepool {
+        pthread_mutex_lock(&lock);
+        CALayer *layer = [layers objectForKey:showing];
+        pthread_mutex_unlock(&lock);
+        if (layer) is_shown(surface, layer);
+    }
+}
+
+void malum_watch_opengl(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+      gl_surface = objc_getClass("NSCGLSurface");
+      Method flushes = class_getInstanceMethod(objc_getClass("NSOpenGLContext"), sel_getUid("flushBuffer"));
+      Method shows = class_getInstanceMethod(gl_surface, sel_getUid("flushRect:"));
+      if (!flushes || !shows) return;
+      layers = [[NSMapTable weakToWeakObjectsMapTable] retain];
+      original_flush = (void (*)(id, SEL))method_getImplementation(flushes);
+      original_show = (void (*)(id, SEL, CGRect))method_getImplementation(shows);
+      method_setImplementation(shows, (IMP)show);
+      method_setImplementation(flushes, (IMP)flush);
+    });
 }
 
 static void present(id<CAMetalDrawable> drawable, SEL selector) {
