@@ -29,7 +29,7 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
           ([#75](https://github.com/Cam396/ProjectMalum/pull/75), [#76](https://github.com/Cam396/ProjectMalum/pull/76),
           [#84](https://github.com/Cam396/ProjectMalum/pull/84)): merged
     - [x] Part 2: NVMe on the Orange Pi 5 Plus, read-only: [#89](https://github.com/Cam396/ProjectMalum/pull/89) and [#95](https://github.com/Cam396/ProjectMalum/pull/95), merged on 29 December
-    - [ ] RAM above 4 GiB on the Orange Pi 5 Plus: 11.9 GiB instead of 2.7, tried on the board. Branch `port/orange-pi-5-plus-ram`, ready (29 December)
+    - [ ] RAM above 4 GiB on the Orange Pi 5 Plus: 11.9 GiB instead of 2.7, tried on the board. [#112](https://github.com/Cam396/ProjectMalum/pull/112) (29 December)
     - [ ] More cores: 0x6e3078's part, after #73. Offer a test on the Orange Pi 5 Plus
     - [ ] Part 3: writing to it, on a drive that can be lost. Still to do: the drive's vendor and device number; macOS cuts its requests to the 128 KiB that this
           Intel drive takes, which made it 447 MB/s instead of 1200 in our branch; the time the PCIe controller gets for the last writes
@@ -132,8 +132,10 @@ what was measured into [bringup-log.md](bringup-log.md). What needs somebody at 
     - [ ] The GPU's power and clock, network, HDMI with I2C, sound, and the small ones (fan, clock chip, power-off, USB-C)
   - [ ] **The video decoder for the main project,** as Cam396 said in #57 on 29 December: MPP may be fetched as Mesa is, if its licence text and notices get next to the plug-in on the disk and into `THIRD_PARTY_NOTICES.md`.
         Needs there first: RAM above 4 GiB and more cores on the Orange Pi 5 Plus, and the display. The owner keeps the clean-room session's log
-    - [ ] Part 1, power, clocks and memory unit with the clean-room notes: branch `port/rk3588-video-decoder-power`, ready (29 December)
-    - [ ] Part 2, the driver that starts the jobs, and part 3, VideoToolbox
+    - [ ] Part 1, power, clocks and memory unit with the clean-room notes: [#113](https://github.com/Cam396/ProjectMalum/pull/113) (29 December)
+    - [ ] Part 2, the driver that starts the jobs: H.264, HEVC and VP9. AV1 and the 2D engine stay out, as their power and clocks still come from GPL drivers. **Needs an accelerator service
+          in `main`:** macOS decodes in a process whose sandbox opens nothing else. That is in kuudori's GPU driver
+    - [ ] Part 3, VideoToolbox. The licence texts are in the bundle now (29 December)
   - [x] The Metal driver for programs does not go into the main project (Cam396, same place). A Mali part behind its `MalumV3DMetal.m` does, after they have split off the shared part: do not start on that before.
     - [x] [What a Mali needs from the shared part](mali-comparison.md#what-a-mali-needs-from-the-shared-metal-driver), for Cam396 (29 December)
   - [ ] **Mali graphics.** [Compared with kuudori's](mali-comparison.md) (29 December): theirs is the base for the main project, and kuudori does the GPU's kernel driver and HDMI there. Left for this port:

@@ -136,7 +136,8 @@ written anew before anything of them goes into ProjectMalum.
 [MPP](https://github.com/rockchip-linux/mpp/tree/9b56348cc61393c84662e6d6dd78feae67773a36), Copyright Rockchip Electronics Co., Ltd., and builds
 its decoders into `MalumVideoDecoder.bundle`. About half of its files are under `Apache-2.0`, the others under `Apache-2.0 OR MIT`.
 `malum-video/mpp-macos.patch` changes one file of the first kind, `h264d_init.c`, and three of the second, which are used under MIT; what the patch
-adds is MIT. Whoever distributes the bundle has to include the Apache-2.0 licence and MPP's notices.
+adds is MIT. The build puts the licences and the notices of all files that it used into the bundle
+(`Contents/Resources/Licenses.txt`, by [`malum-video/notices.py`](malum-video/notices.py)), and they have to stay with it.
 
 [`malum-video/vt_decoder_spi.h`](malum-video/vt_decoder_spi.h) follows declarations in WebKit (`CMBaseObjectSPI.h`,
 `VTVideoDecoderSPI.h`), Copyright (C) 2018-2020 Apple Inc., under the 2-clause BSD licence in that file.
