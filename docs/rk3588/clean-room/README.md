@@ -7,7 +7,7 @@ who has not seen that code: a person, or a new AI session.
 | Task | Replaces | State |
 |---|---|---|
 | [video-decoder.md](video-decoder.md) | `rockchip_iommu.hpp`, the format of the entries in `vdec_mmu.hpp`, and power, clocks and reset in `vdec_rk3588.cpp` | **Done**, 29 December 2026: written by a new session, tried on the board, compared |
-| [av1-and-2d-engine.md](av1-and-2d-engine.md) | Power, clocks and reset in `av1_rk3588.cpp` and `rga_rk3588.cpp` | Task ready, 29 December 2026. Not started |
+| [av1-and-2d-engine.md](av1-and-2d-engine.md) | Power, clocks and reset in `av1_rk3588.cpp` and `rga_rk3588.cpp` | **Done**, 29 December 2026: written by a new session, tried on the board, compared |
 | The GPU's power and clock | `mali_supply_rk3588.cpp` | kuudori writes a new one for the main project |
 | Network (RTL8125B) | `eth_rtl8125.cpp`, `eth_checksum.hpp` | 0x6e3078 has a driver for the same chip for the main project, [#98](https://github.com/Cam396/ProjectMalum/pull/98) |
 | HDMI: monitor and EDID, I2C | `hdmi_rk3588.cpp`, `i2c_rk3588.hpp` | kuudori and 0x6e3078 write new ones for the main project |

@@ -36,14 +36,13 @@ These files have about 2,800 lines, with much in them that is this project's own
 |---|---|
 | `malum-kext/display_rk3588.cpp` | The addresses of the registers are from `rockchip_drm_vop2.h` and `rockchip_vop2_reg.c`, both GPL. What it does with them is its own |
 | `malum-kext/pl330_ring.hpp` | Written with Linux' `pl330.c` at hand. All of it should be in Arm's manual (DDI 0424), which was not opened. `rockchip_pll_hz()` is the formula of `clk-pll.c` |
-| `malum-kext/av1_rk3588.cpp`, `rga_rk3588.cpp`: power and reset | The registers are from the manual, and no GPL driver was opened for them. But the order of steps follows this port's older `vdec_rk3588.cpp`, which had it from GPL drivers. [Task for a clean-room version](clean-room/av1-and-2d-engine.md) |
 | `malum-kext/rtc_rk3588.cpp` | The gates of three clocks, from `clk-rk3588.c` |
 | `malum-xlate/malum_el2.c`: `MALUM_MON_DEBUG_PA` | A tool for debugging that reads another core's position, after Rockchip's `rockchip_debug.c`. Arm's architecture manual describes these registers |
 | `malum-kext/rtc_hym8563.hpp`, `usb_c_port.hpp` | Written from general knowledge of the chips (NXP PCF8563, onsemi FUSB302B). To be compared with the data sheets |
 
 The RK3588's manual (TRM V1.0 of 2022) has been open for three things so far, on 29 December: the display controller's colour table (`display_colors.hpp`
-and the registers for it in `display_rk3588.cpp`), `rga_rk3588.cpp`, the 2D engine,
-and the registers of the AV1 decoder's power, clocks and reset (`av1_rk3588.cpp`). For the steps of the last two see the table. The display controller's other registers are in it as well, and should have many of those of parts 1 and 2:
+and the registers for it in `display_rk3588.cpp`), the registers of the 2D engine in `rga_rk3588.cpp`, and by
+the writers of the clean-room versions (`rk3588_iommu.hpp`, `rk3588_vdec_power.hpp`, `rk3588_picture_power.hpp`: [clean-room/](clean-room/README.md)). The display controller's other registers are in it as well, and should have many of those of parts 1 and 2:
 what can be taken from it needs no clean-room.
 
 ## 3. Not MIT, but with a licence of its own
@@ -53,7 +52,7 @@ what can be taken from it needs no clean-room.
 | `malum-metal/programs/dtv-metal.patch`: the Metal driver for all programs | APSL-2.0 | **Does not comply.** It changes DarwinTV's `DtvMetalDevice.m`, which a script fetches, with about 4,800 lines of this port. These lines by themselves may be used under MIT as well. Ways out: HakiOS and DarwinTV give it out under MIT, a driver on top of this project's `MalumV3DMetal.m`, or it stays outside, fetched as now. A question for Cam396 |
 | `malum-kext/mali_*` (but `mali_supply_rk3588.cpp`), `malum-metal/drm-mali/malum_drm_mali.c`, `mali_selftest.c` | BSD-2-Clause-Patent | After Ken-u's driver, and after Panthor, which is "GPL-2.0 or MIT" and used under MIT here. Complies with both notices kept |
 | `malum-kext/vop_scale.hpp` | MIT | After `rockchip_drm_vop2.c`, "GPL-2.0+ or MIT". Complies with the notice |
-| `malum-kext/vdec_rk3588.cpp`, the decoder's own registers | MIT | After Rockchip's `mpp_rkvdec2.c`, "GPL-2.0+ or MIT". Complies with the notice |
+| `malum-kext/rk3588_vdec_jobs.hpp`, the decoder's own registers | MIT | After Rockchip's `mpp_rkvdec2.c`, "GPL-2.0+ or MIT". Complies with the notice |
 | `malum-kext/av1_rk3588.cpp`, starting a job and its end; `kAv1Buffers` in `malum-video/mpp_malum.c` | MIT | After Rockchip's `mpp_av1dec.c`, "GPL-2.0+ or MIT". Complies with the notice |
 | `malum-kext/av1_rk3588.cpp`, the IOMMU's registers; `VeriSiliconEntries` in `vdec_mmu.hpp` | MIT | After VeriSilicon's `hantro_mmu.c` and `hantrommu.h` of 2021, whose notice gives the choice between MIT and GPL ([copy](https://github.com/XUANTIE-RV/vpu-vc8000d-kernel/tree/master/linux/subsys_driver)). Linux's drivers for this IOMMU are GPL only, and were not opened. Complies with the notice |
 | `malum-kext/scmi_rk3588.hpp` | BSD-3-Clause | After TF-A's `scmi-msg`. Complies with the notice |

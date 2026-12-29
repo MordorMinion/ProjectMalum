@@ -118,7 +118,8 @@ Of files that are "GPL-2.0 or MIT", used under MIT:
 - Panthor ([notice](malum-kext/rk3588-notices.txt)): what the Mali's firmware and driver share, page tables, tiler heaps and the order of groups, in
   `malum-kext/mali_*`, partly by way of Ken-u's driver (below)
 - `rockchip_drm_vop2.c` ([notice](malum-kext/rk3588-notices.txt)): the calculation in `malum-kext/vop_scale.hpp`
-- Rockchip's `mpp_rkvdec2.c` ([notice](malum-kext/rk3588-notices.txt)): the registers of the decoder's core in `malum-kext/vdec_rk3588.cpp`
+- Rockchip's `mpp_rkvdec2.c` and `mpp_rkvdec2.h` ([notice](malum-kext/rk3588-notices.txt)): the registers of the decoder's core in
+  `malum-kext/rk3588_vdec_jobs.hpp`
 - Rockchip's `mpp_av1dec.c` ([notice](malum-kext/rk3588-notices.txt)): jobs of the AV1 decoder in `malum-kext/av1_rk3588.cpp`, and which registers
   hold addresses in `malum-video/mpp_malum.c`
 - VeriSilicon's `hantro_mmu.c` and `hantrommu.h` ([notice](malum-kext/rk3588-notices.txt)): the AV1 decoder's IOMMU in `malum-kext/av1_rk3588.cpp`, and

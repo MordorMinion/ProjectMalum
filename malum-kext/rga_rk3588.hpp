@@ -21,8 +21,10 @@ constexpr bool possible(const Picture &from, const Picture &to, uint32_t width, 
 
 /* The decoder's outer power domains have to be on. False: there is no such core, or it does not start. */
 bool start() noexcept;
-/* `directory`: where the first of the tables is of the caller's space. Returns when the picture is done; false if it failed, and then nothing
- * writes any more. One call at a time. */
+/* False: after a picture that went wrong it does not stop, so it may still write to the memory. It is tried again each time. */
+bool quiet() noexcept;
+/* `directory`: where the first of the tables is of the caller's space. Returns when the picture is done; false if it failed, then see
+ * quiet(). One call at a time. */
 bool unpack(uint64_t directory, const Picture &from, const Picture &to, uint32_t width,
             uint32_t height) noexcept;
 

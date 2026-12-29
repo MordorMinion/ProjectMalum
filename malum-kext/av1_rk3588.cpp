@@ -1,12 +1,12 @@
-/* Registers of power, clocks and resets: Rockchip's manual (RK3588 TRM V1.0, Part 1, CRU and PMU). The order of steps in power_on() and
- * reset() follows an older version of vdec_rk3588.cpp, which had it from GPL drivers, and is to be written anew
- * (docs/rk3588/clean-room/av1-and-2d-engine.md). Starting a job and its end: Rockchip's kernel,
+/* Power, clocks and resets: rk3588_picture_power.hpp, a clean-room version (docs/rk3588/clean-room/av1-and-2d-engine.md). Starting a job and its end: Rockchip's kernel,
  * mpp_av1dec.c (GPL-2.0+ or MIT, used under MIT). The IOMMU: VeriSilicon's hantro_mmu.c (MIT or GPL, used under MIT;
  * docs/rk3588/licensing.md). */
 
 #include "av1_rk3588.hpp"
 #include "irq_kernel.hpp"
 #include "malum_platform.hpp"
+#include "rk3588_env.hpp"
+#include "rk3588_picture_power.hpp"
 #include "vma2_kpi.hpp"
 
 namespace malum::av1 {
@@ -14,19 +14,9 @@ namespace malum::av1 {
 namespace {
 
 using platform::dsb_sy;
-using platform::wait_us_until;
 
-constexpr uint64_t kPmuPhys = 0xfd8d8000u, kCruPhys = 0xfd7c0000u, kPhys = 0xfdc70000u;
-/* PD_AV1 lies inside of PD_VDPU, which the other decoder has switched on before. The upper half-word enables the write. */
-constexpr uint32_t kPmuIdleReq = 0x10cu, kPmuIdleAck = 0x118u, kPmuIdle = 0x120u, kPmuGate = 0x14cu,
-                   kPmuUp = 0x290u;
-constexpr uint32_t kIdleBit = 1u << 9, kGateBit = 1u << 12, kUpBit = 1u << 11;
-constexpr uint32_t kSel163 = 0x58cu, kGate68 = 0x910u, kReset68 = 0xb10u;
-constexpr uint32_t kClocks = 0x3fu,
-                   kResets = 0x36u; /* the core, its registers, and the bus interface of each */
-/* The core from GPLL / 3 = 396 MHz, the registers' bus at 200 MHz: what they have after a reset, too */
-constexpr uint32_t kCoreClock = 0x01ffu << 16 | 2u;
-constexpr uint32_t kCoreMhz = 396u;
+constexpr uint64_t kPmuPhys = 0xfd8d0000u, kCruPhys = 0xfd7c0000u, kPhys = 0xfdc70000u;
+constexpr uint32_t kCoreMhz = 396u; /* for who asks: rk3588_picture_power.hpp sets it */
 
 /* The core. Its second-level cache and its compressor, 0x10000 and 0x20000 from here on, stay as a reset leaves them. */
 constexpr uint32_t kControl = 0x4u;
@@ -46,6 +36,8 @@ uint64_t g_list_pa = 0u;
 DeviceInterrupt g_interrupt{};
 IOService *g_line = nullptr;
 bool g_started = false;
+bool g_broken =
+    false; /* a restart failed: the old job may still write, and only a restart may be tried again */
 bool g_alive = false;  /* the core has power: the handler may touch it */
 uint32_t g_ended = 0u; /* register 1 when the job ended, from the handler */
 
@@ -73,38 +65,16 @@ class ScopedMask {
     ScopedMask &operator=(const ScopedMask &) = delete;
 };
 
-bool power_on() noexcept {
-    if ((g_pmu.rd32(kPmuUp) & kUpBit) == 0u) g_pmu.wr32(kPmuGate, kGateBit << 16);
-    bool ok = wait_us_until(10000u, 10u, [] { return (g_pmu.rd32(kPmuUp) & kUpBit) != 0u; });
-    if (ok) {
-        g_pmu.wr32(kPmuIdleReq, kIdleBit << 16);
-        /* Reading a register while the bus is still idle would hang the CPU. */
-        ok = wait_us_until(
-            10000u, 10u, [] { return ((g_pmu.rd32(kPmuIdleAck) | g_pmu.rd32(kPmuIdle)) & kIdleBit) == 0u; });
-    }
-    if (!ok)
-        klog("[MALUM-AV1] no power: gates 0x%x, up 0x%x, idle 0x%x\n", g_pmu.rd32(kPmuGate),
-             g_pmu.rd32(kPmuUp), g_pmu.rd32(kPmuIdle));
-    return ok;
-}
-
-/* With its bus at rest: a job that went wrong must not write any more, and leaves nothing behind for the next. */
-bool reset() noexcept {
+/* After a job that went wrong nothing of it may write any more, and the next has to work. */
+bool restart() noexcept {
     const ScopedMask mask;
     __atomic_store_n(&g_alive, false, __ATOMIC_RELEASE);
-    g_pmu.wr32(kPmuIdleReq, kIdleBit << 16 | kIdleBit);
-    if (!wait_us_until(10000u, 10u,
-                       [] { return (g_pmu.rd32(kPmuIdleAck) & g_pmu.rd32(kPmuIdle) & kIdleBit) != 0u; }))
-        klog("[MALUM-AV1] the bus does not come to rest\n");
-    g_cru.wr32(kReset68, kResets << 16 | kResets);
-    dsb_sy();
-    udelay(20u);
-    g_cru.wr32(kReset68, kResets << 16);
-    dsb_sy();
-    udelay(20u);
-    const bool on = power_on();
-    __atomic_store_n(&g_alive, on, __ATOMIC_RELEASE);
-    return on;
+    KernelEnv env;
+    const char *what = av1_power::restart(g_pmu, g_cru, env);
+    if (what) klog("[MALUM-AV1] no restart: %s\n", what);
+    g_broken = what != nullptr;
+    __atomic_store_n(&g_alive, !g_broken, __ATOMIC_RELEASE);
+    return !g_broken;
 }
 
 /* From now on the core sees the memory of this directory and no other. */
@@ -155,11 +125,14 @@ bool start(volatile uint32_t *list, uint64_t list_pa) noexcept {
     g_started = true;
     g_list = list;
     g_list_pa = list_pa;
-    if (!g_regs.map(kPhys, 0x40000u) || !g_pmu.map(kPmuPhys, 0x400u) || !g_cru.map(kCruPhys, 0x1000u))
+    if (!g_regs.map(kPhys, 0x40000u) || !g_pmu.map(kPmuPhys, 0x10000u) || !g_cru.map(kCruPhys, 0x1000u))
         return false;
-    g_cru.wr32(kSel163, kCoreClock);
-    g_cru.wr32(kGate68, kClocks << 16);
-    if (!power_on() || !reset()) return false;
+    KernelEnv env;
+    if (const char *what = av1_power::on(g_pmu, g_cru, env)) {
+        klog("[MALUM-AV1] off: %s\n", what);
+        return false;
+    }
+    if (!restart()) return false; /* whatever the boot loader has left in it */
     const uint32_t mmu = g_regs.rd32(kMmuId);
     if (mmu >> 16 != kMmuName) { /* without it, a program could reach all of the memory */
         klog("[MALUM-AV1] an unknown IOMMU: 0x%x\n", mmu);
@@ -172,6 +145,10 @@ bool start(volatile uint32_t *list, uint64_t list_pa) noexcept {
     return true;
 }
 
+bool quiet() noexcept {
+    return !g_broken || restart();
+}
+
 uint32_t hardware() noexcept {
     return g_alive ? g_regs.rd32(0u) : 0u;
 }
@@ -181,7 +158,7 @@ uint32_t mhz() noexcept {
 
 bool run(uint64_t directory, const uint32_t *registers, uint32_t count, uint32_t &status) noexcept {
     status = 0u;
-    if (!g_alive && !reset()) return false;
+    if (!g_alive && !(g_broken && restart())) return false;
     mmu_use(directory);
     for (uint32_t i = 2u; i < count; ++i)
         g_regs.wr32(i * 4u, registers[i]);
@@ -199,7 +176,7 @@ bool run(uint64_t directory, const uint32_t *registers, uint32_t count, uint32_t
         ++told;
         klog("[MALUM-AV1] a job %s: status 0x%x\n", done ? "failed" : "did not end", status);
     }
-    (void)reset();
+    (void)restart();
     return done; /* the status tells of errors in the stream */
 }
 

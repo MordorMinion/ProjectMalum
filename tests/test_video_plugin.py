@@ -41,7 +41,7 @@ class VideoPlugin(unittest.TestCase):
     def test_client_types_differ(self) -> None:
         types = [
             re.search(rf"#define {name} (0x[0-9a-f]+)u", (ROOT / "malum-kext" / header).read_text())
-            for name, header in (("MALI_CLIENT_TYPE", "mali_uapi.h"), ("VDEC_CLIENT_TYPE", "vdec_uapi.h"))
+            for name, header in (("MALI_CLIENT_TYPE", "mali_uapi.h"), ("VDEC_CLIENT_TYPE", "rk3588_vdec_uapi.h"))
         ]
         self.assertTrue(all(types))
         self.assertEqual(len({t[1] for t in types if t}), 2)

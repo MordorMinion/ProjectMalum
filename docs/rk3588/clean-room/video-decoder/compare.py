@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compares the two headers with the drivers that their writer must not have used: compare.py [DIRECTORY FOR DOWNLOADS]
+"""Compares clean-room headers with the drivers that their writers must not have used: compare.py [DIRECTORY FOR DOWNLOADS]
 
 For each pair the longest run of the same symbols, the longest run when all names and all numbers count as equal
 ("shape", which renaming does not hide), the longest run of the same words in comments, and the names in both.
@@ -13,7 +13,7 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[4]
-NEW = ["malum-kext/rk3588_iommu.hpp", "malum-kext/rk3588_vdec_power.hpp"]
+NEW = ["malum-kext/rk3588_iommu.hpp", "malum-kext/rk3588_vdec_power.hpp", "malum-kext/rk3588_picture_power.hpp"]
 LINUX = ("torvalds/linux", "38fec10eb60d687e30c8c6b5420d86e8149f7557")  # v6.14
 ROCKCHIP = ("rockchip-linux/kernel", "77168c8d5ab82399f65a80e9f807b50ba37cf483")  # develop-6.1
 BEFORE = ("MordorMinion/ProjectMalum", "da64f894a015439a6253c4cc7df64f1c6310aaaa")  # the version that was replaced
@@ -28,6 +28,12 @@ OLD = [
     (*BEFORE, "malum-kext/rockchip_iommu.hpp"),
     (*BEFORE, "malum-kext/vdec_mmu.hpp"),
     (*BEFORE, "malum-kext/vdec_rk3588.cpp"),
+    (*BEFORE, "malum-kext/av1_rk3588.cpp"),
+    (*BEFORE, "malum-kext/rga_rk3588.cpp"),
+    (*ROCKCHIP, "drivers/video/rockchip/mpp/mpp_av1dec.c"),
+    (*ROCKCHIP, "drivers/video/rockchip/rga3/rga_drv.c"),
+    (*ROCKCHIP, "drivers/video/rockchip/rga3/rga3_reg_info.c"),
+    (*ROCKCHIP, "drivers/soc/rockchip/pm_domains.c"),
 ]
 WORDS = set("""if else for while return const constexpr inline static bool void uint32_t uint64_t int unsigned struct template class typename auto true
 false nullptr noexcept namespace char include pragma once ifndef endif u32 u64 dma_addr_t""".split())
